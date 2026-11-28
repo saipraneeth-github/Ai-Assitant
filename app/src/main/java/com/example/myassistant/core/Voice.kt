@@ -18,3 +18,13 @@ interface TtsEngine {
     suspend fun speak(text: String)
     fun stop()
 }
+
+/**
+ * Routes audio for one assistant turn (e.g. to a Bluetooth headset). The Orchestrator calls
+ * [prepare] before listening and [release] when the turn ends. [prepare] may throw
+ * [PermissionNeeded] to request BLUETOOTH_CONNECT lazily; without a headset it is a no-op.
+ */
+interface AudioSession {
+    fun prepare()
+    fun release()
+}

@@ -10,16 +10,20 @@ import com.example.myassistant.core.TtsEngine
 import com.example.myassistant.data.AppDatabase
 import com.example.myassistant.data.SettingsStore
 import com.example.myassistant.skills.AlarmSkill
+import com.example.myassistant.skills.CallSkill
+import com.example.myassistant.skills.ContactResolver
 import com.example.myassistant.skills.DeviceSkill
 import com.example.myassistant.skills.EchoSkill
 import com.example.myassistant.skills.ListsSkill
 import com.example.myassistant.skills.NavigationSkill
 import com.example.myassistant.skills.NotesSkill
 import com.example.myassistant.skills.ReminderSkill
+import com.example.myassistant.skills.SmsSkill
 import com.example.myassistant.skills.TimerSkill
 import com.example.myassistant.skills.WeatherSkill
 import com.example.myassistant.voice.AndroidSttEngine
 import com.example.myassistant.voice.AndroidTtsEngine
+import com.example.myassistant.voice.AudioSessionManager
 import com.example.myassistant.web.OpenMeteoClient
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
@@ -53,6 +57,8 @@ class AppContainer(application: Context) {
         .readTimeout(15, TimeUnit.SECONDS)
         .build()
     private val weatherClient = OpenMeteoClient(httpClient)
+    private val contactResolver = ContactResolver(appContext)
+    private val audioSession = AudioSessionManager(appContext)
 
     // Order matters: specific skills before the web catch-all (ARCHITECTURE §7).
     // EchoSkill is temporary (T-012) for testing the voice loop.
@@ -65,9 +71,11 @@ class AppContainer(application: Context) {
         WeatherSkill(weatherClient, settings),
         NavigationSkill(),
         DeviceSkill(),
+        CallSkill(contactResolver),
+        SmsSkill(contactResolver),
         EchoSkill(),
     )
 
     val router = SkillRouter(skills)
-    val orchestrator = Orchestrator(stt, tts, router, skillContext, scope)
+    val orchestrator = Orchestrator(stt, tts, router, skillContext, scope, audioSession)
 }

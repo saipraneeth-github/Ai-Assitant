@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">MyAssistant</string>
+    <string name="widget_talk">Talk to MyAssistant</string>
+    <string name="tile_label">Assistant</string>
+    <string name="widget_label">MyAssistant</string>
 </resources>

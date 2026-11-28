@@ -95,30 +95,30 @@ Deps: T-001 · Files: data/SettingsStore.kt · Do: DataStore for mode, homeCity,
 
 ## PHASE P3: Calls, SMS, Bluetooth, triggers
 
-### [ ] T-030 ContactResolver
+### [x] T-030 ContactResolver
 Deps: T-003 · Files: skills/ContactResolver.kt
 Do: query contacts (name, number, type) via ContentResolver; normalize spoken names; fuzzy match (case-insensitive contains, then Levenshtein ≤ 2); return top 3 with scores; handle several numbers per contact ("mobile" preferred).
 Accept: unit-tested scoring; a missing READ_CONTACTS permission throws `PermissionNeeded`.
 
-### [ ] T-031 CallSkill
+### [x] T-031 CallSkill
 Deps: T-030 · Do: "call NAME" → resolve → Confirm PendingAction ("Call Mom on mobile?") → `ACTION_CALL`. Ambiguity → ask "Mom or Mona?". If CALL_PHONE is denied, fall back to `ACTION_DIAL`.
 Accept: confirm yes → call placed; no → cancelled; unknown name → helpful message.
 
-### [ ] T-032 SmsSkill
+### [x] T-032 SmsSkill
 Deps: T-030 · Do: "text NAME saying MSG" or a multi-turn flow ("text Mom" → "What should I say?" → dictation → read back → "Send it or edit?"). The final step opens an `ACTION_SENDTO smsto:` draft. v1 does not send silently (no SEND_SMS).
 Accept: draft opens with the right recipient and body.
 
-### [ ] T-033 AudioSessionManager (Bluetooth)
+### [x] T-033 AudioSessionManager (Bluetooth)
 Deps: T-012 · Files: voice/AudioSessionManager.kt
 Do: `prepare()` picks a Bluetooth SCO/BLE communication device if present and calls `setCommunicationDevice`; `release()` clears it. Request BLUETOOTH_CONNECT lazily. Hook into the Orchestrator turn (prepare before LISTENING, release after IDLE). ⚠ verify the API and the device types.
 Accept: [HUMAN] with a BT headset: the mic and spoken replies go through the headset; without one, nothing breaks.
 
-### [ ] T-034 Triggers: widget and Quick Settings tile
+### [x] T-034 Triggers: widget and Quick Settings tile
 Deps: T-012 · Files: ui/AssistantWidget.kt (Glance or RemoteViews ⚠), service/AssistantTileService.kt
 Do: both start `MainActivity` with an `ACTION_ASSIST_TRIGGER` extra that calls `onTrigger()`. Android restricts starting the mic from the background, so the activity must be visible.
 Accept: tap the tile or widget → the app opens and listens.
 
-### [ ] T-035 Headset button trigger
+### [x] T-035 Headset button trigger
 Deps: T-033 · Do: MediaSession whose play/pause (or hook) callback triggers `onTrigger()` while the app is in the foreground. ⚠ Background behavior is limited; document the result in PROGRESS.md.
 
 ## PHASE P4: Web Q&A (online)

@@ -144,3 +144,56 @@
   - Flashlight/volume/app-launch on real hardware; "open <app>" label matching across launchers.
   - DataStore persistence across restart (SettingsStore) on device.
 - Next: T-030 (ContactResolver) — start of P3 (calls/SMS/Bluetooth/triggers).
+
+### 2026-11-28: Session 3 — P3 calls, SMS, Bluetooth, triggers (T-030 … T-035)
+- Done: Implemented the whole P3 phase in task order.
+  - T-030 ContactResolver: pure ContactMatcher (normalize; exact 1.0 / contains 0.7 / Levenshtein ≤2
+    0.5/0.4; top 3; mobile-preferred number) + Android ContactResolver querying
+    ContactsContract.CommonDataKinds.Phone. Missing READ_CONTACTS throws PermissionNeeded.
+  - T-031 CallSkill + CallParser: resolve → Confirm("Call Mom on mobile?") → ACTION_CALL; ambiguity →
+    "Did you mean X or Y?"; bare "call" → "Who should I call?"; CALL_PHONE denied → ACTION_DIAL fallback.
+  - T-032 SmsSkill + SmsParser: "text NAME saying MSG" opens a draft; "text NAME" → dictation →
+    read-back "Send it or edit?" → ACTION_SENDTO smsto: draft. v1 never sends silently (no SEND_SMS).
+  - T-033 AudioSessionManager (voice/) + core/AudioSession interface: API 31 setCommunicationDevice
+    picks TYPE_BLUETOOTH_SCO / TYPE_BLE_HEADSET; MODE_IN_COMMUNICATION during the turn, restored after;
+    BLUETOOTH_CONNECT requested lazily only when a headset is present. Orchestrator prepare()/release()
+    hooked around the turn (new optional ctor param, default null → existing tests unaffected).
+  - T-034 Triggers: service/AssistantTileService (Quick Settings) + ui/AssistantWidget (RemoteViews, no
+    Glance dep). Both launch MainActivity with ACTION_ASSIST_TRIGGER; MainActivity defers onTalk() to
+    onResume (mic needs a visible activity), launchMode=singleTop + onNewIntent. Tile uses the
+    PendingIntent startActivityAndCollapse overload on API 34+ (Intent overload throws there).
+  - T-035 HeadsetTrigger (voice/): framework MediaSession play/pause/hook → onTrigger(); active only
+    while foreground (onResume/onPause). Background media-button routing is out of scope for v1.
+- Files added:
+  - skills/: ContactResolver (ContactMatcher + ContactResolver), CallSkill, SmsSkill
+  - nlu/: CallParser, SmsParser · voice/: AudioSessionManager, HeadsetTrigger
+  - service/: AssistantTileService · ui/: AssistantWidget
+  - res/layout/widget_assistant.xml, res/xml/widget_assistant_info.xml
+  - tests: skills/ContactMatcherTest, nlu/{CallParserTest, SmsParserTest}
+- Files modified: core/Voice.kt (+AudioSession), core/Orchestrator.kt (audio prepare/release + catch),
+  AppContainer (ContactResolver, CallSkill, SmsSkill, AudioSessionManager wired), ui/MainActivity
+  (trigger + headset lifecycle), AndroidManifest (tile service, widget receiver, singleTop),
+  res/values/strings.xml (widget/tile labels).
+- Measured: 158/158 pure unit/smoke tests pass (129 prior + ContactMatcher 12, CallParser 9, SmsParser 8).
+  Android layer (core/nlu/data/web/reminder-services/skills + AudioSessionManager) and voice
+  (AudioSessionManager + HeadsetTrigger) compile-checked vs API stubs — EXIT 0. Tile/widget/MainActivity
+  hand-reviewed against verified framework APIs (Compose/framework not stubbable in the sandbox).
+- Decisions made:
+  - Contact ambiguity rule: an exact name match (score 1.0) resolves directly; otherwise >1 candidate →
+    ask "Did you mean X or Y?". Levenshtein is whole-name edit distance.
+  - CallSkill falls back to ACTION_DIAL (no permission needed) rather than requesting CALL_PHONE, per card.
+  - SmsSkill one-shot (body given) opens the draft directly; multi-turn dictation reads back first.
+  - Widget uses RemoteViews to avoid adding a Glance dependency (rule 8). Tile icon reuses the launcher foreground.
+  - AudioSessionManager only requests BLUETOOTH_CONNECT when a BT communication device is actually present;
+    no headset → no-op. SecurityException during routing degrades to the phone route.
+  - Headset MediaSession is foreground-only; documented limitation (no background MediaButtonReceiver).
+- UNVERIFIED / owner must check:
+  - Full Gradle build + lint + instrumented tests on a machine with the Android SDK.
+  - [HUMAN] T-033: with a BT headset, mic + replies route through it; without one, nothing breaks.
+  - [HUMAN] T-034: tap the tile / widget → app opens and listens (mic permission prompt on first use).
+  - [HUMAN] T-035: headset play/pause starts a turn while the app is foreground; background behavior limited.
+  - Real contact resolution + call/SMS draft flows on device; READ_CONTACTS / CALL_PHONE prompts.
+  - Tile PendingIntent path on Android 14+; widget rendering across launchers.
+- Next: T-040 GeminiGroundedSearch (start of P4 — Web Q&A online). Note: T-040 has a [HUMAN] step —
+  the owner must run one grounded Gemini curl request (docs/PROMPTS.md §1) and save the response JSON
+  as the test fixture, and provide GEMINI_API_KEY in local.properties.
