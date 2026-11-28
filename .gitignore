@@ -1,0 +1,30 @@
+# Android / Gradle
+local.properties
+.gradle/
+build/
+app/build/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# Secrets and models
+*.jks
+*.keystore
+*.gguf
+*.task
+*.litertlm
+*.onnx
+models/
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Kotlin
+.kotlin/

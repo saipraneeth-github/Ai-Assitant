@@ -1,0 +1,109 @@
+package com.example.myassistant.ui
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.myassistant.core.AssistantState
+
+@Composable
+fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
+    val state by viewModel.state.collectAsState()
+    val transcript by viewModel.transcript.collectAsState()
+    val permission by viewModel.permissionRequest.collectAsState()
+
+    val requester = rememberPermissionRequester(
+        permission = permission,
+        rationale = rationaleFor(permission),
+        onResult = viewModel::onPermissionResult,
+    )
+    LaunchedEffect(permission) { if (permission != null) requester.request() }
+    requester.RationaleDialog()
+
+    Scaffold { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .padding(16.dp),
+        ) {
+            Text("MyAssistant", style = MaterialTheme.typography.headlineSmall)
+            Spacer(Modifier.height(4.dp))
+            Text(stateLabel(state), style = MaterialTheme.typography.bodyMedium)
+            if (viewModel.usingCloudRecognizer) {
+                Text(
+                    "On-device speech is unavailable; using cloud recognition.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+            Spacer(Modifier.height(16.dp))
+
+            LazyColumn(modifier = Modifier.weight(1f)) {
+                items(transcript) { entry -> TranscriptRow(entry) }
+            }
+
+            Spacer(Modifier.height(16.dp))
+            Button(
+                onClick = viewModel::onTalk,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(64.dp),
+            ) {
+                Text(
+                    if (state == AssistantState.IDLE) "Talk" else "Stop",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TranscriptRow(entry: TranscriptEntry) {
+    val uriHandler = LocalUriHandler.current
+    Column(modifier = Modifier.padding(vertical = 6.dp)) {
+        val label = if (entry.kind == TranscriptEntry.Kind.HEARD) "You" else "Assistant"
+        Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+        Text(entry.text, style = MaterialTheme.typography.bodyLarge)
+        if (entry.keyPoints.isNotEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            entry.keyPoints.forEachIndexed { index, point ->
+                Text("${index + 1}. $point", style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+        if (entry.sources.isNotEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            entry.sources.forEach { source ->
+                TextButton(onClick = { runCatching { uriHandler.openUri(source.url) } }) {
+                    Text(source.title.ifBlank { source.url })
+                }
+            }
+        }
+    }
+}
+
+private fun stateLabel(state: AssistantState): String = when (state) {
+    AssistantState.IDLE -> "Tap Talk and speak."
+    AssistantState.LISTENING -> "Listening…"
+    AssistantState.THINKING -> "Thinking…"
+    AssistantState.SPEAKING -> "Speaking…"
+}

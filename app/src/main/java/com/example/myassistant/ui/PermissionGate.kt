@@ -1,0 +1,98 @@
+package com.example.myassistant.ui
+
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+
+/**
+ * Compose permission helper (T-003). Shows a one-line rationale dialog, then the system prompt.
+ * Denial never crashes: [onResult] is called with `false` and the caller degrades gracefully.
+ *
+ * [permission] may be null (nothing to request); the UI drives it from permission events (T-013).
+ */
+class PermissionRequester internal constructor(
+    private val permission: String?,
+    private val rationale: String,
+    private val onResult: (Boolean) -> Unit,
+    private val launch: (String) -> Unit,
+) {
+    var showRationale by mutableStateOf(false)
+        internal set
+
+    /** Shows the rationale dialog (or no-op when there is no permission to request). */
+    fun request() {
+        if (permission != null) showRationale = true
+    }
+
+    internal fun onAllow() {
+        showRationale = false
+        permission?.let { launch(it) }
+    }
+
+    internal fun onDismiss() {
+        showRationale = false
+        onResult(false)
+    }
+
+    @Composable
+    fun RationaleDialog() {
+        if (showRationale && permission != null) {
+            AlertDialog(
+                onDismissRequest = { onDismiss() },
+                title = { Text("Permission needed") },
+                text = { Text(rationale) },
+                confirmButton = { TextButton(onClick = { onAllow() }) { Text("Allow") } },
+                dismissButton = { TextButton(onClick = { onDismiss() }) { Text("Not now") } },
+            )
+        }
+    }
+}
+
+@Composable
+fun rememberPermissionRequester(
+    permission: String?,
+    rationale: String,
+    onResult: (Boolean) -> Unit = {},
+): PermissionRequester {
+    val context = LocalContext.current
+    val currentOnResult by rememberUpdatedState(onResult)
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        currentOnResult(granted)
+    }
+    return remember(permission, rationale) {
+        PermissionRequester(
+            permission = permission,
+            rationale = rationale,
+            onResult = { currentOnResult(it) },
+            launch = { p ->
+                if (ContextCompat.checkSelfPermission(context, p) == PackageManager.PERMISSION_GRANTED) {
+                    currentOnResult(true)
+                } else {
+                    launcher.launch(p)
+                }
+            },
+        )
+    }
+}
+
+/** One-line, in-context reason for each permission (plan.md §11). */
+fun rationaleFor(permission: String?): String = when (permission) {
+    Manifest.permission.RECORD_AUDIO -> "MyAssistant needs the microphone to hear your commands."
+    Manifest.permission.READ_CONTACTS -> "MyAssistant needs your contacts to find who to call or text."
+    Manifest.permission.CALL_PHONE -> "MyAssistant needs permission to place calls for you."
+    Manifest.permission.BLUETOOTH_CONNECT -> "MyAssistant needs Bluetooth access to use your headset."
+    Manifest.permission.POST_NOTIFICATIONS -> "MyAssistant needs notifications to show reminders."
+    else -> "MyAssistant needs this permission to do that."
+}
