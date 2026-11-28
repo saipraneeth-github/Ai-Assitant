@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Compose draws the real UI; this platform theme only styles the window before Compose loads.
+         No AppCompat dependency needed (the kit's Theme.AppCompat was replaced with this). -->
+    <style name="Theme.MyAssistant" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@android:color/white</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+    </style>
+</resources>

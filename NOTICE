@@ -1,0 +1,44 @@
+MyAssistant
+Copyright 2026 the MyAssistant owner.
+
+This product includes third-party software. Versions are tracked in gradle/libs.versions.toml.
+Licenses below were verified against each project's repository/README on 2026-11-28; re-check when bumping.
+
+================================================================================
+Apache License 2.0
+================================================================================
+- AndroidX / Jetpack libraries (core-ktx, lifecycle, activity, compose, room, datastore, browser, work)
+  Copyright The Android Open Source Project. Licensed under Apache-2.0.
+  https://source.android.com / https://developer.android.com/jetpack
+- Kotlin standard library and kotlinx.coroutines
+  Copyright JetBrains s.r.o. Licensed under Apache-2.0.
+  https://github.com/JetBrains/kotlin , https://github.com/Kotlin/kotlinx.coroutines
+- OkHttp
+  Copyright Square, Inc. Licensed under Apache-2.0.
+  https://github.com/square/okhttp
+- Readability4J
+  Copyright dankito. Kotlin port of Mozilla Readability.js. Licensed under Apache-2.0.
+  https://github.com/dankito/Readability4J
+  (Mozilla Readability.js is Apache-2.0.)
+- KSP (Kotlin Symbol Processing)
+  Copyright Google LLC. Licensed under Apache-2.0.
+  https://github.com/google/ksp
+
+================================================================================
+MIT License
+================================================================================
+- Jsoup
+  Copyright (c) Jonathan Hedley. Licensed under the MIT License.
+  https://jsoup.org/license
+
+================================================================================
+Eclipse Public License 1.0 (test-only)
+================================================================================
+- JUnit 4 (used only in unit tests, not shipped in the app).
+
+--------------------------------------------------------------------------------
+Full license texts: Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0),
+MIT (https://opensource.org/licenses/MIT), EPL-1.0 (https://www.eclipse.org/legal/epl-v10.html).
+
+Note: GPL-licensed reference projects (e.g. Stypox/dicio-android) were studied for architecture
+ideas only; no GPL code is copied into this app.

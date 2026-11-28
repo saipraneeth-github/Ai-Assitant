@@ -1,0 +1,70 @@
+# SPEC_INTENTS
+Matching text is lowercase with `,!?` and non-decimal periods stripped (see `Utterance.text`).
+Every row below becomes a unit-test case. Add rows before implementing a skill.
+
+## Skill IDs and slots
+| Skill id | Slots | Notes |
+|---|---|---|
+| timer | seconds | pure duration, sums "1 hour 30 minutes" |
+| alarm | hour, minute, label? , dayOffset? | 24h internally |
+| reminder | text, triggerAtEpochMs | time may be relative or absolute |
+| note | text | |
+| list | listName, item, op(add/remove/read/clear) | default list "shopping" |
+| call | name | |
+| sms | name, body? | body missing → multi-turn dictation |
+| navigate | place | |
+| weather | when(today/tomorrow), city? | |
+| web | query | catch-all, score 0.3 to 0.7 |
+| summarize | target(url/clipboard/page) | |
+| device | action(flashlight_on/off, vol_up/vol_down/vol_max/mute, open_app), arg? | |
+| meta | action(private_on/private_off/stop/cancel) | |
+
+## Cases
+| Utterance | Skill | Slots | Spoken reply (success) |
+|---|---|---|---|
+| set a timer for 5 minutes | timer | seconds=300 | "Timer set for 5 minutes." |
+| timer 1 hour 30 minutes | timer | seconds=5400 | "Timer set for 1 hour 30 minutes." |
+| start a 45 second timer | timer | seconds=45 | "Timer set for 45 seconds." |
+| half an hour timer | timer | seconds=1800 | "Timer set for 30 minutes." |
+| wake me at 6:30 am | alarm | hour=6, minute=30 | "Alarm set for 6:30 AM." |
+| set an alarm for 7 pm | alarm | hour=19, minute=0 | "Alarm set for 7 PM." |
+| remind me in 20 minutes to stretch | reminder | text=stretch | "Okay, I'll remind you in 20 minutes." |
+| remind me to call dad at 6 pm | reminder | text=call dad | "Okay, I'll remind you at 6 PM." |
+| note buy milk | note | text=buy milk | "Saved." |
+| take a note call the bank tomorrow | note | text=call the bank tomorrow | "Saved." |
+| read my notes | note | op=read | reads the last 5 |
+| add eggs to my shopping list | list | item=eggs, listName=shopping, op=add | "Added eggs." |
+| what's on my shopping list | list | op=read | reads the items |
+| call mom | call | name=mom | "Call Mom on mobile?" → yes |
+| phone dr smith | call | name=dr smith | confirm, then call |
+| text mom saying i'm running late | sms | name=mom, body=i'm running late | "Opening a message to Mom." |
+| message john | sms | name=john | "What should I say?" |
+| navigate to the airport | navigate | place=the airport | "Starting navigation." |
+| take me to central station | navigate | place=central station | same |
+| what's the weather | weather | when=today | temp, conditions, high/low |
+| will it rain tomorrow | weather | when=tomorrow | rain chance |
+| search for electric cars | web | query=electric cars | summary + key points |
+| who is the prime minister of canada | web | query=… | summary |
+| latest news on spacex | web | query=latest news on spacex | summary |
+| summarize this page | summarize | target=page | shows a hint to use Share |
+| summarize my clipboard | summarize | target=clipboard | summary |
+| turn on the flashlight | device | action=flashlight_on | "Flashlight on." |
+| volume up | device | action=vol_up | "Volume up." |
+| open spotify | device | action=open_app, arg=spotify | "Opening Spotify." |
+| private mode on | meta | action=private_on | "Private mode on." |
+| stop / cancel | meta | action=stop | silent stop |
+
+## Negative / conflict cases (must NOT mis-route)
+| Utterance | Expected | Why |
+|---|---|---|
+| "what is a timer" | web (not timer) | the timer skill requires a parseable duration |
+| "note that I need to call mom" | note (not call) | note patterns outrank the bare "call" |
+| "remind me to call mom at 5" | reminder (not call) | the reminder pattern outranks "call" |
+| "call" (no name) | call, asks "Who should I call?" | missing slot → PendingAction dictation |
+| gibberish | no match → "Want me to search the web for that?" | the fallback Confirm |
+
+## Failure replies (spoken)
+- Permission denied: "I need permission to {do X}. Tap allow, then ask me again."
+- Offline: "I'm offline right now. I can still do timers, notes, and calls."
+- Not found: "I couldn't find {X}."
+- Unexpected: "Sorry, something went wrong with {skill}."

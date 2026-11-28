@@ -1,0 +1,47 @@
+package com.example.myassistant
+
+import android.content.Context
+import com.example.myassistant.core.Orchestrator
+import com.example.myassistant.core.Skill
+import com.example.myassistant.core.SkillContext
+import com.example.myassistant.core.SkillRouter
+import com.example.myassistant.core.SttEngine
+import com.example.myassistant.core.TtsEngine
+import com.example.myassistant.skills.AlarmSkill
+import com.example.myassistant.skills.EchoSkill
+import com.example.myassistant.skills.TimerSkill
+import com.example.myassistant.voice.AndroidSttEngine
+import com.example.myassistant.voice.AndroidTtsEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+
+/**
+ * Manual dependency injection (no Hilt). Constructs the whole object graph once.
+ * The Activity/ViewModel reads this from [MyAssistantApp].
+ */
+class AppContainer(application: Context) {
+
+    private val appContext: Context = application.applicationContext
+
+    private val skillContext = object : SkillContext {
+        override val appContext: Context = this@AppContainer.appContext
+    }
+
+    /** Orchestrator scope, owned here (never GlobalScope). See ARCHITECTURE §5. */
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    val stt: SttEngine = AndroidSttEngine(appContext)
+    val tts: TtsEngine = AndroidTtsEngine(appContext)
+
+    // Order matters: specific skills before the web catch-all (ARCHITECTURE §7).
+    // EchoSkill is temporary (T-012) for testing the voice loop.
+    val skills: List<Skill> = listOf(
+        TimerSkill(),
+        AlarmSkill(),
+        EchoSkill(),
+    )
+
+    val router = SkillRouter(skills)
+    val orchestrator = Orchestrator(stt, tts, router, skillContext, scope)
+}

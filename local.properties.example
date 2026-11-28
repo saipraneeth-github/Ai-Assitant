@@ -1,0 +1,12 @@
+# Copy this file to `local.properties` (which is git-ignored) and fill in your values.
+# NEVER commit local.properties or real API keys.
+
+# Path to your Android SDK (Android Studio usually writes this for you).
+sdk.dir=/path/to/Android/Sdk
+
+# Optional: Gemini API key from Google AI Studio (used in P4, online web Q&A).
+# Leave blank to build without it; web search simply won't be available until set.
+GEMINI_API_KEY=
+
+# Optional: Programmable Search / Brave key (used in P5, private mode).
+SEARCH_API_KEY=
