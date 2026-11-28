@@ -1,0 +1,47 @@
+package com.example.myassistant.skills
+
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import com.example.myassistant.core.AssistantResponse
+import com.example.myassistant.core.Match
+import com.example.myassistant.core.Skill
+import com.example.myassistant.core.SkillContext
+import com.example.myassistant.core.Spoken
+import com.example.myassistant.core.Utterance
+import com.example.myassistant.nlu.NavigationParser
+
+/**
+ * Opens turn-by-turn navigation (T-027). Tries the Google Maps navigation URI first, then falls
+ * back to a generic geo: search that any maps app can handle.
+ */
+class NavigationSkill : Skill {
+    override val id = "navigate"
+
+    override fun match(utterance: Utterance): Match? {
+        val destination = NavigationParser.parse(utterance.text) ?: return null
+        return Match(1.0f, mapOf("destination" to destination))
+    }
+
+    override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match): AssistantResponse {
+        val destination = match.slots.getValue("destination")
+        val encoded = Uri.encode(destination)
+        val flags = Intent.FLAG_ACTIVITY_NEW_TASK
+
+        val navigation = Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=$encoded")).addFlags(flags)
+        try {
+            ctx.appContext.startActivity(navigation)
+            return AssistantResponse("Starting navigation to $destination.")
+        } catch (e: ActivityNotFoundException) {
+            // Google Maps not installed — fall back to a generic geo search.
+        }
+
+        val geo = Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$encoded")).addFlags(flags)
+        return try {
+            ctx.appContext.startActivity(geo)
+            AssistantResponse("Opening maps for $destination.")
+        } catch (e: ActivityNotFoundException) {
+            AssistantResponse(Spoken.failed("open a maps app"))
+        }
+    }
+}

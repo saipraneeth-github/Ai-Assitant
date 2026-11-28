@@ -26,6 +26,9 @@
         <intent>
             <action android:name="android.speech.RecognitionService" />
         </intent>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
     </queries>
 
     <application
@@ -45,8 +48,21 @@
             </intent-filter>
         </activity>
 
+        <!-- T-025: reminder alarm fires here -->
+        <receiver
+            android:name=".service.ReminderReceiver"
+            android:exported="false" />
+
+        <!-- T-025: re-schedule reminders after reboot -->
+        <receiver
+            android:name=".service.BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
         <!-- T-056: ShareActivity (ACTION_SEND text/plain) -->
-        <!-- T-025: ReminderReceiver, BootReceiver -->
         <!-- T-034: AssistantTileService, widget provider -->
     </application>
 </manifest>

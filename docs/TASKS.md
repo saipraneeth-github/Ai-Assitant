@@ -61,36 +61,36 @@ Deps: T-020 · Files: nlu/TimeParser.kt, skills/AlarmSkill.kt
 Do: parse "6:30", "6 30 pm", "7 am", "half past six", "tomorrow at 7". Use `AlarmClock.ACTION_SET_ALARM` with EXTRA_HOUR/MINUTES/MESSAGE/SKIP_UI.
 Accept: unit tests for 12 time phrases; "wake me at 6:30 am" creates an alarm.
 
-### [ ] T-022 Room setup
+### [x] T-022 Room setup
 Deps: T-001 · Files: data/AppDatabase.kt, data/{NoteEntity,ListItemEntity,ReminderEntity}.kt, DAOs
 Do: entities: Note(id,text,createdAt), ListItem(id,listName,text,done), Reminder(id,text,triggerAt,fired). Export schema. ⚠ verify the Room + KSP versions.
 Accept: DAO instrumented or in-memory unit test inserts and reads.
 
-### [ ] T-023 NotesSkill
+### [x] T-023 NotesSkill
 Deps: T-022, T-012 · Accept: "note buy milk" saves; "read my notes" speaks the last 5; "delete my last note" removes it; the empty case says "You have no notes."
 
-### [ ] T-024 ListsSkill
+### [x] T-024 ListsSkill
 Deps: T-022 · Accept: "add eggs to my shopping list", "what's on my shopping list", "remove eggs from my shopping list", "clear my shopping list" (confirm with PendingAction).
 
-### [ ] T-025 ReminderSkill
+### [x] T-025 ReminderSkill
 Deps: T-021, T-022 · Files: skills/ReminderSkill.kt, service/ReminderReceiver.kt, service/BootReceiver.kt
 Do: parse "remind me to X at 6 pm / in 20 minutes / tomorrow at 9". Store in Room; schedule with AlarmManager; notification channel "reminders"; re-schedule on boot. Check `canScheduleExactAlarms()`; if false, fall back to an inexact alarm and tell the user. ⚠ verify the exact-alarm rules on Android 14/15.
 Accept: "remind me in 2 minutes to stretch" fires a notification with the text, even after the app is closed.
 
-### [ ] T-026 WeatherSkill
+### [x] T-026 WeatherSkill
 Deps: T-012 · Files: web/OpenMeteoClient.kt, skills/WeatherSkill.kt
 Do: no location permission in v1. Use a "home city" setting (DataStore). Resolve the city via the Open-Meteo geocoding API, then the forecast API; speak the current temperature, conditions (map WMO weather codes), and today's high/low and rain chance. ⚠ verify the endpoints and parameters. Cache the last result for 30 minutes.
 Accept: "what's the weather" and "will it rain tomorrow" work; offline → "I can't reach the weather service right now."
 
-### [ ] T-027 NavigationSkill
+### [x] T-027 NavigationSkill
 Deps: T-012 · Do: "navigate to X" → `google.navigation:q=X` intent, falling back to a `geo:0,0?q=X` intent. Accept: opens Google Maps navigation.
 
-### [ ] T-028 DeviceSkill
+### [x] T-028 DeviceSkill
 Deps: T-012 · Files: skills/DeviceSkill.kt
 Do: flashlight (CameraManager.setTorchMode), volume up/down/max/mute (AudioManager), "open <app>" (match against launchable apps via PackageManager; requires the `<queries>` block in the manifest).
 Accept: "turn on the flashlight", "volume up", "open Spotify" (or any installed app) all work; unknown app → "I couldn't find an app called X."
 
-### [ ] T-029 Settings store
+### [x] T-029 Settings store
 Deps: T-001 · Files: data/SettingsStore.kt · Do: DataStore for mode, homeCity, ttsVoice, speechRate, geminiEnabled. Accept: values survive an app restart.
 
 ## PHASE P3: Calls, SMS, Bluetooth, triggers

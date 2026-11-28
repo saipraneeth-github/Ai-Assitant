@@ -7,14 +7,25 @@ import com.example.myassistant.core.SkillContext
 import com.example.myassistant.core.SkillRouter
 import com.example.myassistant.core.SttEngine
 import com.example.myassistant.core.TtsEngine
+import com.example.myassistant.data.AppDatabase
+import com.example.myassistant.data.SettingsStore
 import com.example.myassistant.skills.AlarmSkill
+import com.example.myassistant.skills.DeviceSkill
 import com.example.myassistant.skills.EchoSkill
+import com.example.myassistant.skills.ListsSkill
+import com.example.myassistant.skills.NavigationSkill
+import com.example.myassistant.skills.NotesSkill
+import com.example.myassistant.skills.ReminderSkill
 import com.example.myassistant.skills.TimerSkill
+import com.example.myassistant.skills.WeatherSkill
 import com.example.myassistant.voice.AndroidSttEngine
 import com.example.myassistant.voice.AndroidTtsEngine
+import com.example.myassistant.web.OpenMeteoClient
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import okhttp3.OkHttpClient
 
 /**
  * Manual dependency injection (no Hilt). Constructs the whole object graph once.
@@ -34,11 +45,26 @@ class AppContainer(application: Context) {
     val stt: SttEngine = AndroidSttEngine(appContext)
     val tts: TtsEngine = AndroidTtsEngine(appContext)
 
+    val database: AppDatabase = AppDatabase.get(appContext)
+    val settings: SettingsStore = SettingsStore(appContext)
+
+    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .build()
+    private val weatherClient = OpenMeteoClient(httpClient)
+
     // Order matters: specific skills before the web catch-all (ARCHITECTURE §7).
     // EchoSkill is temporary (T-012) for testing the voice loop.
     val skills: List<Skill> = listOf(
         TimerSkill(),
         AlarmSkill(),
+        ReminderSkill(database.reminderDao()),
+        NotesSkill(database.noteDao()),
+        ListsSkill(database.listItemDao()),
+        WeatherSkill(weatherClient, settings),
+        NavigationSkill(),
+        DeviceSkill(),
         EchoSkill(),
     )
 

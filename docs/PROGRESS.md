@@ -88,3 +88,59 @@
   - That KSP 2.3.14 + Room 2.8.5 + Kotlin 2.4.21 resolve together in the owner's Gradle (versions are
     individually verified as latest stable; the combination is expected to work but was not resolved here).
 - Next: T-022 (Room setup)
+
+### 2026-11-28: Session 2 — P2 daily utilities (T-022 … T-029)
+- Done: Implemented the whole P2 phase in task order.
+  - T-022 Room: NoteEntity/ListItemEntity/ReminderEntity + DAOs, AppDatabase v1 (exportSchema=true,
+    singleton get(context), file myassistant.db). Instrumented in-memory DaoTest (3 tests).
+  - T-023 NotesSkill + NoteParser (add/read last 5/delete last; empty → "You have no notes.").
+  - T-024 ListsSkill + ListParser (add/remove/read/clear; default list "shopping"; clear asks Confirm).
+  - T-025 ReminderSkill + ReminderParser + service/{ReminderScheduler,ReminderReceiver,BootReceiver}.
+    Room-backed; AlarmManager exact when canScheduleExactAlarms(), else inexact setAndAllowWhileIdle
+    with a spoken note; notification channel "reminders"; POST_NOTIFICATIONS requested via PermissionNeeded;
+    re-scheduled on BOOT_COMPLETED. Manifest receivers registered.
+  - T-026 WeatherSkill + WeatherParser + web/OpenMeteoClient (OkHttp + org.json, no new deps).
+    Geocoding + forecast endpoints verified against open-meteo.com/en/docs; WMO code table mapped;
+    home-city fallback from SettingsStore; 30-min forecast cache + lifetime geocode cache;
+    offline → "I can't reach the weather service right now."
+  - T-027 NavigationSkill + NavigationParser (google.navigation:q= → geo:0,0?q= fallback).
+  - T-028 DeviceSkill + DeviceParser (CameraManager torch, AudioManager volume up/down/max/mute,
+    PackageManager "open <app>" with exact-then-contains label match; unknown app message).
+  - T-029 SettingsStore (DataStore: mode/homeCity/ttsVoice/speechRate/geminiEnabled) + core/AssistantMode.
+- Files added:
+  - data/: NoteEntity, ListItemEntity, ReminderEntity, AppDatabase, SettingsStore
+  - nlu/: NoteParser, ListParser, ReminderParser, WeatherParser, NavigationParser, DeviceParser
+  - skills/: NotesSkill, ListsSkill, ReminderSkill, WeatherSkill, NavigationSkill, DeviceSkill
+  - service/: ReminderScheduler, ReminderReceiver, BootReceiver · web/: OpenMeteoClient · core/: AssistantMode
+  - tests: nlu/{NoteParserTest, ListParserTest, ReminderParserTest, WeatherParserTest, NavigationParserTest, DeviceParserTest}
+  - androidTest: data/DaoTest
+- Files modified: AppContainer (registered Reminder/Notes/Lists/Weather/Navigation/Device + OkHttpClient +
+  SettingsStore), AndroidManifest (receivers + TTS_SERVICE query), SkillRouter (POST_NOTIFICATIONS description),
+  app/build.gradle.kts (instrumentation runner, room.schemaLocation KSP arg, androidTest deps),
+  gradle/libs.versions.toml (androidx.test.ext:junit 1.3.0, androidx.test:runner 1.7.0 — test-only, Apache-2.0).
+- Measured: 129/129 pure unit/smoke tests pass under Kotlin 2.4.21. Breakdown: TimerSkill 12,
+  DurationParser 11, TimeParser 20, AlarmSkill 7, Orchestrator smoke 2 (= 52 existing) + NoteParser 13,
+  ListParser 13, ReminderParser 12, WeatherParser 14, NavigationParser 8, DeviceParser 17 (= 77 new).
+  (The 3 coroutines-test OrchestratorTest methods and the 3 instrumented DaoTest methods are not run by
+  the sandbox harness.) The full Android-dependent layer (core/nlu/data/web/service/skills)
+  compile-checked against accurate API stubs (Room, DataStore, OkHttp, org.json, CameraManager,
+  AudioManager, PackageManager, AlarmManager, NotificationCompat) — EXIT 0.
+- Decisions made:
+  - Reminder exact-alarm policy: SCHEDULE_EXACT_ALARM (not USE_EXACT_ALARM, which Play restricts to
+    alarm/calendar apps). Falls back to inexact + tells the user when exact is denied (Android 14+ default).
+  - ReminderParser computes the trigger at match time; "at 5" with no am/pm parses literally as 5:00
+    (next occurrence), matching TimeParser. A time is required in v1.
+  - Weather: no location permission; home-city setting + spoken city. Forecast cached 30 min per coords.
+  - NavigationSkill id is "navigate" (matches SPEC_INTENTS); slot "destination".
+  - DeviceSkill needs no runtime permission (torch mode ≠ camera capture); relies on manifest <queries>.
+  - Verified: androidx.test.ext:junit:1.3.0 POM depends on androidx.test:core:1.7.0 (compile), so
+    ApplicationProvider in DaoTest resolves transitively — no separate androidx.test:core dependency added.
+- UNVERIFIED / owner must check:
+  - Full Gradle build (assembleDebug, testDebugUnitTest, lintDebug) and connectedDebugAndroidTest (DaoTest)
+    on a machine with the Android SDK. KSP 2.3.14 + Room 2.8.5 schema export not run here.
+  - Reminder notification firing with the app closed, and re-schedule after a real reboot.
+  - POST_NOTIFICATIONS runtime prompt flow on Android 13+; exact-alarm settings screen on Android 14+.
+  - Live Open-Meteo responses (endpoints/params verified from docs, not called from the sandbox).
+  - Flashlight/volume/app-launch on real hardware; "open <app>" label matching across launchers.
+  - DataStore persistence across restart (SettingsStore) on device.
+- Next: T-030 (ContactResolver) — start of P3 (calls/SMS/Bluetooth/triggers).
