@@ -197,3 +197,50 @@
 - Next: T-040 GeminiGroundedSearch (start of P4 — Web Q&A online). Note: T-040 has a [HUMAN] step —
   the owner must run one grounded Gemini curl request (docs/PROMPTS.md §1) and save the response JSON
   as the test fixture, and provide GEMINI_API_KEY in local.properties.
+
+### 2026-11-28: Session 4 — P4 web Q&A online (T-040 … T-042)
+- Done: Implemented the whole P4 phase in task order.
+  - T-040 GeminiGroundedSearch: web/SearchProvider (interface + SearchResult) + web/GeminiGroundedSearch
+    (OkHttp POST to generateContent with the google_search tool; x-goog-api-key header; key from
+    BuildConfig.GEMINI_API_KEY; blank key → null; HTTP error/timeout/parse failure → null; never throws,
+    rethrows CancellationException). GeminiResponseParser: pure SUMMARY/KEY POINTS text parser
+    (tolerates missing label, -/*/•/numbered bullets) + org.json envelope navigation
+    (candidates[0].content.parts[*].text; groundingMetadata.groundingChunks[*].web.{uri,title}).
+  - T-041 WebSkill + nlu/WebQueryParser (search for/look up/latest news on → 0.7; who is/what is/tell me
+    about → 0.3) + ui/ResultsPanel (summary, numbered key points, sources open in a Custom Tab).
+    AssistantScreen now uses ResultsPanel for answers and always shows the current mode (ARCHITECTURE §9).
+  - T-042 web/ConnectivityChecker (default-network callback + synchronous seed), web/SearchCache
+    (in-memory LRU, session-only), web/GoogleHandoff.openInGoogle (Custom Tab; AI Mode udm=50, verified).
+    WebSkill follows the mode order: OFFLINE/no-connectivity → cached summary or offline message;
+    ONLINE → Gemini, on failure offer "Open in Google?" via Confirm; PRIVATE → offer hand-off (local
+    PrivatePipeline arrives in P5).
+- Files added:
+  - web/: SearchProvider, GeminiGroundedSearch (+GeminiResponseParser), ConnectivityChecker, SearchCache, GoogleHandoff
+  - skills/: WebSkill · nlu/: WebQueryParser · ui/: ResultsPanel
+  - test resources: web/gemini_grounded_sample.json (SYNTHETIC placeholder) + web/README.md ([HUMAN] instructions)
+  - tests: web/GeminiTextParserTest (pure), web/GeminiResponseParserTest (fixture, Gradle-only), nlu/WebQueryParserTest
+- Files modified: AppContainer (WebSkill + GeminiGroundedSearch + ConnectivityChecker + SearchCache wired),
+  core/Spoken (+OFFLINE), ui/AssistantScreen (ResultsPanel + mode label), ui/AssistantViewModel (+mode StateFlow),
+  gradle/libs.versions.toml + app/build.gradle.kts (org.json:json test-only dependency).
+- Dependency added (rule 8): org.json:json 20260814, Public Domain, TEST-ONLY. Why: Android's org.json is
+  stubbed in JVM unit tests, so the real artifact is needed to run GeminiResponseParserTest against the
+  fixture. Alternative: Robolectric. Not shipped in the app.
+- Measured: 178/178 pure unit/smoke tests pass (158 prior + GeminiTextParser 9, WebQueryParser 11).
+  The full Android layer incl. web (Gemini client, connectivity, cache, hand-off) + WebSkill compile-checked
+  vs API stubs — EXIT 0. ResultsPanel/AssistantScreen/AssistantViewModel hand-reviewed (Compose not stubbable).
+  GeminiResponseParserTest (fixture + blank-key) runs under Gradle with real org.json — NOT run in the sandbox.
+- Decisions made:
+  - Model defaults to gemini-2.5-flash (verified Search-grounding capable; matches the kit's [HUMAN] curl).
+    Newer Flash-class models also work; change GeminiGroundedSearch.MODEL to swap.
+  - Fixture assertions are structural so they survive replacement with a real capture.
+  - PRIVATE mode offers the Google hand-off (user-confirmed) until the local PrivatePipeline lands in P5;
+    the query is sent to Gemini only in ONLINE mode.
+  - SearchCache is session-only (in-memory); a persisted cache could be added later.
+- UNVERIFIED / owner must check:
+  - [HUMAN] T-040: run the grounded curl (docs/PROMPTS.md §1) with GEMINI_API_KEY and save the real response
+    to app/src/test/resources/web/gemini_grounded_sample.json (replaces the synthetic placeholder).
+  - Full Gradle build + lint + testDebugUnitTest (incl. GeminiResponseParserTest with real org.json).
+  - Live Gemini grounded responses; Custom Tab rendering; AI Mode (udm=50) hand-off on device.
+  - Connectivity callback behavior in airplane mode; cached-summary offline path.
+- Next: T-050 [HUMAN] benchmark official on-device LLM samples (P5). This requires the owner's device to
+  record load time / tokens-per-sec / RAM / thermals and pick the runtime + model (plan.md §3 D10).

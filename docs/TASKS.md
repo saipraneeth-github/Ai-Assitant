@@ -123,18 +123,18 @@ Deps: T-033 · Do: MediaSession whose play/pause (or hook) callback triggers `on
 
 ## PHASE P4: Web Q&A (online)
 
-### [ ] T-040 GeminiGroundedSearch
+### [x] T-040 GeminiGroundedSearch
 Deps: T-003 · Files: web/SearchProvider.kt, web/GeminiGroundedSearch.kt, test resource web/gemini_grounded_sample.json
 [HUMAN]: run one grounded curl request per docs/PROMPTS.md §1 and save the response JSON as the test fixture.
 Do: OkHttp POST to the `generateContent` endpoint with the `google_search` tool; parse SUMMARY and KEY POINTS from the text, plus groundingMetadata sources. Return null on HTTP 429, 5xx, or a timeout; never throw. ⚠ verify the endpoint, model name, tool field name, and response shape.
 Accept: parser unit test passes against the fixture; the API key is read from BuildConfig; a blank key returns null.
 
-### [ ] T-041 WebSkill + results UI
+### [x] T-041 WebSkill + results UI
 Deps: T-040, T-012 · Files: skills/WebSkill.kt, ui/ResultsPanel.kt
 Do: match "search for / look up / tell me about / who is / what is / latest news on …" (score 0.3 to 0.7); follow the mode-switch order; the UI shows the summary, ranked key points (numbered), and tappable sources (Custom Tab).
 Accept: "search for latest news on electric cars" → 2–3 spoken sentences, 3–5 on-screen key points, links open.
 
-### [ ] T-042 Google hand-off + connectivity
+### [x] T-042 Google hand-off + connectivity
 Deps: T-041 · Do: `openInGoogle(query, aiMode)` using a Custom Tab (⚠ verify the AI Mode URL parameter; fall back to plain search); a `ConnectivityChecker` (ConnectivityManager callback). Offline → friendly message plus a cached-summary lookup.
 Accept: airplane mode → "I'm offline…"; Gemini failure → offers "Open in Google?" through a Confirm.
 

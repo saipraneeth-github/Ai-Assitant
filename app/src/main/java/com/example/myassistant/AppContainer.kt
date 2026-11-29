@@ -21,10 +21,14 @@ import com.example.myassistant.skills.ReminderSkill
 import com.example.myassistant.skills.SmsSkill
 import com.example.myassistant.skills.TimerSkill
 import com.example.myassistant.skills.WeatherSkill
+import com.example.myassistant.skills.WebSkill
 import com.example.myassistant.voice.AndroidSttEngine
 import com.example.myassistant.voice.AndroidTtsEngine
 import com.example.myassistant.voice.AudioSessionManager
+import com.example.myassistant.web.ConnectivityChecker
+import com.example.myassistant.web.GeminiGroundedSearch
 import com.example.myassistant.web.OpenMeteoClient
+import com.example.myassistant.web.SearchCache
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -59,6 +63,9 @@ class AppContainer(application: Context) {
     private val weatherClient = OpenMeteoClient(httpClient)
     private val contactResolver = ContactResolver(appContext)
     private val audioSession = AudioSessionManager(appContext)
+    private val searchProvider = GeminiGroundedSearch(httpClient)
+    private val connectivity = ConnectivityChecker(appContext)
+    private val searchCache = SearchCache()
 
     // Order matters: specific skills before the web catch-all (ARCHITECTURE §7).
     // EchoSkill is temporary (T-012) for testing the voice loop.
@@ -73,6 +80,7 @@ class AppContainer(application: Context) {
         DeviceSkill(),
         CallSkill(contactResolver),
         SmsSkill(contactResolver),
+        WebSkill(searchProvider, settings, connectivity, searchCache),
         EchoSkill(),
     )
 

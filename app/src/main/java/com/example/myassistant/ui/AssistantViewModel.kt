@@ -5,11 +5,14 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.myassistant.MyAssistantApp
 import com.example.myassistant.core.AssistantEvent
+import com.example.myassistant.core.AssistantMode
 import com.example.myassistant.core.AssistantState
 import com.example.myassistant.core.Source
 import com.example.myassistant.voice.AndroidSttEngine
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 /** One line in the on-screen transcript. */
@@ -27,6 +30,10 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     private val container = (app as MyAssistantApp).container
 
     val state: StateFlow<AssistantState> = container.orchestrator.state
+
+    /** Current web mode, always shown in the UI (ARCHITECTURE §9). */
+    val mode: StateFlow<AssistantMode> = container.settings.mode
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AssistantMode.ONLINE)
 
     private val _transcript = MutableStateFlow<List<TranscriptEntry>>(emptyList())
     val transcript: StateFlow<List<TranscriptEntry>> = _transcript

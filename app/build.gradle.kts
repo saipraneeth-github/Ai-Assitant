@@ -106,6 +106,7 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.org.json)   // real org.json for JVM parser tests (T-040)
 
     // Instrumented DAO test (T-022). Test-only; not shipped in the app.
     androidTestImplementation(libs.androidx.test.ext.junit)

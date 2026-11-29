@@ -1,0 +1,30 @@
+{
+  "candidates": [
+    {
+      "content": {
+        "parts": [
+          {
+            "text": "SUMMARY: Electric car sales keep growing in 2026, with several new affordable models reaching the market. Charging infrastructure is expanding quickly across major regions.\nKEY POINTS:\n- Global EV sales rose sharply year over year\n- New affordable models launched by major brands\n- Fast-charging networks expanded in cities\n- Battery prices continued to decline\n- Government incentives remain in many countries"
+          }
+        ],
+        "role": "model"
+      },
+      "finishReason": "STOP",
+      "groundingMetadata": {
+        "webSearchQueries": ["latest news on electric cars"],
+        "groundingChunks": [
+          { "web": { "uri": "https://example.com/ev-sales-2026", "title": "example.com" } },
+          { "web": { "uri": "https://example.org/ev-charging", "title": "example.org" } }
+        ],
+        "groundingSupports": [
+          {
+            "segment": { "startIndex": 0, "endIndex": 80, "text": "Electric car sales keep growing in 2026" },
+            "groundingChunkIndices": [0]
+          }
+        ]
+      }
+    }
+  ],
+  "usageMetadata": { "promptTokenCount": 50, "candidatesTokenCount": 120, "totalTokenCount": 170 },
+  "modelVersion": "gemini-2.5-flash"
+}

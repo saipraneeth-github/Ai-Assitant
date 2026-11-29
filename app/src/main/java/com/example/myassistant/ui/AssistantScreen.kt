@@ -12,13 +12,11 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -27,6 +25,7 @@ import com.example.myassistant.core.AssistantState
 @Composable
 fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     val state by viewModel.state.collectAsState()
+    val mode by viewModel.mode.collectAsState()
     val transcript by viewModel.transcript.collectAsState()
     val permission by viewModel.permissionRequest.collectAsState()
 
@@ -48,6 +47,7 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
             Text("MyAssistant", style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(4.dp))
             Text(stateLabel(state), style = MaterialTheme.typography.bodyMedium)
+            Text("Mode: ${mode.name.lowercase()}", style = MaterialTheme.typography.bodySmall)
             if (viewModel.usingCloudRecognizer) {
                 Text(
                     "On-device speech is unavailable; using cloud recognition.",
@@ -79,24 +79,15 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
 
 @Composable
 private fun TranscriptRow(entry: TranscriptEntry) {
-    val uriHandler = LocalUriHandler.current
     Column(modifier = Modifier.padding(vertical = 6.dp)) {
         val label = if (entry.kind == TranscriptEntry.Kind.HEARD) "You" else "Assistant"
         Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-        Text(entry.text, style = MaterialTheme.typography.bodyLarge)
-        if (entry.keyPoints.isNotEmpty()) {
-            Spacer(Modifier.height(4.dp))
-            entry.keyPoints.forEachIndexed { index, point ->
-                Text("${index + 1}. $point", style = MaterialTheme.typography.bodyMedium)
-            }
-        }
-        if (entry.sources.isNotEmpty()) {
-            Spacer(Modifier.height(4.dp))
-            entry.sources.forEach { source ->
-                TextButton(onClick = { runCatching { uriHandler.openUri(source.url) } }) {
-                    Text(source.title.ifBlank { source.url })
-                }
-            }
+        if (entry.kind == TranscriptEntry.Kind.RESPONDED &&
+            (entry.keyPoints.isNotEmpty() || entry.sources.isNotEmpty())
+        ) {
+            ResultsPanel(entry.text, entry.keyPoints, entry.sources)
+        } else {
+            Text(entry.text, style = MaterialTheme.typography.bodyLarge)
         }
     }
 }
