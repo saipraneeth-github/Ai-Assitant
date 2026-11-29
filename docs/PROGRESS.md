@@ -88,3 +88,159 @@
   - That KSP 2.3.14 + Room 2.8.5 + Kotlin 2.4.21 resolve together in the owner's Gradle (versions are
     individually verified as latest stable; the combination is expected to work but was not resolved here).
 - Next: T-022 (Room setup)
+
+### 2026-11-28: Session 2 — P2 daily utilities (T-022 … T-029)
+- Done: Implemented the whole P2 phase in task order.
+  - T-022 Room: NoteEntity/ListItemEntity/ReminderEntity + DAOs, AppDatabase v1 (exportSchema=true,
+    singleton get(context), file myassistant.db). Instrumented in-memory DaoTest (3 tests).
+  - T-023 NotesSkill + NoteParser (add/read last 5/delete last; empty → "You have no notes.").
+  - T-024 ListsSkill + ListParser (add/remove/read/clear; default list "shopping"; clear asks Confirm).
+  - T-025 ReminderSkill + ReminderParser + service/{ReminderScheduler,ReminderReceiver,BootReceiver}.
+    Room-backed; AlarmManager exact when canScheduleExactAlarms(), else inexact setAndAllowWhileIdle
+    with a spoken note; notification channel "reminders"; POST_NOTIFICATIONS requested via PermissionNeeded;
+    re-scheduled on BOOT_COMPLETED. Manifest receivers registered.
+  - T-026 WeatherSkill + WeatherParser + web/OpenMeteoClient (OkHttp + org.json, no new deps).
+    Geocoding + forecast endpoints verified against open-meteo.com/en/docs; WMO code table mapped;
+    home-city fallback from SettingsStore; 30-min forecast cache + lifetime geocode cache;
+    offline → "I can't reach the weather service right now."
+  - T-027 NavigationSkill + NavigationParser (google.navigation:q= → geo:0,0?q= fallback).
+  - T-028 DeviceSkill + DeviceParser (CameraManager torch, AudioManager volume up/down/max/mute,
+    PackageManager "open <app>" with exact-then-contains label match; unknown app message).
+  - T-029 SettingsStore (DataStore: mode/homeCity/ttsVoice/speechRate/geminiEnabled) + core/AssistantMode.
+- Files added:
+  - data/: NoteEntity, ListItemEntity, ReminderEntity, AppDatabase, SettingsStore
+  - nlu/: NoteParser, ListParser, ReminderParser, WeatherParser, NavigationParser, DeviceParser
+  - skills/: NotesSkill, ListsSkill, ReminderSkill, WeatherSkill, NavigationSkill, DeviceSkill
+  - service/: ReminderScheduler, ReminderReceiver, BootReceiver · web/: OpenMeteoClient · core/: AssistantMode
+  - tests: nlu/{NoteParserTest, ListParserTest, ReminderParserTest, WeatherParserTest, NavigationParserTest, DeviceParserTest}
+  - androidTest: data/DaoTest
+- Files modified: AppContainer (registered Reminder/Notes/Lists/Weather/Navigation/Device + OkHttpClient +
+  SettingsStore), AndroidManifest (receivers + TTS_SERVICE query), SkillRouter (POST_NOTIFICATIONS description),
+  app/build.gradle.kts (instrumentation runner, room.schemaLocation KSP arg, androidTest deps),
+  gradle/libs.versions.toml (androidx.test.ext:junit 1.3.0, androidx.test:runner 1.7.0 — test-only, Apache-2.0).
+- Measured: 129/129 pure unit/smoke tests pass under Kotlin 2.4.21. Breakdown: TimerSkill 12,
+  DurationParser 11, TimeParser 20, AlarmSkill 7, Orchestrator smoke 2 (= 52 existing) + NoteParser 13,
+  ListParser 13, ReminderParser 12, WeatherParser 14, NavigationParser 8, DeviceParser 17 (= 77 new).
+  (The 3 coroutines-test OrchestratorTest methods and the 3 instrumented DaoTest methods are not run by
+  the sandbox harness.) The full Android-dependent layer (core/nlu/data/web/service/skills)
+  compile-checked against accurate API stubs (Room, DataStore, OkHttp, org.json, CameraManager,
+  AudioManager, PackageManager, AlarmManager, NotificationCompat) — EXIT 0.
+- Decisions made:
+  - Reminder exact-alarm policy: SCHEDULE_EXACT_ALARM (not USE_EXACT_ALARM, which Play restricts to
+    alarm/calendar apps). Falls back to inexact + tells the user when exact is denied (Android 14+ default).
+  - ReminderParser computes the trigger at match time; "at 5" with no am/pm parses literally as 5:00
+    (next occurrence), matching TimeParser. A time is required in v1.
+  - Weather: no location permission; home-city setting + spoken city. Forecast cached 30 min per coords.
+  - NavigationSkill id is "navigate" (matches SPEC_INTENTS); slot "destination".
+  - DeviceSkill needs no runtime permission (torch mode ≠ camera capture); relies on manifest <queries>.
+  - Verified: androidx.test.ext:junit:1.3.0 POM depends on androidx.test:core:1.7.0 (compile), so
+    ApplicationProvider in DaoTest resolves transitively — no separate androidx.test:core dependency added.
+- UNVERIFIED / owner must check:
+  - Full Gradle build (assembleDebug, testDebugUnitTest, lintDebug) and connectedDebugAndroidTest (DaoTest)
+    on a machine with the Android SDK. KSP 2.3.14 + Room 2.8.5 schema export not run here.
+  - Reminder notification firing with the app closed, and re-schedule after a real reboot.
+  - POST_NOTIFICATIONS runtime prompt flow on Android 13+; exact-alarm settings screen on Android 14+.
+  - Live Open-Meteo responses (endpoints/params verified from docs, not called from the sandbox).
+  - Flashlight/volume/app-launch on real hardware; "open <app>" label matching across launchers.
+  - DataStore persistence across restart (SettingsStore) on device.
+- Next: T-030 (ContactResolver) — start of P3 (calls/SMS/Bluetooth/triggers).
+
+### 2026-11-28: Session 3 — P3 calls, SMS, Bluetooth, triggers (T-030 … T-035)
+- Done: Implemented the whole P3 phase in task order.
+  - T-030 ContactResolver: pure ContactMatcher (normalize; exact 1.0 / contains 0.7 / Levenshtein ≤2
+    0.5/0.4; top 3; mobile-preferred number) + Android ContactResolver querying
+    ContactsContract.CommonDataKinds.Phone. Missing READ_CONTACTS throws PermissionNeeded.
+  - T-031 CallSkill + CallParser: resolve → Confirm("Call Mom on mobile?") → ACTION_CALL; ambiguity →
+    "Did you mean X or Y?"; bare "call" → "Who should I call?"; CALL_PHONE denied → ACTION_DIAL fallback.
+  - T-032 SmsSkill + SmsParser: "text NAME saying MSG" opens a draft; "text NAME" → dictation →
+    read-back "Send it or edit?" → ACTION_SENDTO smsto: draft. v1 never sends silently (no SEND_SMS).
+  - T-033 AudioSessionManager (voice/) + core/AudioSession interface: API 31 setCommunicationDevice
+    picks TYPE_BLUETOOTH_SCO / TYPE_BLE_HEADSET; MODE_IN_COMMUNICATION during the turn, restored after;
+    BLUETOOTH_CONNECT requested lazily only when a headset is present. Orchestrator prepare()/release()
+    hooked around the turn (new optional ctor param, default null → existing tests unaffected).
+  - T-034 Triggers: service/AssistantTileService (Quick Settings) + ui/AssistantWidget (RemoteViews, no
+    Glance dep). Both launch MainActivity with ACTION_ASSIST_TRIGGER; MainActivity defers onTalk() to
+    onResume (mic needs a visible activity), launchMode=singleTop + onNewIntent. Tile uses the
+    PendingIntent startActivityAndCollapse overload on API 34+ (Intent overload throws there).
+  - T-035 HeadsetTrigger (voice/): framework MediaSession play/pause/hook → onTrigger(); active only
+    while foreground (onResume/onPause). Background media-button routing is out of scope for v1.
+- Files added:
+  - skills/: ContactResolver (ContactMatcher + ContactResolver), CallSkill, SmsSkill
+  - nlu/: CallParser, SmsParser · voice/: AudioSessionManager, HeadsetTrigger
+  - service/: AssistantTileService · ui/: AssistantWidget
+  - res/layout/widget_assistant.xml, res/xml/widget_assistant_info.xml
+  - tests: skills/ContactMatcherTest, nlu/{CallParserTest, SmsParserTest}
+- Files modified: core/Voice.kt (+AudioSession), core/Orchestrator.kt (audio prepare/release + catch),
+  AppContainer (ContactResolver, CallSkill, SmsSkill, AudioSessionManager wired), ui/MainActivity
+  (trigger + headset lifecycle), AndroidManifest (tile service, widget receiver, singleTop),
+  res/values/strings.xml (widget/tile labels).
+- Measured: 158/158 pure unit/smoke tests pass (129 prior + ContactMatcher 12, CallParser 9, SmsParser 8).
+  Android layer (core/nlu/data/web/reminder-services/skills + AudioSessionManager) and voice
+  (AudioSessionManager + HeadsetTrigger) compile-checked vs API stubs — EXIT 0. Tile/widget/MainActivity
+  hand-reviewed against verified framework APIs (Compose/framework not stubbable in the sandbox).
+- Decisions made:
+  - Contact ambiguity rule: an exact name match (score 1.0) resolves directly; otherwise >1 candidate →
+    ask "Did you mean X or Y?". Levenshtein is whole-name edit distance.
+  - CallSkill falls back to ACTION_DIAL (no permission needed) rather than requesting CALL_PHONE, per card.
+  - SmsSkill one-shot (body given) opens the draft directly; multi-turn dictation reads back first.
+  - Widget uses RemoteViews to avoid adding a Glance dependency (rule 8). Tile icon reuses the launcher foreground.
+  - AudioSessionManager only requests BLUETOOTH_CONNECT when a BT communication device is actually present;
+    no headset → no-op. SecurityException during routing degrades to the phone route.
+  - Headset MediaSession is foreground-only; documented limitation (no background MediaButtonReceiver).
+- UNVERIFIED / owner must check:
+  - Full Gradle build + lint + instrumented tests on a machine with the Android SDK.
+  - [HUMAN] T-033: with a BT headset, mic + replies route through it; without one, nothing breaks.
+  - [HUMAN] T-034: tap the tile / widget → app opens and listens (mic permission prompt on first use).
+  - [HUMAN] T-035: headset play/pause starts a turn while the app is foreground; background behavior limited.
+  - Real contact resolution + call/SMS draft flows on device; READ_CONTACTS / CALL_PHONE prompts.
+  - Tile PendingIntent path on Android 14+; widget rendering across launchers.
+- Next: T-040 GeminiGroundedSearch (start of P4 — Web Q&A online). Note: T-040 has a [HUMAN] step —
+  the owner must run one grounded Gemini curl request (docs/PROMPTS.md §1) and save the response JSON
+  as the test fixture, and provide GEMINI_API_KEY in local.properties.
+
+### 2026-11-28: Session 4 — P4 web Q&A online (T-040 … T-042)
+- Done: Implemented the whole P4 phase in task order.
+  - T-040 GeminiGroundedSearch: web/SearchProvider (interface + SearchResult) + web/GeminiGroundedSearch
+    (OkHttp POST to generateContent with the google_search tool; x-goog-api-key header; key from
+    BuildConfig.GEMINI_API_KEY; blank key → null; HTTP error/timeout/parse failure → null; never throws,
+    rethrows CancellationException). GeminiResponseParser: pure SUMMARY/KEY POINTS text parser
+    (tolerates missing label, -/*/•/numbered bullets) + org.json envelope navigation
+    (candidates[0].content.parts[*].text; groundingMetadata.groundingChunks[*].web.{uri,title}).
+  - T-041 WebSkill + nlu/WebQueryParser (search for/look up/latest news on → 0.7; who is/what is/tell me
+    about → 0.3) + ui/ResultsPanel (summary, numbered key points, sources open in a Custom Tab).
+    AssistantScreen now uses ResultsPanel for answers and always shows the current mode (ARCHITECTURE §9).
+  - T-042 web/ConnectivityChecker (default-network callback + synchronous seed), web/SearchCache
+    (in-memory LRU, session-only), web/GoogleHandoff.openInGoogle (Custom Tab; AI Mode udm=50, verified).
+    WebSkill follows the mode order: OFFLINE/no-connectivity → cached summary or offline message;
+    ONLINE → Gemini, on failure offer "Open in Google?" via Confirm; PRIVATE → offer hand-off (local
+    PrivatePipeline arrives in P5).
+- Files added:
+  - web/: SearchProvider, GeminiGroundedSearch (+GeminiResponseParser), ConnectivityChecker, SearchCache, GoogleHandoff
+  - skills/: WebSkill · nlu/: WebQueryParser · ui/: ResultsPanel
+  - test resources: web/gemini_grounded_sample.json (SYNTHETIC placeholder) + web/README.md ([HUMAN] instructions)
+  - tests: web/GeminiTextParserTest (pure), web/GeminiResponseParserTest (fixture, Gradle-only), nlu/WebQueryParserTest
+- Files modified: AppContainer (WebSkill + GeminiGroundedSearch + ConnectivityChecker + SearchCache wired),
+  core/Spoken (+OFFLINE), ui/AssistantScreen (ResultsPanel + mode label), ui/AssistantViewModel (+mode StateFlow),
+  gradle/libs.versions.toml + app/build.gradle.kts (org.json:json test-only dependency).
+- Dependency added (rule 8): org.json:json 20260814, Public Domain, TEST-ONLY. Why: Android's org.json is
+  stubbed in JVM unit tests, so the real artifact is needed to run GeminiResponseParserTest against the
+  fixture. Alternative: Robolectric. Not shipped in the app.
+- Measured: 178/178 pure unit/smoke tests pass (158 prior + GeminiTextParser 9, WebQueryParser 11).
+  The full Android layer incl. web (Gemini client, connectivity, cache, hand-off) + WebSkill compile-checked
+  vs API stubs — EXIT 0. ResultsPanel/AssistantScreen/AssistantViewModel hand-reviewed (Compose not stubbable).
+  GeminiResponseParserTest (fixture + blank-key) runs under Gradle with real org.json — NOT run in the sandbox.
+- Decisions made:
+  - Model defaults to gemini-2.5-flash (verified Search-grounding capable; matches the kit's [HUMAN] curl).
+    Newer Flash-class models also work; change GeminiGroundedSearch.MODEL to swap.
+  - Fixture assertions are structural so they survive replacement with a real capture.
+  - PRIVATE mode offers the Google hand-off (user-confirmed) until the local PrivatePipeline lands in P5;
+    the query is sent to Gemini only in ONLINE mode.
+  - SearchCache is session-only (in-memory); a persisted cache could be added later.
+- UNVERIFIED / owner must check:
+  - [HUMAN] T-040: run the grounded curl (docs/PROMPTS.md §1) with GEMINI_API_KEY and save the real response
+    to app/src/test/resources/web/gemini_grounded_sample.json (replaces the synthetic placeholder).
+  - Full Gradle build + lint + testDebugUnitTest (incl. GeminiResponseParserTest with real org.json).
+  - Live Gemini grounded responses; Custom Tab rendering; AI Mode (udm=50) hand-off on device.
+  - Connectivity callback behavior in airplane mode; cached-summary offline path.
+- Next: T-050 [HUMAN] benchmark official on-device LLM samples (P5). This requires the owner's device to
+  record load time / tokens-per-sec / RAM / thermals and pick the runtime + model (plan.md §3 D10).

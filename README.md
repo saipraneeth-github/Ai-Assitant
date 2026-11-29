@@ -5,9 +5,15 @@ A personal, **on-device** Android voice assistant. Push-to-talk voice loop, ever
 spoken summaries and ranked key points. Speech, intent parsing, and (later) a local LLM run on the
 phone; the network is used only for grounded web search, weather, and fetching public pages.
 
-> **Status:** early development. P0 (skeleton) + P1 (voice I/O) are implemented, plus Timer and Alarm
-> skills. See [`docs/TASKS.md`](docs/TASKS.md) for the roadmap and [`docs/PROGRESS.md`](docs/PROGRESS.md)
-> for the latest handoff. **Read [`AGENTS.md`](AGENTS.md) first** — it is the source of truth for rules.
+> **Status:** early development. P0–P4 are implemented: voice I/O; daily utilities (Timer, Alarm,
+> Reminders, Notes, Lists, Weather, Navigation, Device control); calls/SMS drafts, Bluetooth headset
+> routing, and Quick Settings / widget / headset-button triggers; and online web Q&A with grounded
+> Gemini search, spoken summaries, numbered key points, and tappable sources. See
+> [`docs/TASKS.md`](docs/TASKS.md) for the roadmap and [`docs/PROGRESS.md`](docs/PROGRESS.md) for the
+> latest handoff. **Read [`AGENTS.md`](AGENTS.md) first** — it is the source of truth for rules.
+>
+> Web Q&A needs a `GEMINI_API_KEY` in `local.properties` (see `local.properties.example`). Without it,
+> online search returns nothing and the assistant offers to open Google instead.
 
 ## Requirements
 - Android Studio (latest stable) with an Android SDK that includes **API 37**.
@@ -25,19 +31,32 @@ cp local.properties.example local.properties
 ./gradlew :app:testDebugUnitTest
 ./gradlew :app:installDebug
 ```
-Then open **MyAssistant**, tap **Talk**, and say e.g. `echo hello`, `set a timer for 5 minutes`,
-or `wake me at 6:30 am`.
+Then open **MyAssistant**, tap **Talk**, and try things like:
+- `set a timer for 5 minutes` · `wake me at 6:30 am`
+- `remind me in 20 minutes to stretch` · `remind me to call dad at 6 pm`
+- `note buy milk` · `read my notes` · `add eggs to my shopping list`
+- `what's the weather` · `will it rain tomorrow in London`
+- `navigate to the airport` · `turn on the flashlight` · `volume up` · `open Spotify`
+- `call mom` (asks to confirm) · `text mom saying i'm running late` (opens a draft)
+- `search for latest news on electric cars` · `who is the prime minister of canada` (needs a Gemini key)
+
+You can also trigger the assistant from the **Quick Settings tile**, the **home-screen widget**, or a
+**headset play/pause button** (while the app is open).
 
 ## Project layout
 ```
 app/src/main/java/com/example/myassistant/
-  core/      contracts: Utterance, Skill, SkillRouter, Orchestrator, SttEngine, TtsEngine, …
+  core/      contracts: Utterance, Skill, SkillRouter, Orchestrator, SttEngine, TtsEngine, AssistantMode
   voice/     AndroidSttEngine, AndroidTtsEngine
-  nlu/       pure parsers (TimeParser, …)
-  skills/    TimerSkill, AlarmSkill, EchoSkill (temporary test skill), …
-  data/      Secrets (Room + DataStore arrive in P2)
-  ui/        Compose screen, ViewModel, permission helper
-  web/ llm/ service/   (arrive in P4/P5/P3)
+  nlu/       pure parsers: Time, Note, List, Reminder, Weather, Navigation, Device, Call, Sms, WebQuery
+  skills/    Timer, Alarm, Reminder, Notes, Lists, Weather, Navigation, Device, Call, Sms, Web,
+             ContactResolver, Echo (temporary)
+  data/      Room (AppDatabase + Note/ListItem/Reminder entities & DAOs), SettingsStore (DataStore), Secrets
+  service/   ReminderScheduler, ReminderReceiver, BootReceiver, AssistantTileService
+  voice/     AndroidSttEngine, AndroidTtsEngine, AudioSessionManager (Bluetooth), HeadsetTrigger
+  web/       OpenMeteoClient, GeminiGroundedSearch (+SearchProvider), ConnectivityChecker, SearchCache, GoogleHandoff
+  ui/        Compose screen, ViewModel, permission helper, AssistantWidget, ResultsPanel
+  llm/       (local LLM arrives in P5)
 ```
 
 ## Documentation

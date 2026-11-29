@@ -41,6 +41,7 @@ class SkillRouter(
         "android.permission.CALL_PHONE" -> "place calls"
         "android.permission.RECORD_AUDIO" -> "use the microphone"
         "android.permission.BLUETOOTH_CONNECT" -> "use your Bluetooth headset"
+        "android.permission.POST_NOTIFICATIONS" -> "show reminders"
         else -> "do that"
     }
 }

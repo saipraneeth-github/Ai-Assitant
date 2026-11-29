@@ -6,6 +6,7 @@ object Spoken {
     const val STT_UNAVAILABLE = "Speech recognition isn't available on this phone."
     const val NEED_MIC = "I need microphone permission to listen."
     const val NETWORK = "I can't reach the internet right now."
+    const val OFFLINE = "I'm offline right now. I can still do timers, notes, and calls."
     const val CANCELLED = "Okay, cancelled."
     const val OFFER_SEARCH = "I didn't get that. Want me to search the web for it?"
     fun needPermission(what: String) = "I need permission to $what. Tap allow, then ask me again."

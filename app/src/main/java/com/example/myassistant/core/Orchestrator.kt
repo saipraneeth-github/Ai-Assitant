@@ -22,6 +22,7 @@ class Orchestrator(
     private val router: SkillRouter,
     private val ctx: SkillContext,
     private val scope: CoroutineScope,
+    private val audio: AudioSession? = null,
 ) {
     private val _state = MutableStateFlow(AssistantState.IDLE)
     val state: StateFlow<AssistantState> = _state
@@ -47,6 +48,7 @@ class Orchestrator(
 
     private suspend fun runConversation() {
         try {
+            audio?.prepare()   // route to a Bluetooth headset if present (may request permission)
             var again = true
             while (again) {
                 _state.value = AssistantState.LISTENING
@@ -72,7 +74,13 @@ class Orchestrator(
                     }
                 }
             }
+        } catch (e: PermissionNeeded) {
+            // Only audio.prepare() throws this here (Bluetooth routing); ask via the UI.
+            pending = null
+            _events.emit(AssistantEvent.PermissionNeeded(e.permission))
+            speak(Spoken.needPermission("use your Bluetooth headset"))
         } finally {
+            audio?.release()
             _state.value = AssistantState.IDLE
         }
     }

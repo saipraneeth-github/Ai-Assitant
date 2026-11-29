@@ -7,14 +7,33 @@ import com.example.myassistant.core.SkillContext
 import com.example.myassistant.core.SkillRouter
 import com.example.myassistant.core.SttEngine
 import com.example.myassistant.core.TtsEngine
+import com.example.myassistant.data.AppDatabase
+import com.example.myassistant.data.SettingsStore
 import com.example.myassistant.skills.AlarmSkill
+import com.example.myassistant.skills.CallSkill
+import com.example.myassistant.skills.ContactResolver
+import com.example.myassistant.skills.DeviceSkill
 import com.example.myassistant.skills.EchoSkill
+import com.example.myassistant.skills.ListsSkill
+import com.example.myassistant.skills.NavigationSkill
+import com.example.myassistant.skills.NotesSkill
+import com.example.myassistant.skills.ReminderSkill
+import com.example.myassistant.skills.SmsSkill
 import com.example.myassistant.skills.TimerSkill
+import com.example.myassistant.skills.WeatherSkill
+import com.example.myassistant.skills.WebSkill
 import com.example.myassistant.voice.AndroidSttEngine
 import com.example.myassistant.voice.AndroidTtsEngine
+import com.example.myassistant.voice.AudioSessionManager
+import com.example.myassistant.web.ConnectivityChecker
+import com.example.myassistant.web.GeminiGroundedSearch
+import com.example.myassistant.web.OpenMeteoClient
+import com.example.myassistant.web.SearchCache
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import okhttp3.OkHttpClient
 
 /**
  * Manual dependency injection (no Hilt). Constructs the whole object graph once.
@@ -34,14 +53,37 @@ class AppContainer(application: Context) {
     val stt: SttEngine = AndroidSttEngine(appContext)
     val tts: TtsEngine = AndroidTtsEngine(appContext)
 
+    val database: AppDatabase = AppDatabase.get(appContext)
+    val settings: SettingsStore = SettingsStore(appContext)
+
+    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .build()
+    private val weatherClient = OpenMeteoClient(httpClient)
+    private val contactResolver = ContactResolver(appContext)
+    private val audioSession = AudioSessionManager(appContext)
+    private val searchProvider = GeminiGroundedSearch(httpClient)
+    private val connectivity = ConnectivityChecker(appContext)
+    private val searchCache = SearchCache()
+
     // Order matters: specific skills before the web catch-all (ARCHITECTURE §7).
     // EchoSkill is temporary (T-012) for testing the voice loop.
     val skills: List<Skill> = listOf(
         TimerSkill(),
         AlarmSkill(),
+        ReminderSkill(database.reminderDao()),
+        NotesSkill(database.noteDao()),
+        ListsSkill(database.listItemDao()),
+        WeatherSkill(weatherClient, settings),
+        NavigationSkill(),
+        DeviceSkill(),
+        CallSkill(contactResolver),
+        SmsSkill(contactResolver),
+        WebSkill(searchProvider, settings, connectivity, searchCache),
         EchoSkill(),
     )
 
     val router = SkillRouter(skills)
-    val orchestrator = Orchestrator(stt, tts, router, skillContext, scope)
+    val orchestrator = Orchestrator(stt, tts, router, skillContext, scope, audioSession)
 }

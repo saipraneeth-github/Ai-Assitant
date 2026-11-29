@@ -1,0 +1,71 @@
+package com.example.myassistant.skills
+
+import com.example.myassistant.core.AssistantResponse
+import com.example.myassistant.core.Match
+import com.example.myassistant.core.Skill
+import com.example.myassistant.core.SkillContext
+import com.example.myassistant.core.Source
+import com.example.myassistant.core.Utterance
+import com.example.myassistant.data.SettingsStore
+import com.example.myassistant.nlu.WeatherParser
+import com.example.myassistant.web.OpenMeteoClient
+import java.io.IOException
+import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.first
+
+/** Answers weather questions via Open-Meteo (T-026). Falls back to the saved home city. */
+class WeatherSkill(
+    private val client: OpenMeteoClient,
+    private val settings: SettingsStore,
+) : Skill {
+    override val id = "weather"
+
+    override fun match(utterance: Utterance): Match? {
+        val query = WeatherParser.parse(utterance.text) ?: return null
+        return Match(1.0f, mapOf("city" to (query.city ?: ""), "tomorrow" to query.tomorrow.toString()))
+    }
+
+    override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match): AssistantResponse {
+        val cityName = match.slots.getValue("city").ifEmpty { settings.homeCity.first() }
+        val tomorrow = match.slots.getValue("tomorrow").toBoolean()
+        if (cityName.isEmpty()) {
+            return AssistantResponse(
+                "Tell me a city, or set your home city in settings. For example, weather in London.",
+            )
+        }
+
+        val place = try {
+            client.geocode(cityName)
+        } catch (e: IOException) {
+            return AssistantResponse(OFFLINE)
+        } ?: return AssistantResponse("I couldn't find $cityName.")
+
+        val weather = try {
+            client.forecast(place)
+        } catch (e: IOException) {
+            return AssistantResponse(OFFLINE)
+        }
+
+        val spoken = if (tomorrow) {
+            val day = weather.tomorrow ?: weather.today
+            "Tomorrow in ${place.name}: ${OpenMeteoClient.describe(day.code)}, " +
+                "high ${day.maxC.roundToInt()} and low ${day.minC.roundToInt()} degrees, " +
+                "${day.rainProb} percent chance of rain."
+        } else {
+            val c = weather.current
+            val t = weather.today
+            "It's ${c.tempC.roundToInt()} degrees and ${OpenMeteoClient.describe(c.code)} in ${place.name}. " +
+                "Today's high is ${t.maxC.roundToInt()}, low ${t.minC.roundToInt()}, " +
+                "with a ${t.rainProb} percent chance of rain."
+        }
+        return AssistantResponse(
+            spoken = spoken,
+            display = spoken,
+            sources = listOf(Source("Open-Meteo", "https://open-meteo.com")),
+        )
+    }
+
+    private companion object {
+        const val OFFLINE = "I can't reach the weather service right now."
+    }
+}

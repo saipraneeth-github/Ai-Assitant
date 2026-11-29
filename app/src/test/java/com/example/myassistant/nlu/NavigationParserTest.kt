@@ -1,0 +1,17 @@
+package com.example.myassistant.nlu
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class NavigationParserTest {
+    @Test fun navigate_to() = assertEquals("the airport", NavigationParser.parse("navigate to the airport"))
+    @Test fun directions_to() = assertEquals("home", NavigationParser.parse("directions to home"))
+    @Test fun take_me_to() = assertEquals("work", NavigationParser.parse("take me to work"))
+    @Test fun get_directions_to() = assertEquals("central park", NavigationParser.parse("get directions to central park"))
+    @Test fun navigate_without_to() = assertEquals("the station", NavigationParser.parse("navigate the station"))
+
+    @Test fun not_navigation() = assertNull(NavigationParser.parse("set a timer"))
+    @Test fun open_app_not_navigation() = assertNull(NavigationParser.parse("open spotify"))
+    @Test fun empty_destination() = assertNull(NavigationParser.parse("navigate to"))
+}

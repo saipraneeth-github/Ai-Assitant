@@ -26,6 +26,7 @@ android {
         targetSdk { version = release(37) }
         versionCode = 1
         versionName = "0.1.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
     buildTypes {
@@ -73,6 +74,11 @@ kotlin {
     }
 }
 
+// Room exports its schema here (T-022). The JSON files are generated on the first build.
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
+}
+
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime)
@@ -100,4 +106,9 @@ dependencies {
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.org.json)   // real org.json for JVM parser tests (T-040)
+
+    // Instrumented DAO test (T-022). Test-only; not shipped in the app.
+    androidTestImplementation(libs.androidx.test.ext.junit)
+    androidTestImplementation(libs.androidx.test.runner)
 }
