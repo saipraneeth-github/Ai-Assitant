@@ -129,6 +129,9 @@ Deps: T-003 · Files: web/SearchProvider.kt, web/GeminiGroundedSearch.kt, test r
 Do: OkHttp POST to the `generateContent` endpoint with the `google_search` tool; parse SUMMARY and KEY POINTS from the text, plus groundingMetadata sources. Return null on HTTP 429, 5xx, or a timeout; never throw. ⚠ verify the endpoint, model name, tool field name, and response shape.
 Accept: parser unit test passes against the fixture; the API key is read from BuildConfig; a blank key returns null.
 
+### T-040 AMENDMENT (Gemini online)
+- Parse Gemini's text with `SummaryStreamParser` (`feed(fullText)`, then `finish()`) instead of writing a second parser.
+
 ### [x] T-041 WebSkill + results UI
 Deps: T-040, T-012 · Files: skills/WebSkill.kt, ui/ResultsPanel.kt
 Do: match "search for / look up / tell me about / who is / what is / latest news on …" (score 0.3 to 0.7); follow the mode-switch order; the UI shows the summary, ranked key points (numbered), and tappable sources (Custom Tab).
@@ -144,14 +147,44 @@ Accept: airplane mode → "I'm offline…"; Gemini failure → offers "Open in G
 Do: run Google AI Edge Gallery and/or the MediaPipe or llama.cpp Android sample unchanged. Record in docs/benchmarks.md: model, quantization, load time, prefill and generation tokens/sec, peak RAM, temperature after 5 runs, for one 1B and one 3B model.
 Accept: the benchmark table is filled in; pick the runtime and model → write the decision in plan.md §3 (D10).
 
-### [x] T-051 ModelManager
-Deps: T-050 · Files: llm/ModelManager.kt · Do: download a model file on request to `filesDir/models/` (resumable if easy), verify SHA-256 when published, report progress as a Flow, delete, and report free space. Never bundle a model in the APK.
-Accept: a download survives rotation; a corrupted file is detected.
+### [ ] T-050b [HUMAN] Gate L: can OUR app load the model?
+Deps: T-050 · Blocks: T-052 acceptance (not its start)
+Do: (1) find the E2B model file on Hugging Face (litert-community or the Gemma org page); note exact file name, format
+(.task / .litertlm), size, gated or not, licence. (2) Download it on the PC. (3) Find the current runtime library
+(LiteRT-LM or MediaPipe LLM Inference) and its version; confirm in its docs that it supports this model family.
+(4) Smoke test in T-052: load + one streamed sentence on the phone. (5) Read the licence and prohibited-use policy once.
+Accept: PROGRESS.md records file name, runtime + version, licence, smoke-test result. If it fails, fall back to Gemma3-1B and note it.
+Side-load: `adb push <file> /sdcard/Android/data/<package>/files/models/` ⚠ Android 16 may block this path; fallback:
+`adb push <file> /data/local/tmp/` then `adb shell run-as <package> cp /data/local/tmp/<file> files/models/` (debug builds only).
 
-### [ ] T-052 LlmEngine implementation
-Deps: T-051 · Files: llm/{LlmEngine.kt, MediaPipeLlmEngine.kt or LlamaCppEngine.kt}
-Do: implement the interface from ARCHITECTURE §4 for the runtime chosen in T-050; Mutex-serialize calls; lazy load; auto-unload after 2 minutes idle; 4k context cap; cooperative cancellation. ⚠ the runtime API changes often, so verify against the current docs.
-Accept: "Summarize in one sentence: <paragraph>" returns a sensible answer; unload frees RAM (check in the Android Studio Profiler).
+### [ ] T-051 ModelManager (REVISED, D11)
+Deps: T-050 · Files: llm/ModelManager.kt, llm/ModelInfo.kt, MyAssistantApp.kt (onTrimMemory), data/SettingsStore (idleTimeoutMs)
+Do: implement the contract in ARCHITECTURE §4.2. Side-loaded model file only; no download code or tokens in v1.
+Decorator `llm` provides lazy load, idle unload (default 10 min), busy tracking, `preload()`, and `onTrimMemory()`.
+Use a fake engine via `engineFactory` for tests. Idle timer uses `delay()` in the manager's scope; use the injected scope and a test dispatcher in tests.
+Accept: unit tests with FakeLlmEngine: (a) first generate triggers load once; (b) unload fires after idle timeout; (c) no unload while generating;
+(d) onTrimMemory at RUNNING_CRITICAL unloads when idle; (e) switchTo unloads the previous model; (f) verify() fails on a missing file.
+Test: app shows "Model installed: yes/no" for E2B and the 1B model on a debug screen.
+
+### [ ] T-052 LlmEngine runtime implementation (REVISED, D11)
+Deps: T-051, T-050b (library choice) · Files: core/LlmEngine.kt (from File A below), llm/<Runtime>LlmEngine.kt, test/.../core/FakeLlmEngine.kt
+Do:
+1. Add `core/LlmEngine.kt` exactly as in ARCHITECTURE §4.1.
+2. Implement it for the runtime chosen in T-050b. Rules in §4.1 apply: Mutex-serialized, auto-load, `generateStream` is cold and cancellable,
+   deltas not cumulative, errors wrapped in LlmException, 4k context cap, work on its own dispatcher. Convert the runtime's listener or callback API
+   to a Flow with `callbackFlow` or `channelFlow` (⚠ verify the runtime's streaming and cancel APIs; if it cannot cancel mid-generation, discard tokens and hold the mutex).
+3. Do not override `generate()`.
+4. Add `FakeLlmEngine` to test sources (File E).
+5. Add a debug screen: a text box, a "Generate (streamed)" button, live output, and a line showing load time, time to first token, and tok/s (computed as emitted-chunks ÷ time; label it approximate).
+Accept: "Summarize in one sentence: <paragraph>" streams visible text within ~2 s of load; cancelling mid-stream stops output and frees the mutex;
+unload frees RAM (`MemAvailable` rises); the prompt is rejected cleanly when too long; repeated back-to-back generations don't deadlock.
+Test: debug screen, paste an article, watch it stream; record TTFT, tok/s, and footprint in docs/benchmarks.md (compare with the Gallery numbers).
+
+### [x] T-052b SentenceChunker, SummaryStreamParser, streaming speech
+Deps: T-011 (TtsEngine), T-002 (core); the real LLM is NOT required (use FakeLlmEngine) · Files: core/{SentenceChunker,SummaryStreamParser,StreamingSpeech}.kt, Orchestrator.kt (skip blank spoken), tests (Files B to F)
+Do: add the files as provided, fix compile errors only, and add the blank-spoken tweak to the Orchestrator.
+Accept: all tests pass, including "speaks first sentence before the stream ends" and "KEY POINTS never spoken".
+Test: temporary debug button feeds FakeLlmEngine's scripted text through `speakStream` into the real TTS; the first sentence is heard before the "generation" finishes.
 
 ### [ ] T-053 ReadabilityExtractor
 Deps: T-001 · Files: web/ReadabilityExtractor.kt · Do: OkHttp fetch (UA string, 8 s timeouts, 2 MB cap, follow redirects) → Readability4J → title + clean text; fallback to Jsoup `body().text()`. ⚠ verify the Readability4J coordinates.
@@ -166,6 +199,13 @@ Accept: unit tests: a deterministic output on a fixture; handles empty and 1-sen
 Deps: T-052, T-053, T-054 · Files: web/PrivatePipeline.kt
 Do: `summarizeUrl(url)` and `answer(query)` (needs a search provider): fetch → extract → TextRank top ~10 sentences (≤ 800 tokens) → LLM with prompt PROMPTS §2 → parse SUMMARY and KEY POINTS → `WebAnswer` with the source URL. Every step has a timeout and a graceful failure.
 Accept: a news URL → summary plus key points in under ~20 s on the phone; the benchmark is recorded.
+
+### T-055 AMENDMENT (private pipeline)
+- Use `ModelManager.llm.generateStream` + `speakStream` + `SummaryStreamParser`; return `AssistantResponse(spoken = "", display = summary, keyPoints, sources)`.
+- Call `modelManager.preload()` as soon as a summarize or private-web intent is matched, before fetching.
+- Say "Working on it." through TTS if load plus fetch has taken more than ~3 s without output.
+- TextRank budget is a parameter `maxPromptTokens` (default 800). Tune it after the 2,000-token benchmark (docs/benchmarks.md).
+- Format-stability guard: if the parsed result has an empty summary, retry once with temperature lowered; if it is still empty, speak the first 2 TextRank sentences.
 
 ### [ ] T-056 Share target + "summarize clipboard"
 Deps: T-055 · Files: ui/ShareActivity.kt, manifest intent filter (`ACTION_SEND`, text/plain) · Accept: share a link from Chrome → the assistant summarizes it and speaks the result; "summarize clipboard" works for text or a URL.

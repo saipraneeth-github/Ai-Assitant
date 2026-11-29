@@ -1,9 +1,11 @@
 # PROGRESS (handoff log: newest entry on top)
 
 ## Current state
-- Phase: P0–P4 complete; P5 in progress (T-050 provisional, T-051 ModelManager done)
-- Last completed task: T-051 (ModelManager). T-050 provisional; final default still pending (D10).
-- Next task: T-052 LlmEngine implementation (needs the litertlm-android dependency approved first)
+- Phase: P0–P4 complete; P5 in progress (T-050 provisional, T-052b streaming core done)
+- Last completed task: T-052b (SentenceChunker / SummaryStreamParser / speakStream + blank-spoken Orchestrator).
+- T-051 was REVISED by the owner (D11): side-loaded model + decorator, no download. The earlier download-based
+  draft was removed; the revised T-051 is the next task.
+- Next task: T-051 ModelManager (REVISED, D11), then T-052 once Gate L (T-050b) names the runtime library.
 - Known issues: none in code; on-device build/run not yet performed (see sandbox note below)
 - Open UNVERIFIED items: see the list in the latest handoff entry
 
@@ -292,3 +294,31 @@
     publish a file SHA-256 in the allowlist, so integrity falls back to a size check until one is published.
   - Full Gradle build + lint + testDebugUnitTest; engine load/RAM (T-052).
 - Next: T-052 LlmEngine implementation once the litertlm-android dependency is approved.
+
+### 2026-11-28: Session 7 — Owner revision (D10/D11/D12) applied + T-052b streaming speech core
+- Owner handed a revision: benchmarks now include Gemma-4-E2B (GPU, 800/200/5). **D10** provisional default
+  switched to **Gemma-4-E2B-it** (fallback Gemma3-1B; E4B out of v1). **D11** LlmEngine moves to core/ and gains
+  generateStream (generate() is now a default method over it); ModelManager = one model, one global idle timeout
+  (10 min), unload on memory pressure, preload on web/summarize intent. **D12** speak SUMMARY from the first
+  complete sentence; KEY POINTS are display-only. plan.md §3 + §6, ARCHITECTURE §4/§5, and TASKS updated accordingly.
+- **T-052b done** (files as provided by the owner, compile-errors-only):
+  - core/LlmEngine.kt (File A, incl. LlmException), core/SentenceChunker.kt (B), core/SummaryStreamParser.kt (C),
+    core/StreamingSpeech.kt (speakStream, D); test core/FakeLlmEngine.kt (E); SentenceChunkerTest,
+    SummaryStreamParserTest, StreamingSpeechTest (F); Orchestrator skips blank spoken + OrchestratorTest
+    blank_spoken_is_not_spoken (SilentSkill).
+- **Reconciliation:** the previous download-based T-051 draft (llm/LlmEngine, ModelCatalog, ModelManagerLogic,
+  ModelManager + tests, AppContainer.modelManager, MyAssistantApp.onTrimMemory) was REMOVED because D11 replaces it
+  with side-loading + a decorator. The revised T-051 (next task) rebuilds ModelManager/ModelInfo per ARCHITECTURE §4.2.
+- Measured: **15/15** pure tests pass (SentenceChunkerTest 8, SummaryStreamParserTest 7). The whole coroutine layer
+  (Orchestrator + streaming + OrchestratorTest + StreamingSpeechTest) compiles against faithful API stubs — EXIT 0.
+  StreamingSpeechTest + OrchestratorTest use kotlinx-coroutines-test virtual time → run under Gradle
+  :app:testDebugUnitTest (NOT run in this sandbox; no coroutines-test jar). No test failures observed.
+- Note: the handoff's "T-001..T-003 / T-010..T-012 still unchecked" line is stale — those are already [x].
+- UNVERIFIED / owner must check:
+  - Gradle :app:testDebugUnitTest (esp. StreamingSpeechTest "speaks first sentence before stream ends" and the
+    Orchestrator blank-spoken test) + :app:assembleDebug + lintDebug.
+  - Gemma-4 E2B file name, format (.task/.litertlm), licence and gating; runtime library + version and its
+    streaming/cancel API (Gate L, T-050b); onTrimMemory constants; the adb push path on Android 16.
+- Still pending for D10 FINAL: valid news + messy article quality scores, repeat-run format stability (3 runs),
+  2,000-token benchmark, Gate L (T-050b).
+- Next: T-051 ModelManager (REVISED, D11), then T-052 once Gate L names the runtime. T-052b needed no model.

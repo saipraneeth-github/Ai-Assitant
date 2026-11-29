@@ -15,12 +15,4 @@ class MyAssistantApp : Application() {
         super.onCreate()
         container = AppContainer(this)
     }
-
-    /** Memory pressure → let the ModelManager drop any loaded model to free RAM (T-051). */
-    override fun onTrimMemory(level: Int) {
-        super.onTrimMemory(level)
-        if (::container.isInitialized) {
-            container.modelManager.onTrimMemory(level)
-        }
-    }
 }

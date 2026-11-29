@@ -33,6 +33,13 @@ class AskSkill : Skill {   // exercises PendingAction + Confirm
         AssistantResponse("Are you sure?", pending = Confirm(onYes = { AssistantResponse("Deleted.") }))
 }
 
+class SilentSkill : Skill {   // simulates a streaming skill that already spoke
+    override val id = "silent"
+    override fun match(utterance: Utterance) = if (utterance.text == "stream") Match(1f) else null
+    override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match) =
+        AssistantResponse(spoken = "", display = "shown on screen")
+}
+
 val stubContext = object : SkillContext {
     override val appContext: Context get() = error("No Android context in unit tests")
 }
@@ -69,5 +76,17 @@ class OrchestratorTest {
         )
         o.onTrigger(); advanceUntilIdle()
         assertEquals(listOf(Spoken.DIDNT_CATCH), tts.spoken)
+    }
+
+    @Test
+    fun blank_spoken_is_not_spoken() = runTest {
+        val tts = FakeTts()
+        val o = Orchestrator(
+            FakeStt(ArrayDeque(listOf(SttResult.Text("stream")))), tts,
+            SkillRouter(listOf(SilentSkill())), stubContext, this,
+        )
+        o.onTrigger(); advanceUntilIdle()
+        assertEquals(emptyList<String>(), tts.spoken)
+        assertEquals(AssistantState.IDLE, o.state.value)
     }
 }

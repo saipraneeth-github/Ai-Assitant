@@ -49,7 +49,9 @@
 | D7 | Android `SpeechRecognizer` (on-device) + `TextToSpeech` in v1 | Zero setup; upgrade to sherpa-onnx (Whisper/Piper) later |
 | D8 | Everything behind interfaces | Swap engines without rewriting the app |
 | D9 | Study GPL projects, don't copy their code | License hygiene |
-| D10 | **PROVISIONAL** on-device LLM: LiteRT-LM (Gallery 1.0.23), GPU. Fast = Gemma3-1B-IT int4; Quality = Gemma-4-E4B-it; **dev default = Gemma3-1B-IT** until the final default is chosen (candidate Gemma-4-E2B-it, untested). | Owner benchmark, vivo I2220 / Android 16, 800 prefill / 200 decode / 5 runs (date not provided): 1B = 1323 prefill / 37.3 decode tok/s, 6.0 s warm load, ~1.6–1.9 GB, +1.4 °C, ~6 s/summary; E4B = 621 / 16.4 tok/s, 18.9 s warm (31.5 cold), ~2.2–3.6 GB (free RAM ~1.3 GB), +3.7 °C, ~13.5 s/summary. PENDING: quality scores, runtime loadability in MyAssistant, license check; Gemma 4 unverified. E4B substitutes for the 3B slot. See docs/benchmarks.md. |
+| D10 | LLM default (PROVISIONAL): Gemma-4-E2B-it via Google AI Edge runtime; fallback Gemma3-1B-IT; E4B not in v1 | Gallery 1.0.23, vivo I2220, GPU, 800/200/5: E2B prefill 1651 tok/s, decode 36.1 tok/s, TTFT 0.51 s, warm load 6.1 s, footprint 1.4-1.6 GiB. E4B: 13.5 s per summary, 19 s load. Quality: E2B 8/8 vs E4B 7/8 vs 1B 5/8 on one valid article. FINAL only after: 3 valid quality articles, repeat-run format stability, Gate L (T-050b), licence check. Gemma 4 not verified by the planning assistant. |
+| D11 | LlmEngine gains `generateStream(): Flow<String>`; ModelManager holds one model, one global idle timeout (default 10 min), unloads on memory pressure, preloads on web/summarize intent | Streaming lets TTS start about 1.5 s after load. Per-model keep-alive dropped because E2B loads in 6 s. Approved by owner. |
+| D12 | Speech starts from the first complete sentence of SUMMARY; KEY POINTS are never spoken, only displayed | Lowest perceived latency, and long lists are bad to listen to |
 
 ---
 
@@ -175,7 +177,7 @@ interface Skill {
 |---|---|---|---|
 | ASR | Android `SpeechRecognizer` (`createOnDeviceSpeechRecognizer`, API 33+) | sherpa-onnx Whisper-small or streaming Zipformer; Moonshine; Vosk as light fallback | Plain `createSpeechRecognizer` may use Google servers |
 | TTS | Android `TextToSpeech` (Google voices) | Piper or Kokoro via sherpa-onnx | Offline voices need to be downloaded in system settings |
-| LLM | One 3B-class, 4-bit: Qwen2.5-3B-Instruct / Llama 3.2 3B / Gemma 3n E2B ⚠ | 1B for speed (Gemma 3 1B / Llama 3.2 1B); 4B for quality | Test 2 models and keep the faster one |
+| LLM | Gemma-4-E2B-it (provisional, D10) | Gemma3-1B-IT (low memory); E4B only as optional quality mode later | Streamed output (D11); TextRank budget is a parameter (default 800 tokens, to be tuned after a 2,000-token benchmark) |
 | Embeddings | None (TextRank) | all-MiniLM-L6-v2 via ONNX Runtime Mobile | For RAG in v2 |
 | Wake word | None | openWakeWord / sherpa-onnx KWS / Porcupine | v1.5, opt-in |
 | Tool-calling | Regex | FunctionGemma or similar ⚠ | v2 |
