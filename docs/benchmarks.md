@@ -34,16 +34,34 @@ and record it as decision **D10** in `plan.md §3`. Target device: Snapdragon 8 
 - **Temp after 5 runs** — device temperature after repeating the run 5 times (thermal throttling check).
 
 ### Option A — Google AI Edge Gallery (recommended: no build needed)
-Verified 2026-11-28: the app has a built-in **Benchmark** feature that reports prefill speed, decode
-speed, time-to-first-token, and init/load time (from its `benchmark.proto`). Android 12+.
+Verified 2026-11-29 against app **1.0.23** (latest release, 2026-11-04) and its allowlist
+`model_allowlists/1_0_23.json`: the app has a built-in **Benchmark** feature that reports prefill
+speed, decode speed, time-to-first-token, and init/load time (from its `benchmark.proto`). Android 12+.
+Models now run on **LiteRT-LM** (`.litertlm` files).
 
-1. **Install** "Google AI Edge Gallery" from Google Play (`com.google.ai.edge.gallery`), or sideload the
-   APK from https://github.com/google-ai-edge/gallery/releases/latest .
+**Current chat models in Gallery 1.0.23** (all offered on a 16 GB device; sizes are downloads):
+
+| Model | Params (class) | File size | Min device RAM | Notes |
+|---|---|---|---|---|
+| Gemma3-1B-IT | 1B, int4 | 0.58 GB | 6 GB | `gemma3-1b-it-int4.litertlm` |
+| Qwen2.5-1.5B-Instruct | 1.5B, q8 | 1.6 GB | 6 GB | |
+| DeepSeek-R1-Distill-Qwen-1.5B | 1.5B | 1.83 GB | 6 GB | reasoning-style |
+| Gemma-4-E2B-it | ~2B effective | 2.59 GB | 8 GB | new Gemma 4, image+audio, 32K ctx |
+| Gemma-4-E4B-it | ~4B effective | 3.66 GB | 12 GB | new Gemma 4, image+audio |
+| Gemma-3n-E2B-it | 2B effective | 3.66 GB | 8 GB | image+audio |
+| Gemma-3n-E4B-it | 4B effective | 4.92 GB | 12 GB | |
+
+(Phi-4-mini-instruct was removed from the latest allowlist — don't expect it in 1.0.23.)
+
+1. **Install / update** "Google AI Edge Gallery" from Google Play (`com.google.ai.edge.gallery`), or
+   sideload the 1.0.23 APK from https://github.com/google-ai-edge/gallery/releases/latest .
 2. **Download two models** in the app's model list (sign in to Hugging Face in-app if prompted and
    accept the model license):
-   - **~1B:** `Gemma3-1B-IT` (q4, ~0.58 GB).
-   - **~3B-class:** `Phi-4-mini-instruct` (~3.8B, ~3.9 GB) — the closest 3B-class model in Gallery.
-     (For an exact 3.0B, use Option B with Llama 3.2 3B.)
+   - **~1B:** `Gemma3-1B-IT` (int4, 0.58 GB).
+   - **~3B-class:** `Gemma-4-E4B-it` (3.66 GB, needs 12 GB RAM — your 16 GB phone qualifies). There is
+     no exact 3.0B model in the current list; E4B is the closest larger comparison. Note this
+     substitution in D10. (`Gemma-4-E2B-it`, 2.59 GB, is a lighter alternative; for an exact 3.0B use
+     Option B with Llama 3.2 3B.)
 3. **Run the Benchmark** for each model. Record the **average** values it shows:
    - init/load time (ms) ÷ 1000 → **Load s**
    - **Prefill speed** → Prefill tok/s
@@ -55,6 +73,28 @@ speed, time-to-first-token, and init/load time (from its `benchmark.proto`). And
    `adb shell dumpsys battery | grep temperature` → divide by 10 (e.g. `350` = 35.0 °C).
 6. **Quality notes:** in AI Chat / Prompt Lab, give both models the same summarization prompt
    (e.g. "Summarize this in 3 bullets: <paste a short article>") and note coherence / formatting.
+
+### If the app only shows Gemma3-1B-IT (troubleshooting)
+Verified in the 1.0.23 source (`ModelManagerViewModel.kt`): the model list is **fetched from GitHub at
+runtime** — `https://raw.githubusercontent.com/google-ai-edge/gallery/refs/heads/main/model_allowlists/<version>.json`
+— and the app falls back to the last cached copy if that fetch fails. No chat model in 1_0_23 is
+disabled or device-gated, so a 16 GB phone should see all of them. Try, in order:
+
+1. **Update the app to 1.0.23** (Play Store, or the releases APK). Older versions fetch older lists.
+2. **Fix the list fetch**: `raw.githubusercontent.com` is often blocked/flaky on Indian mobile networks.
+   Switch to a different Wi-Fi/network, then force-stop and reopen the app so it re-fetches the list.
+3. **Sign in to Hugging Face in the app** and accept the Gemma license — the Gemma-4 / Gemma-3n models
+   are gated repos and need this before downloading.
+4. **Fallback — push the full list via adb** (the app explicitly supports a test override at
+   `/data/local/tmp/model_allowlist_test.json`, checked before the network):
+   ```
+   adb push docs/t050/gallery_allowlist_1_0_23.json /data/local/tmp/model_allowlist_test.json
+   ```
+   Then force-stop and reopen the app (it shows a "local test allowlist" warning — expected).
+   Delete the file afterwards to go back to the normal list:
+   `adb shell rm /data/local/tmp/model_allowlist_test.json`
+   (The saved file is the exact 1_0_23 allowlist from the Gallery repo, Apache-2.0, with trailing
+   commas removed so it is strict JSON.)
 
 ### Option B — llama.cpp Android sample (exact 3B; needs a build)
 Verified: `ggml-org/llama.cpp → examples/llama.android` is a Gradle project (app/ + lib/).
