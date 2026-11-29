@@ -49,6 +49,7 @@
 | D7 | Android `SpeechRecognizer` (on-device) + `TextToSpeech` in v1 | Zero setup; upgrade to sherpa-onnx (Whisper/Piper) later |
 | D8 | Everything behind interfaces | Swap engines without rewriting the app |
 | D9 | Study GPL projects, don't copy their code | License hygiene |
+| D10 | **PROVISIONAL** on-device LLM: LiteRT-LM (Gallery 1.0.23), GPU. Fast = Gemma3-1B-IT int4; Quality = Gemma-4-E4B-it; **dev default = Gemma3-1B-IT** until the final default is chosen (candidate Gemma-4-E2B-it, untested). | Owner benchmark, vivo I2220 / Android 16, 800 prefill / 200 decode / 5 runs (date not provided): 1B = 1323 prefill / 37.3 decode tok/s, 6.0 s warm load, ~1.6–1.9 GB, +1.4 °C, ~6 s/summary; E4B = 621 / 16.4 tok/s, 18.9 s warm (31.5 cold), ~2.2–3.6 GB (free RAM ~1.3 GB), +3.7 °C, ~13.5 s/summary. PENDING: quality scores, runtime loadability in MyAssistant, license check; Gemma 4 unverified. E4B substitutes for the 3B slot. See docs/benchmarks.md. |
 
 ---
 

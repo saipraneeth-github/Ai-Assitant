@@ -1,9 +1,9 @@
 # PROGRESS (handoff log: newest entry on top)
 
 ## Current state
-- Phase: P0 + P1 complete; P2 started (T-020, T-021 done)
-- Last completed task: T-021 (AlarmSkill)
-- Next task: T-022 (Room setup)
+- Phase: P0–P4 complete; P5 started (T-050 provisional benchmark results recorded)
+- Last completed task: T-042 (P4 web Q&A). T-050 [HUMAN] is provisional; final default still pending.
+- Next task: finalize T-050 (default + quality/license), then T-051 ModelManager
 - Known issues: none in code; on-device build/run not yet performed (see sandbox note below)
 - Open UNVERIFIED items: see the list in the latest handoff entry
 
@@ -244,3 +244,22 @@
   - Connectivity callback behavior in airplane mode; cached-summary offline path.
 - Next: T-050 [HUMAN] benchmark official on-device LLM samples (P5). This requires the owner's device to
   record load time / tokens-per-sec / RAM / thermals and pick the runtime + model (plan.md §3 D10).
+
+### 2026-11-28: Session 5 — T-050 provisional benchmark results recorded (owner)
+- Owner ran Google AI Edge Gallery **1.0.23** unchanged on **vivo I2220 (Android 16, GPU)**,
+  800 prefill / 200 decode tokens, **5 runs**. Benchmark date not supplied (`<date>` placeholder kept).
+- Filled `docs/benchmarks.md` LLM table and wrote **PROVISIONAL D10** in `plan.md §3`:
+  - Fast: **Gemma3-1B-IT int4** — 1323 prefill / 37.3 decode tok/s, 6.0 s warm load,
+    ~1.6–1.9 GB footprint, +1.4 °C, ~6.0 s per summary.
+  - Quality: **Gemma-4-E4B-it** — 621 / 16.4 tok/s, 18.9 s warm load (31.5 s cold),
+    ~2.2–3.6 GB footprint (free RAM fell to ~1.3 GB), +3.7 °C, ~13.5 s per summary.
+  - **Dev default until resolved: Gemma3-1B-IT.** Final default PENDING (candidate Gemma-4-E2B-it, untested).
+- Verified the LiteRT-LM Kotlin API in the official docs (`Engine` / `EngineConfig` / `Backend.GPU()`,
+  `.litertlm`; Gradle `com.google.ai.edge.litertlm:litertlm-android`; GPU needs `uses-native-library`
+  `libvndksupport.so` / `libOpenCL.so`). Its Kotlin metadata 2.4.0 needs Kotlin ≥ 2.3 (project is 2.4.21).
+  Loading Gemma-4 inside MyAssistant is still untested (T-052).
+- UNVERIFIED / pending: quality scores; runtime loadability of Gemma-4 in MyAssistant; license check
+  (Gemma 4 not verified); exact benchmark date; E4B quantization; device SoC/RAM confirmation.
+  E4B (~4B effective) was used in place of an exact 3B model.
+- T-050 left open until the final default + pending checks are resolved. Next: T-051 ModelManager can
+  proceed against the dev default (Gemma3-1B-IT) if T-050 is accepted provisionally.
