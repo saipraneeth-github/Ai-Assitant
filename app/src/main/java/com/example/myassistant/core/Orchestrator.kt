@@ -69,7 +69,8 @@ class Orchestrator(
                         pending = response.pending
                         _events.emit(AssistantEvent.Responded(response))
                         response.needsPermission?.let { _events.emit(AssistantEvent.PermissionNeeded(it)) }
-                        speak(response.spoken)
+                        // A streaming skill already spoke during run(); skip a blank spoken (D12).
+                        if (response.spoken.isNotBlank()) speak(response.spoken)
                         again = pending != null
                     }
                 }

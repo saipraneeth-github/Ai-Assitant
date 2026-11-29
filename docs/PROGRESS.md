@@ -1,9 +1,11 @@
 # PROGRESS (handoff log: newest entry on top)
 
 ## Current state
-- Phase: P0 + P1 complete; P2 started (T-020, T-021 done)
-- Last completed task: T-021 (AlarmSkill)
-- Next task: T-022 (Room setup)
+- Phase: P0–P4 complete; P5 in progress (T-050 provisional, T-052b streaming core done)
+- Last completed task: T-052b (SentenceChunker / SummaryStreamParser / speakStream + blank-spoken Orchestrator).
+- T-051 was REVISED by the owner (D11): side-loaded model + decorator, no download. The earlier download-based
+  draft was removed; the revised T-051 is the next task.
+- Next task: T-051 ModelManager (REVISED, D11), then T-052 once Gate L (T-050b) names the runtime library.
 - Known issues: none in code; on-device build/run not yet performed (see sandbox note below)
 - Open UNVERIFIED items: see the list in the latest handoff entry
 
@@ -244,3 +246,79 @@
   - Connectivity callback behavior in airplane mode; cached-summary offline path.
 - Next: T-050 [HUMAN] benchmark official on-device LLM samples (P5). This requires the owner's device to
   record load time / tokens-per-sec / RAM / thermals and pick the runtime + model (plan.md §3 D10).
+
+### 2026-11-28: Session 5 — T-050 provisional benchmark results recorded (owner)
+- Owner ran Google AI Edge Gallery **1.0.23** unchanged on **vivo I2220 (Android 16, GPU)**,
+  800 prefill / 200 decode tokens, **5 runs**. Benchmark date not supplied (`<date>` placeholder kept).
+- Filled `docs/benchmarks.md` LLM table and wrote **PROVISIONAL D10** in `plan.md §3`:
+  - Fast: **Gemma3-1B-IT int4** — 1323 prefill / 37.3 decode tok/s, 6.0 s warm load,
+    ~1.6–1.9 GB footprint, +1.4 °C, ~6.0 s per summary.
+  - Quality: **Gemma-4-E4B-it** — 621 / 16.4 tok/s, 18.9 s warm load (31.5 s cold),
+    ~2.2–3.6 GB footprint (free RAM fell to ~1.3 GB), +3.7 °C, ~13.5 s per summary.
+  - **Dev default until resolved: Gemma3-1B-IT.** Final default PENDING (candidate Gemma-4-E2B-it, untested).
+- Verified the LiteRT-LM Kotlin API in the official docs (`Engine` / `EngineConfig` / `Backend.GPU()`,
+  `.litertlm`; Gradle `com.google.ai.edge.litertlm:litertlm-android`; GPU needs `uses-native-library`
+  `libvndksupport.so` / `libOpenCL.so`). Its Kotlin metadata 2.4.0 needs Kotlin ≥ 2.3 (project is 2.4.21).
+  Loading Gemma-4 inside MyAssistant is still untested (T-052).
+- UNVERIFIED / pending: quality scores; runtime loadability of Gemma-4 in MyAssistant; license check
+  (Gemma 4 not verified); exact benchmark date; E4B quantization; device SoC/RAM confirmation.
+  E4B (~4B effective) was used in place of an exact 3B model.
+- T-050 left open until the final default + pending checks are resolved. Next: T-051 ModelManager can
+  proceed against the dev default (Gemma3-1B-IT) if T-050 is accepted provisionally.
+
+### 2026-11-28: Session 6 — T-051 ModelManager + owner-approved LlmEngine contract (P5)
+- Owner handed the approved `LlmEngine` contract (adds `generateStream(prompt, maxTokens): Flow<String>`)
+  and `ModelManager` additions: per-model `keepAliveMinutes`, `preload()`, `onTrimMemory() -> unload()`.
+  Treated as the go-ahead for P5; T-050 ticked **provisionally** (final default still pending, D10).
+- Files added (llm/):
+  - LlmEngine.kt — the owner-approved interface (isLoaded / load / generate / generateStream / unload).
+  - ModelCatalog.kt — ModelSpec + 3 models (dev default gemma3-1b-it; quality gemma-4-e4b-it;
+    candidate gemma-4-e2b-it). Metadata from the Gallery 1.0.23 allowlist; HF URLs UNVERIFIED.
+  - ModelManagerLogic.kt — pure helpers (SHA-256 file/bytes, resume Range header, keep-alive expiry,
+    free-space headroom, integrity check) so they are JVM-testable without a device.
+  - ModelManager.kt — download to filesDir/models/ (resume via Range, append on 206), progress as a hot
+    StateFlow, SHA-256 verify when published else size check, delete, free space (File.usableSpace),
+    preload / onTrimMemory / unloadIfIdle. Injectable LlmEngine (null until T-052).
+- Files modified: AppContainer (modelManager wired into the app scope), MyAssistantApp (onTrimMemory
+  forwards to modelManager), docs/ARCHITECTURE.md §4 (new contract + ModelManager note).
+- Design notes: downloads run in the application-owned scope + hot StateFlow → survive rotation.
+  keepAliveMinutes < 0 = never auto-unload, 0 = unload when idle, default 2 (matches T-052).
+- Measured: **27/27** pure tests pass (ModelCatalogTest 8, ModelManagerLogicTest 19); the whole llm/
+  layer (incl. ModelManager + LlmEngine) compiles against faithful API stubs — EXIT 0. The .harness/
+  was rebuilt focused on llm/ this session (it had been wiped); toolchain reinstalled (JRE 21 + Kotlin 2.4.21).
+- Dependency needed next (rule 8, asked owner): `com.google.ai.edge.litertlm:litertlm-android`
+  (Apache-2.0) for T-052. Alternative: llama.cpp (GGUF) or MediaPipe LLM. Not added yet.
+- UNVERIFIED / owner must check:
+  - On-device download: survives rotation; a corrupted file is detected (T-051 accept).
+  - Hugging Face download URLs + gated status (HF unreachable from the sandbox); these models do not
+    publish a file SHA-256 in the allowlist, so integrity falls back to a size check until one is published.
+  - Full Gradle build + lint + testDebugUnitTest; engine load/RAM (T-052).
+- Next: T-052 LlmEngine implementation once the litertlm-android dependency is approved.
+
+### 2026-11-28: Session 7 — Owner revision (D10/D11/D12) applied + T-052b streaming speech core
+- Owner handed a revision: benchmarks now include Gemma-4-E2B (GPU, 800/200/5). **D10** provisional default
+  switched to **Gemma-4-E2B-it** (fallback Gemma3-1B; E4B out of v1). **D11** LlmEngine moves to core/ and gains
+  generateStream (generate() is now a default method over it); ModelManager = one model, one global idle timeout
+  (10 min), unload on memory pressure, preload on web/summarize intent. **D12** speak SUMMARY from the first
+  complete sentence; KEY POINTS are display-only. plan.md §3 + §6, ARCHITECTURE §4/§5, and TASKS updated accordingly.
+- **T-052b done** (files as provided by the owner, compile-errors-only):
+  - core/LlmEngine.kt (File A, incl. LlmException), core/SentenceChunker.kt (B), core/SummaryStreamParser.kt (C),
+    core/StreamingSpeech.kt (speakStream, D); test core/FakeLlmEngine.kt (E); SentenceChunkerTest,
+    SummaryStreamParserTest, StreamingSpeechTest (F); Orchestrator skips blank spoken + OrchestratorTest
+    blank_spoken_is_not_spoken (SilentSkill).
+- **Reconciliation:** the previous download-based T-051 draft (llm/LlmEngine, ModelCatalog, ModelManagerLogic,
+  ModelManager + tests, AppContainer.modelManager, MyAssistantApp.onTrimMemory) was REMOVED because D11 replaces it
+  with side-loading + a decorator. The revised T-051 (next task) rebuilds ModelManager/ModelInfo per ARCHITECTURE §4.2.
+- Measured: **15/15** pure tests pass (SentenceChunkerTest 8, SummaryStreamParserTest 7). The whole coroutine layer
+  (Orchestrator + streaming + OrchestratorTest + StreamingSpeechTest) compiles against faithful API stubs — EXIT 0.
+  StreamingSpeechTest + OrchestratorTest use kotlinx-coroutines-test virtual time → run under Gradle
+  :app:testDebugUnitTest (NOT run in this sandbox; no coroutines-test jar). No test failures observed.
+- Note: the handoff's "T-001..T-003 / T-010..T-012 still unchecked" line is stale — those are already [x].
+- UNVERIFIED / owner must check:
+  - Gradle :app:testDebugUnitTest (esp. StreamingSpeechTest "speaks first sentence before stream ends" and the
+    Orchestrator blank-spoken test) + :app:assembleDebug + lintDebug.
+  - Gemma-4 E2B file name, format (.task/.litertlm), licence and gating; runtime library + version and its
+    streaming/cancel API (Gate L, T-050b); onTrimMemory constants; the adb push path on Android 16.
+- Still pending for D10 FINAL: valid news + messy article quality scores, repeat-run format stability (3 runs),
+  2,000-token benchmark, Gate L (T-050b).
+- Next: T-051 ModelManager (REVISED, D11), then T-052 once Gate L names the runtime. T-052b needed no model.
