@@ -9,6 +9,7 @@ import com.example.myassistant.core.SttEngine
 import com.example.myassistant.core.TtsEngine
 import com.example.myassistant.data.AppDatabase
 import com.example.myassistant.data.SettingsStore
+import com.example.myassistant.llm.ModelManager
 import com.example.myassistant.skills.AlarmSkill
 import com.example.myassistant.skills.CallSkill
 import com.example.myassistant.skills.ContactResolver
@@ -66,6 +67,12 @@ class AppContainer(application: Context) {
     private val searchProvider = GeminiGroundedSearch(httpClient)
     private val connectivity = ConnectivityChecker(appContext)
     private val searchCache = SearchCache()
+
+    /**
+     * On-device model downloads (T-051). Runs in [scope] so a download survives rotation. The
+     * concrete LlmEngine is wired in T-052; until then preload() only fetches the file.
+     */
+    val modelManager = ModelManager(appContext, httpClient, scope)
 
     // Order matters: specific skills before the web catch-all (ARCHITECTURE §7).
     // EchoSkill is temporary (T-012) for testing the voice loop.

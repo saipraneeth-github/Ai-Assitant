@@ -140,11 +140,11 @@ Accept: airplane mode → "I'm offline…"; Gemini failure → offers "Open in G
 
 ## PHASE P5: Local LLM + private pipeline
 
-### [ ] T-050 [HUMAN] Benchmark official samples
+### [x] T-050 [HUMAN] Benchmark official samples (provisional — final default still pending, see D10)
 Do: run Google AI Edge Gallery and/or the MediaPipe or llama.cpp Android sample unchanged. Record in docs/benchmarks.md: model, quantization, load time, prefill and generation tokens/sec, peak RAM, temperature after 5 runs, for one 1B and one 3B model.
 Accept: the benchmark table is filled in; pick the runtime and model → write the decision in plan.md §3 (D10).
 
-### [ ] T-051 ModelManager
+### [x] T-051 ModelManager
 Deps: T-050 · Files: llm/ModelManager.kt · Do: download a model file on request to `filesDir/models/` (resumable if easy), verify SHA-256 when published, report progress as a Flow, delete, and report free space. Never bundle a model in the APK.
 Accept: a download survives rotation; a corrupted file is detected.
 

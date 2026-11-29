@@ -1,9 +1,9 @@
 # PROGRESS (handoff log: newest entry on top)
 
 ## Current state
-- Phase: P0–P4 complete; P5 started (T-050 provisional benchmark results recorded)
-- Last completed task: T-042 (P4 web Q&A). T-050 [HUMAN] is provisional; final default still pending.
-- Next task: finalize T-050 (default + quality/license), then T-051 ModelManager
+- Phase: P0–P4 complete; P5 in progress (T-050 provisional, T-051 ModelManager done)
+- Last completed task: T-051 (ModelManager). T-050 provisional; final default still pending (D10).
+- Next task: T-052 LlmEngine implementation (needs the litertlm-android dependency approved first)
 - Known issues: none in code; on-device build/run not yet performed (see sandbox note below)
 - Open UNVERIFIED items: see the list in the latest handoff entry
 
@@ -263,3 +263,32 @@
   E4B (~4B effective) was used in place of an exact 3B model.
 - T-050 left open until the final default + pending checks are resolved. Next: T-051 ModelManager can
   proceed against the dev default (Gemma3-1B-IT) if T-050 is accepted provisionally.
+
+### 2026-11-28: Session 6 — T-051 ModelManager + owner-approved LlmEngine contract (P5)
+- Owner handed the approved `LlmEngine` contract (adds `generateStream(prompt, maxTokens): Flow<String>`)
+  and `ModelManager` additions: per-model `keepAliveMinutes`, `preload()`, `onTrimMemory() -> unload()`.
+  Treated as the go-ahead for P5; T-050 ticked **provisionally** (final default still pending, D10).
+- Files added (llm/):
+  - LlmEngine.kt — the owner-approved interface (isLoaded / load / generate / generateStream / unload).
+  - ModelCatalog.kt — ModelSpec + 3 models (dev default gemma3-1b-it; quality gemma-4-e4b-it;
+    candidate gemma-4-e2b-it). Metadata from the Gallery 1.0.23 allowlist; HF URLs UNVERIFIED.
+  - ModelManagerLogic.kt — pure helpers (SHA-256 file/bytes, resume Range header, keep-alive expiry,
+    free-space headroom, integrity check) so they are JVM-testable without a device.
+  - ModelManager.kt — download to filesDir/models/ (resume via Range, append on 206), progress as a hot
+    StateFlow, SHA-256 verify when published else size check, delete, free space (File.usableSpace),
+    preload / onTrimMemory / unloadIfIdle. Injectable LlmEngine (null until T-052).
+- Files modified: AppContainer (modelManager wired into the app scope), MyAssistantApp (onTrimMemory
+  forwards to modelManager), docs/ARCHITECTURE.md §4 (new contract + ModelManager note).
+- Design notes: downloads run in the application-owned scope + hot StateFlow → survive rotation.
+  keepAliveMinutes < 0 = never auto-unload, 0 = unload when idle, default 2 (matches T-052).
+- Measured: **27/27** pure tests pass (ModelCatalogTest 8, ModelManagerLogicTest 19); the whole llm/
+  layer (incl. ModelManager + LlmEngine) compiles against faithful API stubs — EXIT 0. The .harness/
+  was rebuilt focused on llm/ this session (it had been wiped); toolchain reinstalled (JRE 21 + Kotlin 2.4.21).
+- Dependency needed next (rule 8, asked owner): `com.google.ai.edge.litertlm:litertlm-android`
+  (Apache-2.0) for T-052. Alternative: llama.cpp (GGUF) or MediaPipe LLM. Not added yet.
+- UNVERIFIED / owner must check:
+  - On-device download: survives rotation; a corrupted file is detected (T-051 accept).
+  - Hugging Face download URLs + gated status (HF unreachable from the sandbox); these models do not
+    publish a file SHA-256 in the allowlist, so integrity falls back to a size check until one is published.
+  - Full Gradle build + lint + testDebugUnitTest; engine load/RAM (T-052).
+- Next: T-052 LlmEngine implementation once the litertlm-android dependency is approved.

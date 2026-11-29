@@ -43,11 +43,23 @@ Changing a contract requires owner approval and an update to this file.
 
 Other contracts (create when their task arrives):
 ```kotlin
-interface LlmEngine { suspend fun load(); suspend fun generate(prompt: String, maxTokens: Int = 200): String; fun unload(); val isLoaded: Boolean }
+// LlmEngine — owner-approved shape (T-051/T-052). Lives in llm/LlmEngine.kt.
+interface LlmEngine {
+    val isLoaded: Boolean
+    suspend fun load()
+    suspend fun generate(prompt: String, maxTokens: Int = 200): String
+    fun generateStream(prompt: String, maxTokens: Int = 200): Flow<String>   // tokens as they arrive
+    fun unload()
+}
 interface SearchProvider { val id: String; suspend fun answer(query: String): WebAnswer? }   // null = failed, try next
 data class WebAnswer(val spoken: String, val keyPoints: List<String>, val sources: List<Source>)
 enum class AssistantMode { ONLINE, PRIVATE, OFFLINE }
 ```
+
+`ModelManager` (llm/, T-051) owns model files in `filesDir/models/` (download/resume, SHA-256 when
+published, progress as a `StateFlow`, delete, free space). Owner additions: per-model
+`keepAliveMinutes`, `preload()`, and `onTrimMemory() -> unload()`. Downloads run in the
+application-owned scope so they survive rotation. The concrete `LlmEngine` is injected in T-052.
 
 ## 5. Threading rules
 - `SpeechRecognizer` must be created and called on the **main thread**. `AndroidSttEngine` wraps this with `withContext(Dispatchers.Main)`.
