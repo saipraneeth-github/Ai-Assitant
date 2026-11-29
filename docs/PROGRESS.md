@@ -1,10 +1,11 @@
 # PROGRESS (handoff log: newest entry on top)
 
 ## Current state
-- Phase: P0–P4 complete; P5 in progress (T-050 provisional, T-052b streaming core, T-051 ModelManager done)
-- Last completed task: T-051 ModelManager (REVISED, D11) — side-load discovery, llm decorator (lazy load,
-  busy counter, 10-min global idle unload), preload, onTrimMemory, switchTo, verify; debug "Model installed" UI.
-- Next task: T-050b Gate L [HUMAN] (model file + runtime library + licence), then T-052 LlmEngine implementation.
+- Phase: P0–P4 complete; P5 in progress (T-050 provisional, T-052b streaming core, T-051 ModelManager,
+  T-053 ReadabilityExtractor done)
+- Last completed task: T-053 ReadabilityExtractor — OkHttp fetch (UA, 8 s timeouts, 2 MB cap, redirects)
+  → Readability4J → title + clean text, Jsoup body-text fallback; fixture tests pass on the real library.
+- Next task: T-054 TextRank (no LLM needed), then T-050b Gate L [HUMAN] + T-052 LlmEngine implementation.
   T-052's factory currently yields PendingLlmEngine (clean LlmException, no crash) until the runtime is chosen.
 - Known issues: none in code; on-device build/run not yet performed (see sandbox note below)
 - Open UNVERIFIED items: see the list in the latest handoff entry
@@ -358,3 +359,31 @@
   (E2B file name/format/licence/gating, runtime streaming/cancel API, Android 16 adb path).
 - Next: T-050b Gate L [HUMAN], then T-052 (real engine + streamed debug screen). T-053/T-054 can start in
   parallel (no LLM needed).
+
+### 2026-11-29: Session 9 — T-053 ReadabilityExtractor
+- **T-053 done.** New `web/ReadabilityExtractor.kt`: `Article(url, title, text)` + extractor.
+  Fetch: OkHttp `newBuilder()` with 8 s connect/read, followRedirects + followSslRedirects, desktop-browser
+  UA, Accept header, 2 MB streamed cap (truncate, article text fits well inside), content-type guard
+  (html/xml/text only). Parse: `Readability4J(url, document).parse()` → title + textContent; on empty/throw,
+  fallback `document.body()?.text()` with `document.title()`. Null on fetch/HTTP failure, non-HTML, or no
+  text; IOException never escapes; CancellationException propagates (ARCH §6). Charset auto-detected by
+  Jsoup from meta tags. `parse(html, url)` is public so fixture tests need no network.
+- **⚠ Coordinates VERIFIED** from dankito/Readability4J v1.0.8 build.gradle:
+  `net.dankito.readability4j:readability4j:1.0.8` (already pinned in the catalog — no Gradle change).
+  OkHttp 5.5.1 `Response.body` verified NON-null from square/okhttp parent-5.5.1 source (used directly, no `?.`).
+  Readability4J was built against jsoup 1.11.2; app pins jsoup 1.24.1 — the Jsoup APIs it calls are unchanged.
+- Fixtures: `app/src/test/resources/fixtures/{news_article,blog_post}.html` — original prose with heavy
+  boilerplate (nav, sidebar "Most read"/"Recent posts", newsletter, ads, share buttons, author box,
+  comments, footer). Tests assert first/middle/last paragraphs survive and 7–8 boilerplate markers are gone.
+- Measured: **41/41 tests pass, run twice** — the 6 new ReadabilityExtractorTest tests ran against the REAL
+  Readability4J 1.0.8 (compiled from the v1.0.8 tag source with kotlinc 2.4.21) + REAL jsoup 1.18.1 jar.
+  Regression: SentenceChunker 8, SummaryStreamParser 7, ModelCatalog 4, ModelManager 16 all still pass.
+  Harness notes (sandbox-only, Gradle unaffected): jsoup jar fetched from a public .m2 mirror repo on GitHub
+  (Maven Central unreachable); Readability4J source needed `.toLowerCase()→.lowercase()` (2 files) and
+  `-Xjspecify-annotations=ignore` + jspecify/slf4j classpath stubs to compile under Kotlin 2.4 against
+  annotated jsoup 1.18; Gradle uses the published readability4j artifact, unmodified. OkHttp layer is
+  compile-checked against a stub matching verified 5.5.1 signatures (no network in unit tests).
+- UNVERIFIED / owner must check: Gradle :app:testDebugUnitTest with the pinned jsoup 1.24.1 + published
+  readability4j 1.0.8 artifacts; :app:assembleDebug + lintDebug; live fetch on the phone (T-055 will wire
+  the pipeline; extractor is not container-wired yet, by design — T-055's file list owns that).
+- Next: T-054 TextRank (SentenceSplitter + TextRank, pure Kotlin, no LLM). Then Gate L + T-052.

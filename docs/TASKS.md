@@ -186,7 +186,7 @@ Do: add the files as provided, fix compile errors only, and add the blank-spoken
 Accept: all tests pass, including "speaks first sentence before the stream ends" and "KEY POINTS never spoken".
 Test: temporary debug button feeds FakeLlmEngine's scripted text through `speakStream` into the real TTS; the first sentence is heard before the "generation" finishes.
 
-### [ ] T-053 ReadabilityExtractor
+### [x] T-053 ReadabilityExtractor
 Deps: T-001 · Files: web/ReadabilityExtractor.kt · Do: OkHttp fetch (UA string, 8 s timeouts, 2 MB cap, follow redirects) → Readability4J → title + clean text; fallback to Jsoup `body().text()`. ⚠ verify the Readability4J coordinates.
 Accept: unit tests with 2 saved HTML fixtures yield the article text without navigation boilerplate.
 
