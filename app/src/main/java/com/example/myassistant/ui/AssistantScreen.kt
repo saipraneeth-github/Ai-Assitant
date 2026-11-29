@@ -12,6 +12,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -28,6 +29,7 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     val mode by viewModel.mode.collectAsState()
     val transcript by viewModel.transcript.collectAsState()
     val permission by viewModel.permissionRequest.collectAsState()
+    val modelStatus by viewModel.modelStatus.collectAsState()
 
     val requester = rememberPermissionRequester(
         permission = permission,
@@ -55,7 +57,20 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                     color = MaterialTheme.colorScheme.error,
                 )
             }
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(8.dp))
+
+            // Debug model status (T-051): side-load with adb push, then tap Refresh.
+            Text("Models (debug)", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+            modelStatus.forEach { status ->
+                Text(
+                    "Model installed: ${if (status.installed) "yes" else "no"} — ${status.info.fileName}",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Text("Push files to: ${viewModel.modelsDirPath}", style = MaterialTheme.typography.bodySmall)
+            TextButton(onClick = viewModel::refreshModelStatus) { Text("Refresh model status") }
+
+            Spacer(Modifier.height(8.dp))
 
             LazyColumn(modifier = Modifier.weight(1f)) {
                 items(transcript) { entry -> TranscriptRow(entry) }

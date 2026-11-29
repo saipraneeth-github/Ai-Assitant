@@ -1,11 +1,11 @@
 # PROGRESS (handoff log: newest entry on top)
 
 ## Current state
-- Phase: P0–P4 complete; P5 in progress (T-050 provisional, T-052b streaming core done)
-- Last completed task: T-052b (SentenceChunker / SummaryStreamParser / speakStream + blank-spoken Orchestrator).
-- T-051 was REVISED by the owner (D11): side-loaded model + decorator, no download. The earlier download-based
-  draft was removed; the revised T-051 is the next task.
-- Next task: T-051 ModelManager (REVISED, D11), then T-052 once Gate L (T-050b) names the runtime library.
+- Phase: P0–P4 complete; P5 in progress (T-050 provisional, T-052b streaming core, T-051 ModelManager done)
+- Last completed task: T-051 ModelManager (REVISED, D11) — side-load discovery, llm decorator (lazy load,
+  busy counter, 10-min global idle unload), preload, onTrimMemory, switchTo, verify; debug "Model installed" UI.
+- Next task: T-050b Gate L [HUMAN] (model file + runtime library + licence), then T-052 LlmEngine implementation.
+  T-052's factory currently yields PendingLlmEngine (clean LlmException, no crash) until the runtime is chosen.
 - Known issues: none in code; on-device build/run not yet performed (see sandbox note below)
 - Open UNVERIFIED items: see the list in the latest handoff entry
 
@@ -322,3 +322,39 @@
 - Still pending for D10 FINAL: valid news + messy article quality scores, repeat-run format stability (3 runs),
   2,000-token benchmark, Gate L (T-050b).
 - Next: T-051 ModelManager (REVISED, D11), then T-052 once Gate L names the runtime. T-052b needed no model.
+
+### 2026-11-29: Session 8 — T-051 ModelManager (REVISED, D11)
+- **T-051 done.** New `llm/ModelInfo.kt` (ModelInfo + ModelCatalog: E2B default, Gemma3-1B fallback; file names
+  mirror the Gallery 1.0.23 allowlist; sha256 = null until Gate L publishes one) and `llm/ModelManager.kt`
+  (decorator per ARCHITECTURE §4.2). Constructor takes `engineFactory, scope, modelsDir, idleTimeout: Flow<Long>`
+  instead of Context/SettingsStore so unit tests need no Android; AppContainer passes
+  `ModelManager.modelsDirFor(context)` + `settings.idleTimeoutMs`. ARCHITECTURE §4.2 updated to match.
+- Decorator rules implemented: lazy load inside the busy window (first generate loads once); busy counter
+  (AtomicInteger) — neither the idle timer nor onTrimMemory nor switchTo can unload mid-generation
+  (switchTo throws IllegalStateException while busy); idle timer via delay() in the injected scope, restarts
+  after every generation AND after preload; global timeout default 10 min from SettingsStore
+  (`llm_idle_timeout_ms`, new key + setter). verify() = SHA-256 when published, else exists && size > 0.
+  modelsDir = getExternalFilesDir("models") ?: filesDir/models. No download code, no HF tokens.
+- **onTrimMemory constants VERIFIED against AOSP ComponentCallbacks2** (was an owner ⚠ item):
+  RUNNING_CRITICAL=15, BACKGROUND=40, MODERATE=60, COMPLETE=80, UI_HIDDEN=20, RUNNING_LOW=10, RUNNING_MODERATE=5.
+  Unload when idle && (level == 15 || level >= 40). MyAssistantApp.onTrimMemory forwards to the manager.
+- Wiring: AppContainer.modelManager added with a `PendingLlmEngine` factory (llm/PendingLlmEngine.kt) — load/
+  generate throw a clean LlmException("runtime not wired yet (T-052)") instead of crashing; T-052 swaps the
+  factory. Debug UI: AssistantScreen shows "Model installed: yes/no" per model + the adb-push directory +
+  Refresh button (AssistantViewModel.refreshModelStatus on Dispatchers.IO).
+- Measured: **35/35 tests pass, run twice** (standalone Kotlin 2.4.21 + a real-thread coroutine harness):
+  SentenceChunkerTest 8, SummaryStreamParserTest 7 (regression), ModelCatalogTest 4, **ModelManagerTest 16**
+  covering acceptance (a)–(f): first-generate-loads-once, idle unload, timer restart, no unload mid-generation
+  (gated fake + trim while busy), trim 15/40 unload vs 10/20 keep, switchTo unloads previous + busy guard,
+  verify missing/empty/non-empty/SHA-256 match+mismatch, preload (+failure swallowed), settings-flow timeout.
+  Tests use runTest/backgroundScope/advanceTimeBy — the SAME code runs under real kotlinx-coroutines-test
+  (already pinned, testImplementation) on Gradle; the sandbox harness emulates advanceTimeBy with real time.
+- Test-vs-code note (owner rule): one initial failure was the TEST's 1-ms timing boundary vs the real-time
+  harness (runCurrent() sleeps there, unlike virtual time) — NOT a product bug. Widened the margin to 100 ms;
+  the assertion still proves "loaded before timeout, unloaded after" under both virtual and real time.
+- UNVERIFIED / owner must check: Gradle :app:testDebugUnitTest (virtual-time run of ModelManagerTest),
+  :app:assembleDebug + lintDebug (SettingsStore/AppContainer/ViewModel/Compose edits compile only under Gradle);
+  on-phone: adb push a model file to the shown directory → Refresh flips to "yes"; Gate L items unchanged
+  (E2B file name/format/licence/gating, runtime streaming/cancel API, Android 16 adb path).
+- Next: T-050b Gate L [HUMAN], then T-052 (real engine + streamed debug screen). T-053/T-054 can start in
+  parallel (no LLM needed).

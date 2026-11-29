@@ -157,7 +157,7 @@ Accept: PROGRESS.md records file name, runtime + version, licence, smoke-test re
 Side-load: `adb push <file> /sdcard/Android/data/<package>/files/models/` ⚠ Android 16 may block this path; fallback:
 `adb push <file> /data/local/tmp/` then `adb shell run-as <package> cp /data/local/tmp/<file> files/models/` (debug builds only).
 
-### [ ] T-051 ModelManager (REVISED, D11)
+### [x] T-051 ModelManager (REVISED, D11)
 Deps: T-050 · Files: llm/ModelManager.kt, llm/ModelInfo.kt, MyAssistantApp.kt (onTrimMemory), data/SettingsStore (idleTimeoutMs)
 Do: implement the contract in ARCHITECTURE §4.2. Side-loaded model file only; no download code or tokens in v1.
 Decorator `llm` provides lazy load, idle unload (default 10 min), busy tracking, `preload()`, and `onTrimMemory()`.

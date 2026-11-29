@@ -1,0 +1,178 @@
+package com.example.myassistant.llm
+
+import android.content.ComponentCallbacks2
+import android.content.Context
+import com.example.myassistant.core.LlmEngine
+import java.io.File
+import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/**
+ * Owns the single on-device model (ARCHITECTURE §4.2, D11). It is a decorator over the runtime
+ * engine: the rest of the app only ever touches [llm]. The decorator adds lazy load, busy tracking,
+ * and a global idle-unload timer; the runtime engine itself is produced by [engineFactory] (T-052).
+ *
+ * v1 models are side-loaded (`adb push`); there is no download or token handling here.
+ *
+ * Rules: never unload while a generation is running (busy counter); the idle timer restarts when a
+ * generation finishes; only one model is kept in RAM at a time ([switchTo] unloads the previous one).
+ *
+ * The [modelsDir] is injected so tests can point at a temp directory; use [modelsDirFor] to derive it
+ * from a Context in the app.
+ */
+class ModelManager(
+    private val engineFactory: (File) -> LlmEngine,
+    private val scope: CoroutineScope,
+    /** Side-load directory; public so the debug screen can show the adb push target. */
+    val modelsDir: File,
+    idleTimeout: Flow<Long> = flowOf(DEFAULT_IDLE_TIMEOUT_MS),
+) {
+
+    /** The model currently selected. */
+    var active: ModelInfo = ModelCatalog.DEFAULT
+        private set
+
+    /** Global idle-unload timeout (D11). Updated from SettingsStore; default 10 minutes. */
+    var idleTimeoutMs: Long = DEFAULT_IDLE_TIMEOUT_MS
+
+    private var engine: LlmEngine = engineFactory(modelFile(active))
+    private val busy = AtomicInteger(0)
+    private var idleJob: Job? = null
+
+    /** The ONLY LlmEngine the rest of the app uses. */
+    val llm: LlmEngine = object : LlmEngine {
+        override val isLoaded: Boolean get() = engine.isLoaded
+
+        override suspend fun load() {
+            engine.load()
+        }
+
+        override fun generateStream(prompt: String, maxTokens: Int): Flow<String> = flow {
+            val current = engine
+            busy.incrementAndGet()
+            idleJob?.cancel()
+            try {
+                // Lazy load inside the busy window so trim-memory can never unload mid-load.
+                // Idempotent per §4.1; engines also auto-load, so this never double-loads.
+                if (!current.isLoaded) current.load()
+                current.generateStream(prompt, maxTokens).collect { emit(it) }
+            } finally {
+                busy.decrementAndGet()
+                scheduleIdleUnload()
+            }
+        }
+
+        override fun unload() {
+            engine.unload()
+        }
+    }
+
+    init {
+        scope.launch { idleTimeout.collect { idleTimeoutMs = it } }
+    }
+
+    /** Where a model file lives. Side-load target: getExternalFilesDir("models"), else filesDir/models. */
+    fun modelFile(info: ModelInfo): File = File(modelsDir, info.fileName)
+
+    /** True when the file is present and non-empty. */
+    fun isInstalled(info: ModelInfo): Boolean {
+        val file = modelFile(info)
+        return file.isFile && file.length() > 0
+    }
+
+    /** SHA-256 when published; otherwise "exists and size > 0". Returns false for a missing file. */
+    suspend fun verify(info: ModelInfo): Boolean {
+        val file = modelFile(info)
+        if (!file.isFile || file.length() <= 0) return false
+        val expected = info.sha256 ?: return true
+        val actual = withContext(Dispatchers.IO) { sha256Hex(file) } ?: return false
+        return actual.equals(expected, ignoreCase = true)
+    }
+
+    /**
+     * Selects a different model, unloading the previous one. One model in RAM.
+     * Throws [IllegalStateException] while a generation is running — never unload mid-generation.
+     */
+    fun switchTo(info: ModelInfo) {
+        if (info.id == active.id) return
+        check(busy.get() == 0) { "Cannot switch model while a generation is running." }
+        idleJob?.cancel()
+        engine.unload()
+        active = info
+        engine = engineFactory(modelFile(info))
+    }
+
+    /**
+     * Fire-and-forget load; call when a web/summarize intent starts (D11). Counts as busy while
+     * loading, then starts the idle countdown so a preloaded-but-unused model still unloads.
+     */
+    fun preload() {
+        scope.launch {
+            busy.incrementAndGet()
+            idleJob?.cancel()
+            try {
+                runCatching { engine.load() }
+            } finally {
+                busy.decrementAndGet()
+                scheduleIdleUnload()
+            }
+        }
+    }
+
+    /**
+     * Called from Application.onTrimMemory. Unloads when idle and memory pressure is meaningful:
+     * RUNNING_CRITICAL (15) or at least BACKGROUND (40). Constants verified against AOSP.
+     */
+    fun onTrimMemory(level: Int) {
+        if (busy.get() > 0) return
+        if (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+        ) {
+            idleJob?.cancel()
+            engine.unload()
+        }
+    }
+
+    /** (Re)starts the idle-unload countdown. No-op while busy or when nothing is loaded. */
+    private fun scheduleIdleUnload() {
+        idleJob?.cancel()
+        if (busy.get() > 0 || !engine.isLoaded) return
+        idleJob = scope.launch {
+            delay(idleTimeoutMs)
+            if (busy.get() == 0 && engine.isLoaded) engine.unload()
+        }
+    }
+
+    private fun sha256Hex(file: File): String? = try {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    } catch (e: Exception) {
+        null
+    }
+
+    companion object {
+        const val DEFAULT_IDLE_TIMEOUT_MS = 10L * 60 * 1000
+
+        /** Side-load directory: external files "models", falling back to internal filesDir/models. */
+        fun modelsDirFor(context: Context): File =
+            context.getExternalFilesDir("models") ?: File(context.filesDir, "models")
+    }
+}
