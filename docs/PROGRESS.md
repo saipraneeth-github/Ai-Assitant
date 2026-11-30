@@ -1,12 +1,13 @@
 # PROGRESS (handoff log: newest entry on top)
 
 ## Current state
-- Phase: P0–P4 complete; P5 in progress (T-050 provisional, T-052b streaming core, T-051 ModelManager,
-  T-053 ReadabilityExtractor done)
-- Last completed task: T-053 ReadabilityExtractor — OkHttp fetch (UA, 8 s timeouts, 2 MB cap, redirects)
-  → Readability4J → title + clean text, Jsoup body-text fallback; fixture tests pass on the real library.
-- Next task: T-054 TextRank (no LLM needed), then T-050b Gate L [HUMAN] + T-052 LlmEngine implementation.
-  T-052's factory currently yields PendingLlmEngine (clean LlmException, no crash) until the runtime is chosen.
+- Phase: P0–P4 complete; P5 in progress (T-050 provisional; T-052b, T-051, T-053, T-054 done)
+- Last completed task: T-054 TextRank — SentenceSplitter (abbreviations/acronyms/decimals) + TF-IDF cosine
+  graph + PageRank (0.85, ≤30 iters) + position/digit/entity boosts; deterministic top-N in document order.
+- Next task: T-055 PrivatePipeline is the assembler, but its LLM step needs T-052 → T-050b Gate L [HUMAN]
+  first (model file + runtime + licence). T-052's factory yields PendingLlmEngine until then.
+  Non-LLM work available meanwhile: T-057 private search provider + mode toggle (T-056's summarize
+  actions also depend on the pipeline).
 - Known issues: none in code; on-device build/run not yet performed (see sandbox note below)
 - Open UNVERIFIED items: see the list in the latest handoff entry
 
@@ -387,3 +388,35 @@
   readability4j 1.0.8 artifacts; :app:assembleDebug + lintDebug; live fetch on the phone (T-055 will wire
   the pipeline; extractor is not container-wired yet, by design — T-055's file list owns that).
 - Next: T-054 TextRank (SentenceSplitter + TextRank, pure Kotlin, no LLM). Then Gate L + T-052.
+
+### 2026-11-29: Session 10 — T-054 TextRank + owner capability questions
+- **T-054 done.** New `web/SentenceSplitter.kt` + `web/TextRank.kt` (pure Kotlin, no deps, no LLM).
+  - SentenceSplitter: '.' splits only at whitespace/end + sentence-start lookahead (uppercase/digit/quote);
+    guards for abbreviations (Dr., Mr., Rs., etc. — ~45 entries), dotted acronyms (U.S., e.g., i.e.),
+    single-letter initials before a capital (J. R. R.), decimals (dot between digits never splits);
+    '!'/'?' are strong terminators; terminator runs (...) and closing quotes stay with the sentence.
+  - TextRank: TF-IDF vectors (LinkedHashMap insertion order → deterministic dot products) → cosine
+    similarity graph → PageRank (damping 0.85, ≤30 iterations, stop at max delta < 1e-6, dangling mass
+    redistributed uniformly) → small multiplicative boosts: position ×1.20/1.10/1.05 (first three),
+    digits ×1.05, capitalized entities ×(1+0.02·min(count,3)). `topSentences(text|sentences, topN)` returns
+    winners in original order (stable sort); `score()` exposes index-aligned ScoredSentence list.
+    Empty → [], 1 sentence → itself, topN ≤ 0 → [], no shared words → position order.
+- Measured: **62/62 tests pass, run twice** (standalone Kotlin 2.4.21 harness): SentenceSplitterTest 11,
+  TextRankTest 10 (deterministic fixture: hub sentence wins, coffee outlier loses, document order,
+  cross-run equality, index-aligned finite scores, empty/1-sentence/topN edges, splitter integration),
+  plus regression 41 (chunker 8, parser 7, catalog 4, ModelManager 16, ReadabilityExtractor 6 on real
+  Readability4J 1.0.8 + jsoup 1.18.1). Harness now self-heals libs via .harness/setup_libs.sh.
+- Two implementation bugs caught by review before running: substringAfterLast('.', "") returns "" for
+  dot-less tokens (broke the abbreviation guard); return@repeat continues instead of breaking (switched
+  to a for-loop with break). No test failures were observed at any point — 62/62 on the first run.
+- **Owner capability questions answered** (recorded under TASKS BACKLOG, v2 candidates, not v1 scope):
+  (1) Music: "open Spotify" works today (T-028); search-and-play is a v2 MediaSkill via
+  MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH — constant + "music search and play" javadoc VERIFIED
+  in AOSP MediaStore.java (apex/framework) — or app deep links; pause/skip needs MediaSessionManager +
+  notification access. (2) Two-speaker translation: v2 via ML Kit Translate (official Android sample
+  googlesamples/mlkit/android/translate verified) + existing Stt/Tts with per-turn language switching;
+  automatic speaker-language detection and offline STT language coverage are the hard parts.
+- UNVERIFIED / owner must check: Gradle :app:testDebugUnitTest / assembleDebug / lintDebug (no Android SDK
+  here); TextRank quality on real articles (tune boosts/topN after T-055 runs end-to-end); per-app media
+  intent behavior + ML Kit language pairs when those v2 cards are created.
+- Next: T-057 private search provider + mode toggle (no LLM), or T-050b Gate L [HUMAN] → T-052 → T-055.
