@@ -1,0 +1,92 @@
+package com.example.myassistant.skills
+
+import com.example.myassistant.core.AssistantResponse
+import com.example.myassistant.core.Confirm
+import com.example.myassistant.core.SkillContext
+import com.example.myassistant.core.Utterance
+import com.example.myassistant.nlu.IntentProposalParser
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal enum class ToolPermission { AUTO_RUN, ASK_FIRST, DISABLED }
+
+internal class LocalTool<Args : Any>(
+    val name: String,
+    val description: String,
+    private val slots: Map<String, Boolean>, // true allows null to request a follow-up
+    private val decode: (JSONObject) -> Args?,
+    val permission: ToolPermission = ToolPermission.AUTO_RUN,
+    val keywords: Set<String> = emptySet(),
+    val example: String = "",
+    private val preview: ((Args) -> String)? = null,
+    private val verify: (Utterance, Args) -> Boolean = { _, _ -> true },
+    private val handler: suspend (SkillContext, Utterance, String, Args) -> AssistantResponse?,
+) {
+    private val keys = slots.keys + "intent"
+
+    val promptKeys: String = slots.keys.joinToString(", ")
+
+    val schema: JSONObject
+        get() {
+            val properties = JSONObject().put("intent", JSONObject().put("const", name))
+            slots.forEach { (key, nullable) ->
+                val type = if (nullable) JSONArray(listOf("string", "null")) else "string"
+                properties.put(key, JSONObject().put("type", type))
+            }
+            return JSONObject().put("type", "object").put("properties", properties)
+                .put("required", JSONArray(keys.toList())).put("additionalProperties", false)
+        }
+
+    fun prepare(
+        ctx: SkillContext, utterance: Utterance, request: String, json: JSONObject,
+    ): (suspend () -> AssistantResponse?)? {
+        if (permission == ToolPermission.DISABLED) return null
+        if (json.keys().asSequence().toSet() != keys) return null
+        if (slots.any { (key, nullable) -> json.opt(key) !is String && !(nullable && json.isNull(key)) }) {
+            return null
+        }
+        val arguments = decode(json) ?: return null
+        if (!verify(utterance, arguments)) return null
+        return {
+            if (permission == ToolPermission.ASK_FIRST) {
+                AssistantResponse(
+                    checkNotNull(preview)(arguments),
+                    pending = Confirm(onYes = {
+                        handler(ctx, utterance, request, arguments)
+                            ?: AssistantResponse("I couldn't validate the requested details.")
+                    }),
+                )
+            } else handler(ctx, utterance, request, arguments)
+        }
+    }
+
+    init { require(permission != ToolPermission.ASK_FIRST || preview != null) }
+}
+
+internal class LocalToolRegistry(vararg tools: LocalTool<*>) {
+    private val byName = tools.associateBy { it.name }
+
+    init {
+        require(byName.size == tools.size) { "Tool names must be unique" }
+    }
+
+    fun select(request: String): List<LocalTool<*>> {
+        val words = request.split(Regex("[^\\p{L}\\p{N}]+")).toSet()
+        return byName.values.filter { it.permission != ToolPermission.DISABLED }
+            .sortedByDescending { tool -> tool.keywords.count(words::contains) }.take(6)
+    }
+
+    suspend fun dispatch(
+        output: String, ctx: SkillContext, utterance: Utterance, request: String,
+    ): AssistantResponse? = prepare(output, ctx, utterance, request, byName.keys)?.invoke()
+
+    fun prepare(
+        output: String, ctx: SkillContext, utterance: Utterance, request: String, allowed: Set<String>,
+    ): (suspend () -> AssistantResponse?)? {
+        val proposal = IntentProposalParser.parse(output) ?: return null
+        val name = proposal.opt("intent") as? String ?: return null
+        if (name == "none" && proposal.length() == 1) return { null }
+        if (name !in allowed) return null
+        return byName[name]?.prepare(ctx, utterance, request, proposal)
+    }
+}

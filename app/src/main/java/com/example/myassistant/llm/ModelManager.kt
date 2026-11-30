@@ -36,6 +36,7 @@ class ModelManager(
     /** Side-load directory; public so the debug screen can show the adb push target. */
     val modelsDir: File,
     idleTimeout: Flow<Long> = flowOf(DEFAULT_IDLE_TIMEOUT_MS),
+    private val internalModelsDir: File? = null,
 ) {
 
     /** The model currently selected. */
@@ -48,7 +49,8 @@ class ModelManager(
     var idleTimeoutMs: Long = DEFAULT_IDLE_TIMEOUT_MS
 
     private val lock = Any()
-    private var engine: LlmEngine = engineFactory(modelFile(active))
+    private var engineFile: File = modelFile(active)
+    private var engine: LlmEngine = engineFactory(engineFile)
     private var busy = 0
     private var idleJob: Job? = null
 
@@ -91,19 +93,23 @@ class ModelManager(
         scope.launch { idleTimeout.collect { idleTimeoutMs = it } }
     }
 
-    /** Where a model file lives. Side-load target: getExternalFilesDir("models"), else filesDir/models. */
-    fun modelFile(info: ModelInfo): File = File(modelsDir, info.fileName)
+    /** Prefer an app-owned model previously staged with `adb shell run-as`. */
+    fun modelFile(info: ModelInfo): File {
+        val internal = internalModelsDir?.resolve(info.fileName)
+        return internal?.takeIf { it.isFile && it.canRead() && it.length() > 0 }
+            ?: modelsDir.resolve(info.fileName)
+    }
 
     /** True when the file is present and non-empty. */
     fun isInstalled(info: ModelInfo): Boolean {
         val file = modelFile(info)
-        return file.isFile && file.length() > 0
+        return file.isFile && file.canRead() && file.length() > 0
     }
 
     /** SHA-256 when published; otherwise "exists and size > 0". Returns false for a missing file. */
     suspend fun verify(info: ModelInfo): Boolean {
         val file = modelFile(info)
-        if (!file.isFile || file.length() <= 0) return false
+        if (!file.isFile || !file.canRead() || file.length() <= 0) return false
         val expected = info.sha256 ?: return true
         val actual = withContext(Dispatchers.IO) { sha256Hex(file) } ?: return false
         return actual.equals(expected, ignoreCase = true)
@@ -119,7 +125,8 @@ class ModelManager(
         idleJob?.cancel()
         engine.unload()
         active = info
-        engine = engineFactory(modelFile(info))
+        engineFile = modelFile(info)
+        engine = engineFactory(engineFile)
     }
 
     /**
@@ -151,8 +158,16 @@ class ModelManager(
     }
 
     private fun beginWork(): LlmEngine = synchronized(lock) {
-        busy++
         idleJob?.cancel()
+        if (busy == 0) {
+            val selectedFile = modelFile(active)
+            if (selectedFile != engineFile) {
+                engine.unload()
+                engine = engineFactory(selectedFile)
+                engineFile = selectedFile
+            }
+        }
+        busy++
         engine
     }
 

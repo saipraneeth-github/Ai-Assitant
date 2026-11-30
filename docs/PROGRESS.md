@@ -2,8 +2,10 @@
 
 ## Current state
 - Debug APK builds on Windows with a full JDK 17 and Android SDK Platform 37.1. The latest run passed
-  all 278 JVM unit tests and lint reported 0 errors and 2 warnings. Phone verification is pending.
-- T-075 implementation in place for explicit local memory. T-076 is the first Gemma-powered feature after T-052.
+  all 296 JVM unit tests and lint reported 0 errors and 2 existing warnings. Gate L and T-052 passed
+  on iQOO 12.
+- T-075 implementation is in place for explicit local memory. T-076 timers and reminders passed
+  an automated real-Gemma test on iQOO 12. The live voice and scheduling check is pending.
 - Owner priority: Gemma-4-E2B-it for local personal workflows. T-070 media controls were started out
   of order at the owner's request. T-072 capture and follow-up comes after T-052.
 - Phase: P0–P4 complete; P5 in progress (T-050 provisional; T-052b, T-051, T-053, T-054 done)
@@ -11,11 +13,11 @@
   search providers + mode toggle. All non-LLM pipeline pieces are now ready for T-055.
 - T-057 code complete (Session 11): both private search providers + parsers + ModeToggle + keys wired;
   card left unticked until the end-to-end acceptance (PRIVATE answers via local LLM) lands with T-055.
-- Next model task: T-050b Gate L [HUMAN] (model file + runtime + licence) → T-052 LlmEngine → T-076
-  validated intent fallback. T-055 PrivatePipeline remains on the roadmap.
-  T-052's LiteRT-LM adapter and test screen are in place. [HUMAN] also: create a Programmable Search key
+- Next foundation task: T-081 action history, undo, per-tool settings, and everyday tools.
+  T-055 PrivatePipeline remains on the roadmap.
+  [HUMAN] also: create a Programmable Search key
   (key + cx) or a Brave token; capture real search fixtures (resources/web/README.md).
-- Known issues: the phone launch and Gemma smoke test have yet to run. The two lint warnings are
+- Known issues: remaining media and memory phone acceptance checks are pending. The two lint warnings are
   the intentionally pinned LiteRT-LM version and the redundant launcher resource API qualifier.
 - Open UNVERIFIED items: see the list in the latest handoff entry
 
@@ -57,6 +59,118 @@
 - Decisions made: <short>
 - UNVERIFIED / owner must check: <list>
 - Next: T-0YY
+
+### 2026-11-30: T-086 offline answers and calculator
+
+- Broad question prefixes previously selected the web catch-all. Arithmetic now uses a bounded
+  Kotlin calculator. Gemma answers general questions, explanations and writing requests locally
+  through a separate plain-text channel. Explicitly fresh information and Gemma's `NEED_WEB` reply
+  can start a consent-gated lookup. Configured Private search shows source links and snippets.
+- The diagnostic device run returned from all three synthetic tool inferences, then stalled during
+  native model release. Release is now dispatched off the caller thread. The UI reports that a
+  release was requested while the runtime still owns the model.
+- Try “What is 1+1?”, “Why does the sky look blue?”, and “What is the current exchange rate?”
+  with Offline selected, then approve a live lookup in an enabled web mode.
+- Build and 296 JVM unit tests passed, including all 20 golden cases. After reconnecting the iQOO 12,
+  installed the APK and verified through the app that “What is 1+1?” returned 2, the sky question
+  received Gemma's offline Rayleigh scattering explanation, and the current exchange-rate question
+  respected Offline mode. The separate direct-call request test passed without placing a call.
+  The combined tool smoke test reached the note stage and stalled. Mic input and a live lookup
+  remain manual verification.
+
+### 2026-11-30: T-085 tool contracts, prompt, and golden fixture
+
+- Kept a single `:app` module and `AppContainer` wiring. Voice and keyboard share the rule-first
+  router, and external data cannot dispatch tools or confirm a pending action.
+- Registered `set_timer`, `create_calendar_event`, `send_sms_draft`, `add_note`, `web_search`, and
+  `reminder`. Tools declare typed decoding, strict schemas, and immutable default policy.
+  Calendar and SMS are native drafts. New installs start Offline and network requests ask first.
+- The small Gemma prompt uses keyword-selected tools and two topical examples. The parser can
+  remove a code fence or BOM, and it allows one retry within the deadline. Native cancellation
+  runs separately so an absent completion callback cannot hold the assistant turn.
+- `app/src/test/resources/tool-golden.json` is a 20-command regression fixture. It checks expected
+  routing and policy with scripted replies. A device corpus is still required to measure the 95%
+  real-model JSON validity target.
+- Try “Jot down Buy batteries” then “Read my notes.” Try an exact calendar event with start and
+  end timestamps, and answer “no” to verify that Android stays in the assistant.
+- Next: T-081 persistent action history, undo for assistant-owned records, and editable policies.
+
+### 2026-11-30: T-031 direct-call permission follow-up
+
+- The connected iQOO 12 reported that MyAssistant had not been granted Phone permission.
+  The old call skill silently used `ACTION_DIAL`, which required a tap to place the call.
+- After voice approval the app now requests Phone permission when needed. A grant resumes the
+  approved `ACTION_CALL` once for up to 45 seconds. Denial cancels the call. Future calls need
+  only the voice confirmation while permission stays granted. No manifest change was needed.
+- Files: `CallSkill.kt`, `Models.kt`, `Orchestrator.kt`, `AssistantViewModel.kt`, and regression tests.
+- Installed and opened the debug APK on iQOO 12. A phone test captured `ACTION_CALL` with the
+  correct synthetic recipient for both the existing-grant and new-grant paths. No live call was
+  placed by the test. Build passed, 290 JVM tests passed, and lint reported 0 errors and 2 existing warnings.
+- Phone check: say “Call Amma,” confirm “yes,” and grant Phone permission if prompted. Verify
+  the call starts without tapping Dial. Ask again after permission is granted to check the voice-only flow.
+
+### 2026-11-30: T-080 reliable confirmation and typed tools
+
+- A missed recognition previously discarded the pending confirmation. The next “yes” could reach
+  the ordinary web fallback. The assistant now retries transient microphone failures and offers a
+  Talk retry after repeated misses. A confirmation expires 45 seconds after creation, and an
+  unprompted confirmation reply gets a local response. An unclear answer is asked for once.
+- The Kotlin registry declares a name, purpose, argument schema, typed decoder, and handler per
+  model tool. Existing deterministic commands take priority. Timers and reminders keep their
+  existing Kotlin slot checks and scheduling code. Calls stay on their deterministic path.
+- Tried native `ResponseFormat.json` with speculative decoding disabled. With this configuration,
+  the iQOO 12 test resolved the timer but returned no usable result for the reminder. The build
+  uses the strict JSON prompt and Kotlin validation. See the [pinned response-format source](https://github.com/google-ai-edge/LiteRT-LM/blob/v0.18.0/kotlin/java/com/google/ai/edge/litertlm/ResponseFormat.kt).
+- Files: `core/Confirm.kt`, `core/Orchestrator.kt`, `core/SkillRouter.kt`, `nlu/IntentProposal.kt`,
+  `skills/LocalIntentFallback.kt`, `skills/LocalToolRegistry.kt`, and their regression tests.
+- Installed and launched the final build on iQOO 12. The real-Gemma timer and reminder test
+  passed in 5.024 seconds using synthetic utterances and recording handlers. All 288 JVM tests
+  passed, including confirmation retries, expiry, duplicate replies, and schema checks.
+- Manual phone check: “Call Amma,” wait for the prompt, let the first reply window pass, and say
+  “yes” after the retry. Repeat with “no”. Actual microphone recognition and a live call need this
+  check. No live calls are placed by automated tests.
+- Next: T-081. The remaining roadmap is grouped in T-081 through T-084 alongside the existing
+  interpreter, media, writing, and memory tasks.
+
+### 2026-11-30: T-076 automated iQOO verification
+
+- Installed and launched the updated debug APK on iQOO 12. Confirmed the app could still read
+  the SHA-256-verified Gemma bundle after the upgrade.
+- The first instrumented run caught an Android regex compilation error missed by JVM tests.
+  Escaped the closing brace in `IntentProposal.kt` and re-ran `LocalIntentPhoneTest`.
+- Real Gemma routed a synthetic request to a 300-second timer and filled the reminder hour after
+  a P.M. follow-up. The test used recording skills in place of starting a timer or scheduling a
+  notification. One instrumented test passed in 5.26 s.
+- Manual phone test remains mic input and actual Android scheduling, using the T-076 examples.
+
+### 2026-11-30: T-076 local intent fallback for timers and reminders
+
+- Rule matches still run first. For an unmatched request, Gemma proposes a timer or reminder
+  using flat JSON. Kotlin validates the structure and spoken slots, computes the duration or
+  schedule, and calls the existing skill. A bare reminder hour asks for A.M. or P.M.
+- Retains the last three accepted fallback requests in RAM. “Clear conversation context” clears them.
+- Files: `SkillRouter.kt`, `AppContainer.kt`, `LocalIntentFallback.kt`, `IntentProposal.kt`,
+  `ReminderClock.kt`, `TimerSkill.kt`, `ReminderSkill.kt`, and `LocalIntentFallbackTest.kt`.
+- Gradle verification: signed debug APK built, all 283 JVM tests passed, and lint reported
+  zero errors and two existing warnings.
+- The later iQOO instrumented run passed. For the live check, say “Give me five minutes to stretch,”
+  then “Nudge me to bring my charger at seven” and answer “P.M.”. Check the timer and reminder.
+- Next: run the T-076 phone acceptance test, then the two-person interpreter (T-079).
+
+### 2026-11-30: Gate L and T-052 verified on iQOO 12
+
+- Installed the rebuilt debug APK over MyAssistant. The Downloads copy failed to load and its
+  SHA-256 differed from the published file. Gallery had the correct 2,588,147,712-byte
+  [Gemma-4-E2B-it bundle](https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/blob/6e5c4f1e395deb959c494953478fa5cec4b8008f/gemma-4-E2B-it.litertlm).
+  Verified its Apache-2.0 listing and SHA-256 `181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c`.
+- MyAssistant now prefers a readable private model copy and continues supporting external side-loading.
+  Confirmed the private copy matches the published hash. The original download was preserved.
+- Manual test: LiteRT-LM Android 0.18.0 streamed a correct summary on CPU. Cancelling a longer
+  generation returned to idle, a fresh prompt generated immediately afterward, and Release model
+  reduced app PSS by about 1.21 GiB. See benchmarks for timing and memory.
+- Verification: Gradle build passed, all 279 unit tests passed including oversized prompt rejection
+  and private model selection, and lint reported 0 errors and 2 warnings.
+- Next: T-076 validated JSON fallback with short conversation context.
 
 ### 2026-11-30: Android debug build and verification
 

@@ -27,11 +27,15 @@ Every row below becomes a unit-test case. Add rows before implementing a skill.
 | set a timer for 5 minutes | timer | seconds=300 | "Timer set for 5 minutes." |
 | timer 1 hour 30 minutes | timer | seconds=5400 | "Timer set for 1 hour 30 minutes." |
 | start a 45 second timer | timer | seconds=45 | "Timer set for 45 seconds." |
+| give me five minutes to stretch | local fallback → timer | seconds=300 | "Timer set for 5 minutes." |
 | half an hour timer | timer | seconds=1800 | "Timer set for 30 minutes." |
 | wake me at 6:30 am | alarm | hour=6, minute=30 | "Alarm set for 6:30 AM." |
 | set an alarm for 7 pm | alarm | hour=19, minute=0 | "Alarm set for 7 PM." |
 | remind me in 20 minutes to stretch | reminder | text=stretch | "Okay, I'll remind you in 20 minutes." |
 | remind me to call dad at 6 pm | reminder | text=call dad | "Okay, I'll remind you at 6 PM." |
+| nudge me to bring my charger at seven | local fallback → reminder | text=bring my charger, hour=7 | "A.M. or P.M.?" |
+| P.M. | pending reminder | hour=19 | schedules the pending reminder |
+| clear conversation context | local fallback | | clears recent fallback requests in RAM |
 | note buy milk | note | text=buy milk | "Saved." |
 | take a note call the bank tomorrow | note | text=call the bank tomorrow | "Saved." |
 | read my notes | note | op=read | reads the last 5 |

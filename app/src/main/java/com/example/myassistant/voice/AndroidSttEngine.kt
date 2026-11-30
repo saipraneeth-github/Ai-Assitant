@@ -31,15 +31,9 @@ import kotlin.coroutines.resume
  *  - All SpeechRecognizer calls must happen on the **main thread**; [listen] wraps them in
  *    `withContext(Dispatchers.Main)` and lifecycle calls are posted to the main looper.
  *
- * Falls back to the default recognizer (which may use the network) and sets [usingCloudRecognizer]
- * so the UI can warn the user.
+ * Returns unavailable when Android has no on-device recognizer.
  */
 class AndroidSttEngine(private val context: Context) : SttEngine {
-
-    /** True when the on-device recognizer was unavailable and we fell back to the default one. */
-    @Volatile
-    var usingCloudRecognizer: Boolean = false
-        private set
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -57,13 +51,8 @@ class AndroidSttEngine(private val context: Context) : SttEngine {
 
         suspendCancellableCoroutine<SttResult> { cont ->
             val onDevice = SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
-            usingCloudRecognizer = !onDevice
             val rec = try {
-                when {
-                    onDevice -> SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-                    SpeechRecognizer.isRecognitionAvailable(context) -> SpeechRecognizer.createSpeechRecognizer(context)
-                    else -> null
-                }
+                if (onDevice) SpeechRecognizer.createOnDeviceSpeechRecognizer(context) else null
             } catch (e: Exception) {
                 Log.e(TAG, "createRecognizer failed: ${e.javaClass.simpleName}")
                 null

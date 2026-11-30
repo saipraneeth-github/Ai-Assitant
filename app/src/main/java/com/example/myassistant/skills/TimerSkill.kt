@@ -31,6 +31,13 @@ object DurationParser {
         }
         return if (total > 0) total.toInt() else null
     }
+
+    /** Used for model-selected slots, where every word must belong to the duration. */
+    fun parseExactSeconds(text: String): Int? {
+        if (text == "half an hour" || text == "half hour") return 1800
+        if (pattern.replace(text, "").trim().let { it.isNotEmpty() && it != "and" }) return null
+        return parseSeconds(text)
+    }
 }
 
 fun formatDuration(totalSeconds: Int): String {
@@ -48,8 +55,10 @@ class TimerSkill : Skill {
     override val id = "timer"
 
     override fun match(utterance: Utterance): Match? {
-        if ("timer" !in utterance.text) return null
-        val seconds = DurationParser.parseSeconds(utterance.text) ?: return null
+        val text = utterance.text.removePrefix("please ").removeSuffix(" please")
+        val duration = timerBeforeDuration.matchEntire(text)?.groupValues?.get(1)
+            ?: durationBeforeTimer.matchEntire(text)?.groupValues?.get(1) ?: return null
+        val seconds = DurationParser.parseExactSeconds(duration)?.takeIf { it in 1..86_400 } ?: return null
         return Match(1.0f, mapOf("seconds" to seconds.toString()))
     }
 
@@ -66,5 +75,10 @@ class TimerSkill : Skill {
         } catch (e: ActivityNotFoundException) {
             AssistantResponse("I couldn't find a clock app to set the timer.")
         }
+    }
+
+    private companion object {
+        val timerBeforeDuration = Regex("""(?:(?:set|start) (?:a )?)?timer (?:for )?(.+)""")
+        val durationBeforeTimer = Regex("""(?:(?:set|start) (?:a )?)?(.+) timer""")
     }
 }

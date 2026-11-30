@@ -5,7 +5,7 @@ data class WebQuery(val query: String, val score: Float)
 
 /** Pure parser for web-search phrases (no Android types). */
 object WebQueryParser {
-    private val strong = Regex("""^(?:search for|search|look up|latest news on|news on)\s+(.+)$""")
+    private val strong = Regex("""^(?:search the web for|search online for|search for|search|look up|latest news on|news on)\s+(.+)$""")
     private val weak = Regex("""^(?:tell me about|who is|who's|what is|what's|what are)\s+(.+)$""")
 
     fun parse(text: String): WebQuery? {

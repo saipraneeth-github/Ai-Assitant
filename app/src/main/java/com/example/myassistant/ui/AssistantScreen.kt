@@ -39,6 +39,7 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     val permission by viewModel.permissionRequest.collectAsState()
     val modelStatus by viewModel.modelStatus.collectAsState()
     var showModelTest by remember { mutableStateOf(false) }
+    var command by remember { mutableStateOf("") }
 
     if (showModelTest) {
         ModelTestScreen(viewModel) {
@@ -69,13 +70,6 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
             Spacer(Modifier.height(4.dp))
             // T-057: the selected chip is the active web mode (always visible, ARCHITECTURE §9).
             ModeToggle(mode = mode, onModeChange = viewModel::setMode)
-            if (viewModel.usingCloudRecognizer) {
-                Text(
-                    "On-device speech is unavailable; using cloud recognition.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            }
             Spacer(Modifier.height(8.dp))
 
             // Debug model status (T-051): side-load with adb push, then tap Refresh.
@@ -102,6 +96,19 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
             }
 
             Spacer(Modifier.height(16.dp))
+            OutlinedTextField(
+                value = command,
+                onValueChange = { command = it.take(400) },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Type a command") },
+                singleLine = true,
+                trailingIcon = {
+                    TextButton(
+                        enabled = state == AssistantState.IDLE && permission == null && command.isNotBlank(),
+                        onClick = { viewModel.onText(command.trim()); command = "" },
+                    ) { Text("Run") }
+                },
+            )
             Button(
                 onClick = viewModel::onTalk,
                 modifier = Modifier

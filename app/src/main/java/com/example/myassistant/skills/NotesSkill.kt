@@ -1,6 +1,7 @@
 package com.example.myassistant.skills
 
 import com.example.myassistant.core.AssistantResponse
+import com.example.myassistant.core.Confirm
 import com.example.myassistant.core.Match
 import com.example.myassistant.core.Skill
 import com.example.myassistant.core.SkillContext
@@ -40,8 +41,11 @@ class NotesSkill(private val noteDao: NoteDao) : Skill {
                 }
             }
             "delete_last" -> {
-                if (noteDao.deleteLast() > 0) AssistantResponse("Deleted your last note.")
-                else AssistantResponse("You have no notes.")
+                val note = noteDao.latest(1).firstOrNull()
+                if (note == null) AssistantResponse("You have no notes.") else AssistantResponse("Delete this note? ${note.text}", pending = Confirm(onYes = {
+                    if (noteDao.deleteById(note.id) > 0) AssistantResponse("Deleted your note.")
+                    else AssistantResponse("That note is already gone.")
+                }))
             }
             else -> AssistantResponse(Spoken.failed("notes"))
         }

@@ -17,8 +17,8 @@ private val Context.settingsDataStore by preferencesDataStore(name = "settings")
 class SettingsStore(private val context: Context) {
 
     val mode: Flow<AssistantMode> = context.settingsDataStore.data.map { prefs ->
-        runCatching { AssistantMode.valueOf(prefs[MODE] ?: AssistantMode.ONLINE.name) }
-            .getOrDefault(AssistantMode.ONLINE)
+        runCatching { AssistantMode.valueOf(prefs[MODE] ?: AssistantMode.OFFLINE.name) }
+            .getOrDefault(AssistantMode.OFFLINE)
     }
     val homeCity: Flow<String> = context.settingsDataStore.data.map { it[HOME_CITY] ?: "" }
     val speechRate: Flow<Float> = context.settingsDataStore.data.map { it[SPEECH_RATE] ?: 1.0f }

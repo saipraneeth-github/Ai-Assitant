@@ -101,8 +101,8 @@ Do: query contacts (name, number, type) via ContentResolver; normalize spoken na
 Accept: unit-tested scoring; a missing READ_CONTACTS permission throws `PermissionNeeded`.
 
 ### [x] T-031 CallSkill
-Deps: T-030 · Do: "call NAME" → resolve → Confirm PendingAction ("Call Mom on mobile?") → `ACTION_CALL`. Ambiguity → ask "Mom or Mona?". If CALL_PHONE is denied, fall back to `ACTION_DIAL`.
-Accept: confirm yes → call placed; no → cancelled; unknown name → helpful message.
+Deps: T-030 · Do: "call NAME" → resolve → confirm → `ACTION_CALL`. If Phone permission is missing, request it after confirmation and resume the approved call once after grant. A denial cancels the call.
+Accept: confirm yes → call placed without tapping Dial; no → cancelled; unknown name → helpful message. On the first call, grant Phone permission and verify the approved call resumes.
 
 ### [x] T-032 SmsSkill
 Deps: T-030 · Do: "text NAME saying MSG" or a multi-turn flow ("text Mom" → "What should I say?" → dictation → read back → "Send it or edit?"). The final step opens an `ACTION_SENDTO smsto:` draft. v1 does not send silently (no SEND_SMS).
@@ -147,7 +147,7 @@ Accept: airplane mode → "I'm offline…"; Gemini failure → offers "Open in G
 Do: run Google AI Edge Gallery and/or the MediaPipe or llama.cpp Android sample unchanged. Record in docs/benchmarks.md: model, quantization, load time, prefill and generation tokens/sec, peak RAM, temperature after 5 runs, for one 1B and one 3B model.
 Accept: the benchmark table is filled in; pick the runtime and model → write the decision in plan.md §3 (D10).
 
-### [ ] T-050b [HUMAN] Gate L: can OUR app load the model?
+### [x] T-050b [HUMAN] Gate L: can OUR app load the model?
 Deps: T-050 · Blocks: T-052 acceptance (not its start)
 Do: (1) find the E2B model file on Hugging Face (litert-community or the Gemma org page); note exact file name, format
 (.task / .litertlm), size, gated or not, licence. (2) Download it on the PC. (3) Find the current runtime library
@@ -166,9 +166,9 @@ Accept: unit tests with FakeLlmEngine: (a) first generate triggers load once; (b
 (d) onTrimMemory at RUNNING_CRITICAL unloads when idle; (e) switchTo unloads the previous model; (f) verify() fails on a missing file.
 Test: app shows "Model installed: yes/no" for E2B and the 1B model on a debug screen.
 
-### [ ] T-052 LlmEngine runtime implementation (REVISED, D11)
+### [x] T-052 LlmEngine runtime implementation (REVISED, D11)
 Implementation in place with LiteRT-LM Android 0.18.0, CPU text generation, and a model-test screen.
-Phone acceptance is pending.
+Verified on iQOO 12. Streamed output, cancellation, the next prompt, and memory release passed.
 
 Deps: T-051, T-050b (library choice) · Files: core/LlmEngine.kt (from File A below), llm/<Runtime>LlmEngine.kt, test/.../core/FakeLlmEngine.kt
 Do:
@@ -231,6 +231,69 @@ T-055 + T-052 (Gate L); [HUMAN] key creation + real fixture captures still open.
 
 ## Personal assistant roadmap
 
+### [ ] T-080 Reliable call confirmation and typed local tools
+
+Accept: Say “call Amma” and wait for the assistant to finish asking. Let it miss the first
+reply, then say “yes.” It should place the call once after Phone permission is granted.
+Repeat with “no” to verify cancellation. After two misses, Tap Talk can resume
+for up to 45 seconds from when the confirmation was created. A standalone “yes” must never
+start a web search. Verify rules still bypass Gemma and the JSON tool path works on iQOO 12.
+
+### [ ] T-081 Action history, policies, and everyday tools
+
+Add a local action history containing operation type, time, and outcome. Keep contacts and
+message bodies out of it. Start undo with assistant-owned notes and reminders. Give each tool
+an automatic, ask-first, or disabled policy, with calls and destructive actions requiring review.
+Build a golden command set and extend support to calendar, calculator, unit conversion,
+share and clipboard, focus sessions, and device controls with Android's standard APIs.
+Use tools or sourced data for weather, currency, news, sports, stocks, and Wikipedia. Measure
+accuracy before considering LoRA. Add consent-based recording of synthetic or redacted failures.
+
+### [ ] T-085 Tool contracts, prompt, and golden fixture
+
+Accept: package boundaries documented, model tools have typed schemas and confirmation policy,
+rules skip Gemma, external content cannot execute or confirm an action, and the 20-case golden
+fixture runs with unit tests. Verify representative prompts with the installed Gemma model.
+On the phone, type “Jot down Buy batteries” and check “Read my notes.” Try an exact calendar
+draft and choose “no.” Confirm no calendar app opens. For live web, choose a network mode and
+approve the exact query. T-081 owns persisted policies, the audit log and undo.
+
+### [ ] T-086 Offline answers and calculator
+
+Accept: “What is 1+1?” answers two without the model or web. “Why does the sky look blue?” gets
+an offline Gemma explanation. “What is the current exchange rate?” identifies the need for fresh
+data. A web lookup requires an enabled web mode and explicit approval. Plain model answers have
+no action channel. Test rule precedence, arithmetic errors, uncertainty, and fresh-data routing.
+
+### [ ] T-082 Voice controls, performance, and accessibility
+
+Verify built-in offline speech and TTS first, then add barge-in, typed commands, visible
+confirmation controls, and voice/language settings. Reuse the existing push-to-talk surfaces
+and evaluate wake word, endpoint detection, and default-assistant integration on the phone.
+Keep alternative speech engines optional. Measure latency, memory, and battery on the iQOO 12
+before selecting a backend, adding a warm service, or filtering larger tool sets by relevance.
+
+### [ ] T-083 Personal context, notifications, and proactive routines
+
+Add an editable profile, memory viewer, and local deletion controls. Evaluate encrypted storage
+and keyword retrieval before adding embeddings, local document retrieval, or conversation
+summaries. Use opt-in calendar and notification access for summaries, digests, conflicts, and
+morning briefings. Treat external content as data. Gate replies behind review. Add routines,
+habit reminders, and context triggers with explicit settings for scheduling and location.
+
+### [ ] T-084 Multimodal workflows and optional integrations
+
+After Gate L checks the actual bundle's image and audio paths, evaluate camera/screenshot Q&A,
+sign translation, receipt and document capture, and voice memo action items. Review expense
+tracking with user approval before adding transactions. Check supported device interfaces for
+Home Assistant or MQTT. Home Assistant has an authenticated API. Confirm an existing compatible
+setup before integrating it. Use Android app handoffs as the default. Google Play restricts
+autonomous use of the Accessibility API by general-purpose apps. Evaluate cloud fallback with
+visible consent and the repo's network constraints. Track parking, cooking, and study as skills.
+
+[Home Assistant REST API](https://contributors.home-assistant.io/core/internals/rest-api/) ·
+[Google Play AccessibilityService policy](https://support.google.com/googleplay/android-developer/answer/10964491?hl=en)
+
 ### [ ] T-075 Explicit local memory
 
 Implementation in place. “Remember that …” writes an entry to app-private `files/memory.md`. “What do you remember?” reads up to five recent entries; “What do you remember about …?” filters by keyword. “Clear my memory” asks for confirmation and deletes the file. Accept: save a fact, restart the app, recall the fact, clear it, and confirm recall is empty after another restart.
@@ -238,6 +301,13 @@ Implementation in place. “Remember that …” writes an entry to app-private 
 ### [ ] T-076 Validated Gemma intent fallback and short context
 
 Deps: T-052. First model-powered priority. Preserve rule-based matching for explicit commands. On a miss, give E2B the current request and a small window of recent local turns. Start with a strict JSON prompt, parse and validate action names and slots against an allowlist, and route valid requests through existing skills. Each skill keeps its normal confirmation and permission checks. On invalid, unclear or unavailable output, ask one follow-up or use the current no-match response. Use constrained decoding only if the selected runtime exposes it. Keep recent turns in memory for the session and let the user reset them.
+
+First slice covers timers and reminders. On the phone, try “Give me five minutes to stretch,” then
+“Nudge me to bring my charger at seven.” Answer “P.M.” and verify the reminder. “Set a five-minute
+timer” still routes directly, and “Clear conversation context” clears recent fallback turns.
+
+The iQOO 12 instrumented test passed with real Gemma and synthetic utterances. The microphone
+and actual timer/reminder actions remain the manual check above.
 
 ### [ ] T-077 Write, rewrite, and find personal information
 

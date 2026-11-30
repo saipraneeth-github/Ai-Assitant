@@ -1,6 +1,8 @@
 package com.example.myassistant.skills
 
 import com.example.myassistant.core.AssistantResponse
+import com.example.myassistant.core.AssistantMode
+import com.example.myassistant.core.Confirm
 import com.example.myassistant.core.Match
 import com.example.myassistant.core.Skill
 import com.example.myassistant.core.SkillContext
@@ -33,7 +35,16 @@ class WeatherSkill(
                 "Tell me a city, or set your home city in settings. For example, weather in London.",
             )
         }
+        if (settings.mode.first() == AssistantMode.OFFLINE) {
+            return AssistantResponse("Weather needs an online lookup. Change the mode to enable searches.")
+        }
+        return AssistantResponse("Look up weather for $cityName online?", pending = Confirm(onYes = {
+            if (settings.mode.first() == AssistantMode.OFFLINE) AssistantResponse("Offline mode is enabled.")
+            else fetch(cityName, tomorrow)
+        }))
+    }
 
+    private suspend fun fetch(cityName: String, tomorrow: Boolean): AssistantResponse {
         val place = try {
             client.geocode(cityName)
         } catch (e: IOException) {

@@ -12,13 +12,19 @@ Benchmark date: **not provided** — replace `<date>` below.
 | `<date>` | Gallery 1.0.23 / LiteRT-LM, GPU | Gemma3-1B-IT int4 | 0.58 GB | 6.0 (warm) | 1323 | 37.3 | ~1.6–1.9 GB footprint | +1.4 °C | ~6.0 s per summary; quality scores pending |
 | `<date>` | Gallery 1.0.23 / LiteRT-LM, GPU | Gemma-4-E4B-it (quant not reported) | 3.66 GB | 18.9 warm / 31.5 cold | 621 | 16.4 | ~2.2–3.6 GB footprint; free RAM fell to ~1.3 GB | +3.7 °C | ~13.5 s per summary; quality scores pending |
 
-**Provisional read → D10 (plan.md §3):** fast mode = **Gemma3-1B-IT int4**; quality mode =
-**Gemma-4-E4B-it**; **dev default = Gemma3-1B-IT** (fast iteration, 6 s load) until the final default is
-chosen. Final default **PENDING** (candidate: Gemma-4-E2B-it, untested). Still pending: quality scores,
-runtime loadability in MyAssistant, license check; Gemma 4 not yet verified by the agent. E4B (~4B
-effective) is used in place of the card's exact "3B" slot. The LiteRT-LM Kotlin API is confirmed in the
-official docs (`Engine`/`EngineConfig`/`Backend.GPU()`, `.litertlm`); loading Gemma-4 inside MyAssistant
-is still to be tested in T-052.
+**D10 default:** Gemma-4-E2B-it passed the MyAssistant phone smoke test. The Gallery GPU benchmarks
+above are separate from the CPU measurements below.
+
+### MyAssistant on iQOO 12, 2026-11-30
+
+| Runtime | Load | First output after load | Stream speed |
+|---|---:|---:|---:|
+| LiteRT-LM Android 0.18.0, CPU | 4.76 s | 0.97 s | ~22 text chunks/sec |
+
+Measured on one short summary using Gemma-4-E2B-it revision `6e5c4f1`. The app reports emitted text
+chunks. A warm run loaded in 28 ms and first output arrived in 0.71 s. Cancellation returned the
+screen to idle and the next prompt returned “pear.” Release model reduced app PSS from 1,566,256 KiB
+to 295,175 KiB. System MemAvailable increased from 7,089,476 KiB to 7,327,436 KiB.
 
 ## Speech
 | Date | Engine | Offline? | Latency end-of-speech→text | Accuracy notes |

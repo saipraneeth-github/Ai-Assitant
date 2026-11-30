@@ -11,7 +11,6 @@ import com.example.myassistant.core.LlmException
 import com.example.myassistant.core.Source
 import com.example.myassistant.llm.ModelCatalog
 import com.example.myassistant.llm.ModelInfo
-import com.example.myassistant.voice.AndroidSttEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,7 +50,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Current web mode, always shown in the UI (ARCHITECTURE §9). */
     val mode: StateFlow<AssistantMode> = container.settings.mode
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AssistantMode.ONLINE)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AssistantMode.OFFLINE)
 
     private val _transcript = MutableStateFlow<List<TranscriptEntry>>(emptyList())
     val transcript: StateFlow<List<TranscriptEntry>> = _transcript
@@ -60,8 +59,6 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     private val _permissionRequest = MutableStateFlow<String?>(null)
     val permissionRequest: StateFlow<String?> = _permissionRequest
 
-    val usingCloudRecognizer: Boolean
-        get() = (container.stt as? AndroidSttEngine)?.usingCloudRecognizer ?: false
 
     /** Debug: side-load status of the known models (T-051). Refresh after `adb push`. */
     private val _modelStatus = MutableStateFlow<List<ModelStatus>>(emptyList())
@@ -113,7 +110,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         val llm = container.modelManager.llm
         llm.unload()
         _modelRun.value = _modelRun.value.copy(
-            message = if (llm.isLoaded) "Model is busy." else "Model released.",
+            message = if (llm.isLoaded) "Model release requested." else "Model released.",
         )
     }
 
@@ -154,15 +151,18 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     /** Talk button: starts a turn, or cancels the running one (toggle). */
     fun onTalk() = container.orchestrator.onTrigger()
 
+    fun onText(text: String) = container.orchestrator.onText(text)
+
     /** Mode chips (T-057): persist the web mode; the [mode] flow updates the UI. */
     fun setMode(mode: AssistantMode) {
         viewModelScope.launch { container.settings.setMode(mode) }
     }
 
-    /** Called by the permission helper. After granting, automatically retry the turn (T-013). */
+    /** Forward the result to the turn that requested the permission. */
     fun onPermissionResult(granted: Boolean) {
+        val permission = _permissionRequest.value ?: return
         _permissionRequest.value = null
-        if (granted) container.orchestrator.onTrigger()
+        container.orchestrator.onPermissionResult(permission, granted)
     }
 
     private fun addEntry(entry: TranscriptEntry) {

@@ -208,6 +208,28 @@ class ModelManagerTest {
         assertFalse(manager.isInstalled(ModelCatalog.E2B))
     }
 
+    @Test
+    fun staged_private_model_is_used_on_the_next_generation() = runTest {
+        val privateDir = File(dir, "internal").apply { mkdirs() }
+        val info = ModelCatalog.DEFAULT
+        val external = File(dir, info.fileName).apply { writeText("external") }
+        val opened = mutableListOf<File>()
+        val manager = ModelManager(
+            engineFactory = { file ->
+                opened += file
+                FakeLlmEngine(listOf(file.readText()))
+            },
+            scope = backgroundScope,
+            modelsDir = dir,
+            internalModelsDir = privateDir,
+        )
+        assertEquals("external", manager.llm.generate("test"))
+
+        val staged = File(privateDir, info.fileName).apply { writeText("private") }
+        assertEquals("private", manager.llm.generate("test"))
+        assertEquals(listOf(external, staged), opened)
+    }
+
     // (f) an empty file is not a valid model either.
     @Test
     fun verify_fails_on_empty_file() = runTest {

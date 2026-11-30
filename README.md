@@ -47,10 +47,21 @@ music app supports Android's search-and-play intent. For a car test, pair Blueto
 commands while parked with MyAssistant on screen.
 
 For the local model smoke test, download
-[`gemma-4-E2B-it.litertlm`](https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/blob/main/gemma-4-E2B-it.litertlm).
-Use `adb push` to copy it into the model directory shown on the app's home screen. Tap **Test local
-model**, enter a short prompt, and tap **Generate (streamed)**. Try cancelling a longer response,
-starting another, and releasing the model. The first build uses CPU text inference.
+[`gemma-4-E2B-it.litertlm`](https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/blob/6e5c4f1e395deb959c494953478fa5cec4b8008f/gemma-4-E2B-it.litertlm).
+This tested revision has SHA-256 `181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c`.
+Use `adb push` to copy it into the model directory shown on the app's home screen. If the phone
+restricts access to that directory, you can copy the model into the debug app's private storage:
+
+```powershell
+adb push .\gemma-4-E2B-it.litertlm /data/local/tmp/gemma-4-E2B-it.litertlm
+adb shell chmod 644 /data/local/tmp/gemma-4-E2B-it.litertlm
+adb shell run-as com.example.myassistant mkdir -p files/models
+adb shell run-as com.example.myassistant cp /data/local/tmp/gemma-4-E2B-it.litertlm files/models/gemma-4-E2B-it.litertlm
+```
+
+Tap **Refresh model status**, open **Test local model**, enter a short prompt, and tap
+**Generate (streamed)**. Try cancelling a longer response, starting another, and releasing the
+model. This build uses CPU text inference.
 
 You can also trigger the assistant from the **Quick Settings tile**, the **home-screen widget**, or a
 **headset play/pause button** (while the app is open).

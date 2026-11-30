@@ -14,9 +14,12 @@ import com.google.ai.edge.litertlm.ThinkingConfig
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -25,13 +28,19 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-class LiteRtLlmEngine(private val model: File, private val cacheDir: File) : LlmEngine {
+class LiteRtLlmEngine(
+    private val model: File,
+    private val cacheDir: File,
+    private val debugLoadErrors: Boolean = false,
+) : LlmEngine {
     private val mutex = Mutex()
+    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var draining: Deferred<Unit>? = null
 
     @Volatile
     private var engine: Engine? = null
@@ -50,10 +59,24 @@ class LiteRtLlmEngine(private val model: File, private val cacheDir: File) : Llm
             throw LlmException("prompt too long")
         }
         mutex.withLock {
+            if (draining?.isCompleted == false) {
+                throw LlmException("The local model is still stopping. Reopen the app if it stays unavailable.")
+            }
             val loaded = loadIfNeeded()
             try {
-                loaded.createConversation(ConversationConfig(automaticToolCalling = false)).use { conversation ->
-                    emitAll(stream(conversation, prompt, maxTokens))
+                val conversation = loaded.createConversation(ConversationConfig(automaticToolCalling = false))
+                var cleanupDeferred = false
+                try {
+                    emitAll(stream(conversation, prompt, maxTokens) { finished ->
+                        cleanupDeferred = true
+                        draining = cleanupScope.async {
+                            runCatching { conversation.cancelProcess() }
+                            finished.await()
+                            runCatching { conversation.close() }
+                        }
+                    })
+                } finally {
+                    if (!cleanupDeferred) conversation.close()
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -68,12 +91,15 @@ class LiteRtLlmEngine(private val model: File, private val cacheDir: File) : Llm
     }.flowOn(worker)
 
     override fun unload() {
-        if (!isLoaded) return
-        runBlocking(worker) {
+        val target = engine ?: return
+        cleanupScope.launch {
             mutex.withLock {
-                val loaded = engine ?: return@withLock
+                // The native call may still hold this engine even after the collector was cancelled.
+                if (draining?.isCompleted == false || engine !== target) return@withLock
                 try {
-                    loaded.close()
+                    target.close()
+                } catch (_: Exception) {
+                    // Android still owns process teardown if native release fails.
                 } finally {
                     engine = null
                 }
@@ -86,20 +112,27 @@ class LiteRtLlmEngine(private val model: File, private val cacheDir: File) : Llm
         if (!model.isFile || model.length() == 0L) {
             throw LlmException("Install ${model.name} in the model directory first.")
         }
+        if (!model.canRead()) {
+            throw LlmException("MyAssistant can't read the model. Copy it to the app's private model directory.")
+        }
         try {
-            // Native diagnostics can contain model inputs. Keep them out of Logcat.
-            Engine.setNativeMinLogSeverity(LogSeverity.INFINITY)
-            return Engine(
+            val candidate = Engine(
                 EngineConfig(
                     modelPath = model.absolutePath,
                     backend = Backend.CPU(),
                     maxNumTokens = CONTEXT_TOKENS,
                     cacheDir = cacheDir.absolutePath,
                 ),
-            ).also {
-                it.initialize()
-                engine = it
+            )
+            // Initialization has no prompt. Silence native diagnostics before any generation.
+            Engine.setNativeMinLogSeverity(if (debugLoadErrors) LogSeverity.ERROR else LogSeverity.INFINITY)
+            try {
+                candidate.initialize()
+            } finally {
+                Engine.setNativeMinLogSeverity(LogSeverity.INFINITY)
             }
+            engine = candidate
+            return candidate
         } catch (_: LinkageError) {
             throw LlmException("The on-device runtime is unavailable on this device.")
         } catch (_: OutOfMemoryError) {
@@ -109,7 +142,12 @@ class LiteRtLlmEngine(private val model: File, private val cacheDir: File) : Llm
         }
     }
 
-    private fun stream(conversation: Conversation, prompt: String, maxTokens: Int): Flow<String> = flow {
+    private fun stream(
+        conversation: Conversation,
+        prompt: String,
+        maxTokens: Int,
+        deferCleanup: (Deferred<Unit>) -> Unit,
+    ): Flow<String> = flow {
         val finished = CompletableDeferred<Unit>()
         var started = false
         try {
@@ -140,12 +178,8 @@ class LiteRtLlmEngine(private val model: File, private val cacheDir: File) : Llm
             }.buffer(Channel.UNLIMITED))
         } finally {
             if (started && !finished.isCompleted) {
-                // The library's Flow adapter does not stop native inference on cancellation.
-                // Keep the conversation and engine alive until the terminal callback.
-                withContext(NonCancellable) {
-                    runCatching { conversation.cancelProcess() }
-                    finished.await()
-                }
+                // An absent terminal callback must not hold the assistant's voice or UI turn.
+                deferCleanup(finished)
             }
         }
     }

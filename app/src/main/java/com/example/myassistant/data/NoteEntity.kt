@@ -24,6 +24,9 @@ interface NoteDao {
     @Query("DELETE FROM notes WHERE id = (SELECT id FROM notes ORDER BY createdAt DESC, id DESC LIMIT 1)")
     suspend fun deleteLast(): Int
 
+    @Query("DELETE FROM notes WHERE id = :id")
+    suspend fun deleteById(id: Long): Int
+
     @Query("SELECT COUNT(*) FROM notes")
     suspend fun count(): Int
 }

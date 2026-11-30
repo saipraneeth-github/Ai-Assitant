@@ -18,8 +18,8 @@ import com.example.myassistant.nlu.CallParser
 
 /**
  * Places a call by voice (T-031): resolve the contact, confirm, then ACTION_CALL.
- * If several contacts match, ask which one. If CALL_PHONE is denied, fall back to ACTION_DIAL
- * (opens the dialer pre-filled; the user taps call). No number is ever logged.
+ * If several contacts match, ask which one. Request CALL_PHONE after voice approval if needed.
+ * No number is ever logged.
  */
 class CallSkill(private val resolver: ContactResolver) : Skill {
     override val id = "call"
@@ -48,26 +48,42 @@ class CallSkill(private val resolver: ContactResolver) : Skill {
         return confirmCall(ctx, top.contact)
     }
 
-    private fun confirmCall(ctx: SkillContext, contact: Contact): AssistantResponse {
+    internal fun confirmCall(ctx: SkillContext, contact: Contact): AssistantResponse {
         val number = ContactMatcher.preferredNumber(contact)
             ?: return AssistantResponse("${contact.name} has no phone number.")
         return AssistantResponse(
             spoken = "Call ${contact.name} on ${number.type}?",
-            pending = Confirm(onYes = { placeCall(ctx, contact.name, number.number) }),
+            pending = Confirm(onYes = {
+                if (hasCallPermission(ctx)) {
+                    placeCall(ctx, contact.name, number.number)
+                } else {
+                    AssistantResponse(
+                        spoken = "Allow Phone permission to place the call.",
+                        needsPermission = Manifest.permission.CALL_PHONE,
+                        afterPermissionGranted = { placeCall(ctx, contact.name, number.number) },
+                    )
+                }
+            }),
         )
     }
 
-    private fun placeCall(ctx: SkillContext, name: String, number: String): AssistantResponse {
-        val canCall = ContextCompat.checkSelfPermission(ctx.appContext, Manifest.permission.CALL_PHONE) ==
+    private fun hasCallPermission(ctx: SkillContext) =
+        ContextCompat.checkSelfPermission(ctx.appContext, Manifest.permission.CALL_PHONE) ==
             PackageManager.PERMISSION_GRANTED
-        val action = if (canCall) Intent.ACTION_CALL else Intent.ACTION_DIAL
-        val intent = Intent(action, Uri.parse("tel:${Uri.encode(number)}"))
+
+    private fun placeCall(ctx: SkillContext, name: String, number: String): AssistantResponse {
+        if (!hasCallPermission(ctx)) {
+            return AssistantResponse("Phone permission is required. The call was cancelled.")
+        }
+        val intent = Intent(Intent.ACTION_CALL, Uri.fromParts("tel", number, null))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return try {
             ctx.appContext.startActivity(intent)
-            AssistantResponse(if (canCall) "Calling $name." else "Opening the dialer for $name.")
+            AssistantResponse("Calling $name.")
         } catch (e: ActivityNotFoundException) {
             AssistantResponse(Spoken.failed("place the call"))
+        } catch (e: SecurityException) {
+            AssistantResponse("Android blocked the call. Check MyAssistant's Phone permission.")
         }
     }
 

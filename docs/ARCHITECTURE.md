@@ -9,6 +9,7 @@ Trigger (button/widget/tile/headset)
   → state=THINKING    SkillRouter.handle(utterance, pending?)
         ├─ if pending action exists → pending.onReply(utterance)
         └─ else every Skill.match() → highest score wins → Skill.run()
+           └─ if unmatched → local Gemma intent proposal → validated timer or reminder
   → AssistantResponse(spoken, display, keyPoints, sources, pending, needsPermission)
   → state=SPEAKING    TtsEngine.speak(spoken); UI shows display/keyPoints/sources
   → if response.pending != null → listen again (yes/no or dictation), else state=IDLE
@@ -25,6 +26,31 @@ Any state ──trigger again or cancel()──► IDLE (stop STT/TTS, drop pend
 ```
 
 ## 3. Module boundaries (who may import whom)
+
+Keep a single Gradle module, `:app`, and wire the dependencies in `AppContainer`. The boundaries
+below can become Gradle modules later if independent build or release needs justify it.
+
+| Package | Ownership |
+| --- | --- |
+| `ui`, `voice` | Compose, typed commands, Android on-device STT, Android TTS |
+| `core` | Turn state, source of input, rule-first router, pending approvals and permission results |
+| `nlu` | Pure rule and JSON parsers |
+| `skills` | Typed tool catalog, dispatch policy, and deterministic Android or repository adapters |
+| `llm` | LiteRT-LM, model files, cancellation and warm/idle lifecycle |
+| `data`, `web` | Room, DataStore, and network clients behind explicit approval |
+
+Voice or typed input enters the same router. External data is rejected before it can match a
+rule, reach the model, or answer a pending confirmation. On a rule miss, Kotlin selects relevant
+tool declarations and asks Gemma for a proposal. Validation precedes approval or execution.
+Ordinary conversation goes to a separate offline Gemma answer prompt with no tool dispatch. The
+calculator handles arithmetic before Gemma or the web. Explicitly live questions and a model reply
+of `NEED_WEB` can offer a lookup if the user enables a web mode. Enablement and per-query approval
+gate network requests. A response reaches the transcript and, for voice turns, Android TTS. An SMS
+or calendar draft ends at Android's review screen. Use the explicit `EXTERNAL_CONTENT` origin for
+future notification, email, webpage, and document adapters. Derive that origin at the adapter.
+The current voice entry points are user-triggered. Android 12 and newer restrict foreground-service
+starts from the background. Calendar and SMS handoffs assume a foreground interaction and a
+compatible app. Calendar drafts use the public insert intent with no Calendar permission.
 
 | Package | May depend on | Must NOT depend on |
 |---|---|---|
@@ -83,12 +109,12 @@ Semantics (every implementation and fake must obey these):
 data class ModelInfo(val id: String, val fileName: String, val sha256: String? = null)
 
 // modelsDir + idleTimeout are injected instead of Context/SettingsStore so unit tests need no Android.
-// AppContainer passes ModelManager.modelsDirFor(context) and settings.idleTimeoutMs.
-class ModelManager(engineFactory: (File) -> LlmEngine, scope: CoroutineScope, val modelsDir: File, idleTimeout: Flow<Long>) {
+// AppContainer passes the external and internal model directories and settings.idleTimeoutMs.
+class ModelManager(engineFactory: (File) -> LlmEngine, scope: CoroutineScope, val modelsDir: File, idleTimeout: Flow<Long>, internalModelsDir: File? = null) {
     /** The ONLY LlmEngine the rest of the app uses. Wraps the runtime engine: lazy load, idle timer, busy tracking. */
     val llm: LlmEngine
     val active: ModelInfo
-    fun modelFile(info: ModelInfo): java.io.File     // getExternalFilesDir("models"), fallback filesDir/models
+    fun modelFile(info: ModelInfo): java.io.File     // prefers a readable model staged in filesDir/models
     fun isInstalled(info: ModelInfo): Boolean
     suspend fun verify(info: ModelInfo): Boolean     // SHA-256 if given, else file exists and size > 0
     fun switchTo(info: ModelInfo)                    // unloads the current model first; one model in RAM at a time
@@ -135,6 +161,50 @@ The same `SummaryStreamParser` also parses non-streamed text (Gemini online answ
 - `CancellationException` is always rethrown.
 
 ## 7. Scoring convention for `Skill.match`
+
+The local model fallback runs after rule matches and before broad web questions. `LocalToolRegistry`
+defines a name, description, JSON schema, typed arguments, validation, permission policy and handler
+per tool. Keyword scoring selects up to six enabled tools and limits dispatch to the same set.
+The schema is a flat object discriminated by `intent`. Every slot is required, extra slots are
+forbidden, and only explicitly nullable slots accept `null`. `{"intent":"none"}` declines a tool.
+
+| Intent | Slots | Built-in policy |
+| --- | --- | --- |
+| `set_timer` | `duration` (nullable literal) | Auto-run after Kotlin computes the seconds |
+| `create_calendar_event` | `title`, `start`, `end` (exact local ISO timestamps) | Ask, then open the Android calendar draft |
+| `send_sms_draft` | `recipient`, `body` | Ask, then open the SMS draft |
+| `add_note` | `text` | Auto-run after matching the complete requested note |
+| `web_search` | `query` | Ask before sharing, honor Offline mode |
+| `reminder` | `text`, `time` (nullable literal) | Parse in Kotlin and clarify a missing hour period |
+
+The parser can remove a JSON code fence or BOM and will retry once within the same deadline.
+It rejects duplicate or extra keys, unsupported types and fabricated draft arguments. Gemma sees
+a stable instruction prefix plus selected examples and current input. The adapter creates a new
+LiteRT-LM conversation per generation, so prefix KV reuse requires a separate runtime benchmark.
+If a native cancellation has no terminal callback, the app returns control to the user and keeps
+the native conversation and engine isolated. Further model work can resume after native cleanup.
+The deterministic path stays available while the model drains.
+Only three accepted fallback requests are held in RAM, and “Clear conversation context” clears them.
+On fresh installs, the network mode starts Offline. Network prompts grant consent to the requested
+operation. Existing mode selections persist.
+
+Confirmation is handled before any tool or fallback. Unclear replies are asked for once, and a
+transient microphone failure gets a retry. After repeated misses, tapping Talk can resume a
+confirmation for up to 45 seconds from creation. Stop or an explicit denial cancels the action.
+A standalone confirmation reply without a pending action receives a local explanation.
+
+The 20-case JSON fixture in `app/src/test/resources/tool-golden.json` runs with unit tests using
+scripted model replies. A real Gemma smoke test separately checks representative proposals. Model
+releases should run a larger device corpus and report valid first responses, valid responses after
+retry, exact expected slots, policy correctness, and latency independently. The 95% target applies
+to measured real model outputs.
+
+Next foundation slice adds a Room action log containing operation type, timestamp, result, and an
+opaque record identifier. Keep message text, queries, contact names and note content out of that log.
+Use one Room transaction when recording an undoable local write, and undo by stable record ID.
+For native app handoffs, log the handoff result. Persisted policy overrides must preserve mandatory
+confirmation. Verify encrypted persistent storage independently before expanding memory.
+
 | Score | Meaning |
 |---|---|
 | 1.0 | Exact command pattern (e.g. "set a timer for 5 minutes") |
@@ -151,8 +221,9 @@ Ties: the first skill in the registered list wins. Register specific skills befo
 
 ## 9. Mode switch (web)
 `AssistantMode` is stored in DataStore. WebSkill chooses providers in order:
-- ONLINE:  GeminiGroundedSearch → PrivatePipeline (if a search key exists) → openInGoogle
-- PRIVATE: PrivatePipeline → openInGoogle
+- ONLINE: Gemini grounded answers → confirmed browser handoff when unavailable.
+- PRIVATE: configured Programmable Search or Brave links and snippets → confirmed browser handoff
+  when unavailable. Local synthesis over fetched articles is tracked in T-055.
 - OFFLINE: say "I'm offline", and offer cached summaries if available.
 The UI always shows the current mode.
 
