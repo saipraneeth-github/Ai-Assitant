@@ -47,7 +47,7 @@ class DeviceSkill : Skill {
         return try {
             val cameraId = cameraManager.cameraIdList.firstOrNull { id ->
                 cameraManager.getCameraCharacteristics(id)
-                    .get(CameraCharacteristics.FLASH_AVAILABLE) == true
+                    .get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
             } ?: return AssistantResponse("This device has no flashlight.")
             cameraManager.setTorchMode(cameraId, on)
             AssistantResponse(if (on) "Flashlight on." else "Flashlight off.")

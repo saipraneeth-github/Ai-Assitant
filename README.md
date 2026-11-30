@@ -16,7 +16,7 @@ phone; the network is used only for grounded web search, weather, and fetching p
 > online search returns nothing and the assistant offers to open Google instead.
 
 ## Requirements
-- Android Studio (latest stable) with an Android SDK that includes **API 37**.
+- Android Studio (latest stable) with **Android SDK Platform 37.1**.
 - A physical Android phone, **Android 12+ (API 31)**; Android 14/15+ recommended.
 - JDK 17+ (Android Studio ships one).
 
@@ -39,6 +39,18 @@ Then open **MyAssistant**, tap **Talk**, and try things like:
 - `navigate to the airport` · `turn on the flashlight` · `volume up` · `open Spotify`
 - `call mom` (asks to confirm) · `text mom saying i'm running late` (opens a draft)
 - `search for latest news on electric cars` · `who is the prime minister of canada` (needs a Gemini key)
+- `change the song` · `pause the music` · `resume` · `play Take On Me on Spotify`
+
+To test media commands, start playback and enable MyAssistant under Android **Notification access**.
+Playback controls use this access to find the active player. Named-song search depends on whether the
+music app supports Android's search-and-play intent. For a car test, pair Bluetooth and try the
+commands while parked with MyAssistant on screen.
+
+For the local model smoke test, download
+[`gemma-4-E2B-it.litertlm`](https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/blob/main/gemma-4-E2B-it.litertlm).
+Use `adb push` to copy it into the model directory shown on the app's home screen. Tap **Test local
+model**, enter a short prompt, and tap **Generate (streamed)**. Try cancelling a longer response,
+starting another, and releasing the model. The first build uses CPU text inference.
 
 You can also trigger the assistant from the **Quick Settings tile**, the **home-screen widget**, or a
 **headset play/pause button** (while the app is open).

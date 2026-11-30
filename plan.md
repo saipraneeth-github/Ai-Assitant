@@ -49,9 +49,10 @@
 | D7 | Android `SpeechRecognizer` (on-device) + `TextToSpeech` in v1 | Zero setup; upgrade to sherpa-onnx (Whisper/Piper) later |
 | D8 | Everything behind interfaces | Swap engines without rewriting the app |
 | D9 | Study GPL projects, don't copy their code | License hygiene |
-| D10 | LLM default (PROVISIONAL): Gemma-4-E2B-it via Google AI Edge runtime; fallback Gemma3-1B-IT; E4B not in v1 | Gallery 1.0.23, vivo I2220, GPU, 800/200/5: E2B prefill 1651 tok/s, decode 36.1 tok/s, TTFT 0.51 s, warm load 6.1 s, footprint 1.4-1.6 GiB. E4B: 13.5 s per summary, 19 s load. Quality: E2B 8/8 vs E4B 7/8 vs 1B 5/8 on one valid article. FINAL only after: 3 valid quality articles, repeat-run format stability, Gate L (T-050b), licence check. Gemma 4 not verified by the planning assistant. |
+| D10 | Owner's target: Gemma-4-E2B-it, with LiteRT-LM Android as the runtime candidate and Gemma3-1B-IT as a low-memory fallback | Gallery 1.0.23, vivo I2220, GPU, 800/200/5: E2B prefill 1651 tok/s, decode 36.1 tok/s, TTFT 0.51 s, warm load 6.1 s, footprint 1.4-1.6 GiB. Gate L (T-050b) verifies the model in MyAssistant. Repeat the quality and format tests with the selected build. |
 | D11 | LlmEngine gains `generateStream(): Flow<String>`; ModelManager holds one model, one global idle timeout (default 10 min), unloads on memory pressure, preloads on web/summarize intent | Streaming lets TTS start about 1.5 s after load. Per-model keep-alive dropped because E2B loads in 6 s. Approved by owner. |
 | D12 | Speech starts from the first complete sentence of SUMMARY; KEY POINTS are never spoken, only displayed | Lowest perceived latency, and long lists are bad to listen to |
+| D13 | Prioritize voice media controls, then Gemma-assisted capture and follow-up | Explicit commands go directly to Android skills. Gemma proposes notes and follow-ups from natural speech. The app validates drafts before applying them. See T-070–T-074 in the task tracker. |
 
 ---
 
@@ -76,7 +77,7 @@
 - [ ] Read notifications aloud (`NotificationListenerService`) + quick replies
 - [ ] Car mode (auto-start on car Bluetooth connect)
 - [ ] Short conversation memory for follow-ups
-- [ ] Offline translation (ML Kit)
+- [ ] Two-person offline interpreter (T-079): alternate spoken turns, show both texts, and read each translation aloud.
 - [ ] Camera/screenshot text -> summary (ML Kit OCR + LLM)
 - [ ] sherpa-onnx upgrade (Whisper ASR, Piper TTS) and opt-in wake word
 - [ ] Default assistant role (`ROLE_ASSISTANT`)

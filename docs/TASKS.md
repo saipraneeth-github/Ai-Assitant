@@ -167,6 +167,9 @@ Accept: unit tests with FakeLlmEngine: (a) first generate triggers load once; (b
 Test: app shows "Model installed: yes/no" for E2B and the 1B model on a debug screen.
 
 ### [ ] T-052 LlmEngine runtime implementation (REVISED, D11)
+Implementation in place with LiteRT-LM Android 0.18.0, CPU text generation, and a model-test screen.
+Phone acceptance is pending.
+
 Deps: T-051, T-050b (library choice) · Files: core/LlmEngine.kt (from File A below), llm/<Runtime>LlmEngine.kt, test/.../core/FakeLlmEngine.kt
 Do:
 1. Add `core/LlmEngine.kt` exactly as in ARCHITECTURE §4.1.
@@ -226,18 +229,71 @@ T-055 + T-052 (Gate L); [HUMAN] key creation + real fixture captures still open.
 ### [ ] T-061 [HUMAN] Benchmarks + 1-hour battery/RAM session · Accept: docs/benchmarks.md complete.
 ### [ ] T-062 README + NOTICE · Accept: README setup (keys, models, build); NOTICE lists every third-party library and license.
 
-## BACKLOG (v1.5/v2): create cards when v1 is done
+## Personal assistant roadmap
+
+### [ ] T-075 Explicit local memory
+
+Implementation in place. “Remember that …” writes an entry to app-private `files/memory.md`. “What do you remember?” reads up to five recent entries; “What do you remember about …?” filters by keyword. “Clear my memory” asks for confirmation and deletes the file. Accept: save a fact, restart the app, recall the fact, clear it, and confirm recall is empty after another restart.
+
+### [ ] T-076 Validated Gemma intent fallback and short context
+
+Deps: T-052. First model-powered priority. Preserve rule-based matching for explicit commands. On a miss, give E2B the current request and a small window of recent local turns. Start with a strict JSON prompt, parse and validate action names and slots against an allowlist, and route valid requests through existing skills. Each skill keeps its normal confirmation and permission checks. On invalid, unclear or unavailable output, ask one follow-up or use the current no-match response. Use constrained decoding only if the selected runtime exposes it. Keep recent turns in memory for the session and let the user reset them.
+
+### [ ] T-077 Write, rewrite, and find personal information
+
+Deps: T-052 for model-assisted writing. Add draft and rewrite for user-provided messages, editable note cleanup and proposed action items, and Ask Your Notes with local Room keyword search before any summarization. The brief uses dates and reminders computed by Kotlin; E2B can phrase the result with a deterministic fallback. Drafts remain reviewable before any external handoff. Ask Your Notes should be useful with the model unavailable.
+
+### [ ] T-078 Optional hands-free and device integrations
+
+Evaluate an opt-in wake word locally with an explicit listening indicator and battery test. Enable vision only when Gate L verifies the exact bundle and Android runtime accept images on the target phone. Scope home control after identifying the owner's compatible devices and their supported local interfaces.
+
+### [ ] T-079 Two-person offline interpreter
+
+Deps: T-052 for the Gemma translation backend. Start with Telugu ↔ English.
+Use a dedicated conversation screen with two big buttons, one per speaker. Each press starts one
+utterance using that speaker's selected language. Show the recognized sentence and translated text.
+Read the translation aloud in the other language, then make both buttons available again. Keep capture
+and playback separate so the phone does not translate its own voice. If offline speech recognition is
+unavailable for a language, offer typed input. If an offline voice is unavailable, show the translation
+and explain how to install a voice. Interpreter turns stay in the session. Clear and exit discard them.
+
+Start with Android on-device recognition → Gemma-4-E2B-it text translation → Android offline TTS.
+Test a short translation-only prompt on actual phrases. Compare a dedicated local translator if the
+selected pair has unacceptable quality or latency. Test Gemma's direct audio input separately using
+the exact LiteRT-LM Android bundle before choosing that path.
+
+Accept: with networking disabled, two speakers alternate five turns each, see and hear the correct
+translation direction, and can retry a misheard line. Include names, prices, dates, and negation.
+Check that stopping cancels capture or playback, and that clearing the session leaves no saved
+transcript. Record end-of-speech to translated-audio latency and any unavailable offline voices.
+
+### [ ] T-070 Voice media controls and song search
+
+Implementation in place. Play, pause, next and previous target an active external Android media session. Song search delegates to a compatible Android music app.
+Accept: with the car parked, enable MyAssistant under Android notification access, start music through the paired car, open MyAssistant and use Talk or the foreground headset trigger. Try “change the song,” “pause the music,” “resume,” and “play Take On Me on Spotify” (or name another installed compatible player). Record which apps actually begin playback and how the car/headset button is routed. Revoke notification access and verify the spoken fallback. Also test an unsupported app and an offline track.
+
+### [ ] T-071 Car voice activation and safe preferences
+
+Verify the actual car's steering-wheel/voice-button routing, phone-lock behavior, and Bluetooth microphone separately from playback. Investigate the Android default-assistant path if the hardware delegates to it. Add a saved preferred music app after testing compatible players. Accept: an explicitly triggered turn can skip or request a song with the phone locked on the target hardware, or document the device's supported trigger and limitations.
+
+### [ ] T-072 Capture and follow up with Gemma
+
+Deps: T-052. Ahead of T-055, use Gemma-4-E2B-it to propose a structured note and reminder from natural speech. Validate the draft and relative date locally, ask one question if the time is ambiguous, and use the existing note and reminder components after confirmation. Accept: “The bike service is Friday at ten. Remind me Thursday evening to check the warranty” becomes a reviewed note and scheduled reminder. Explicit timer, navigation and media requests continue through rules.
+
+### [ ] T-073 Recall and daily briefing
+
+Deps: T-072. Retrieve relevant saved notes and reminders locally, show the source, and let the user correct or forget entries. Read due and overdue commitments on demand. Accept: the next day, “What did I say about the bike?” retrieves the original note, and “What needs my attention?” includes the reminder.
+
+### [ ] T-074 Personal routines and app handoffs
+
+Start with saved destinations, “take me home,” and a commute routine that launches navigation and requests a saved playlist. Add an ETA message draft, share-to-action for links or pasted text, and opt-in calendar context as separate slices. Give each step its own result and require review for external messages. Accept: a commute request performs the supported steps once and tells the user which step needs help.
+
+## BACKLOG (v1.5/v2)
 sherpa-onnx ASR/TTS swap · morning briefing · calendar · media control · notification reading + quick replies ·
 car mode (BT connect receiver) · conversation memory · ML Kit translation/OCR · wake word (foreground service, opt-in) ·
 ROLE_ASSISTANT · LLM-to-JSON intent fallback (GBNF) · local RAG · function-calling model · routines.
 
 Owner questions (2026-11-29), answered in PROGRESS Session 10 — v2 candidates, NOT v1 scope:
-- **Music search + play**: "open Spotify" already works (T-028 DeviceSkill). A v2 MediaSkill would send
-  `MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH` (verified in AOSP MediaStore.java; documented for
-  music-search-and-play services) or app deep links (Spotify `spotify:search:…`, YouTube Music search URL);
-  pause/skip needs MediaSessionManager + notification-listener access. ⚠ Per-app behavior and account
-  requirements must be verified on the phone when the card is created. → backlog "media control".
-- **Two-speaker conversation translation**: v2 via ML Kit Translate (on-device; official sample
-  googlesamples/mlkit/android/translate verified) + the existing Stt/Tts engines with per-turn language
-  switching (turn-taking UI). Automatic speaker-language detection is the hard part; on-device STT
-  language coverage limits offline pairs. → backlog "ML Kit translation/OCR".
+- **Music search + play** is tracked in T-070 and T-071. Provider, account, Bluetooth and lock-screen behavior need phone tests.
+- **Two-speaker conversation translation** is tracked in T-079. The selected pair needs separate target
+  phone checks for offline recognition, translation quality, and spoken output.

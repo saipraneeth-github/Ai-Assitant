@@ -1,26 +1,31 @@
 # PROGRESS (handoff log: newest entry on top)
 
 ## Current state
+- Debug APK builds on Windows with a full JDK 17 and Android SDK Platform 37.1. The latest run passed
+  all 278 JVM unit tests and lint reported 0 errors and 2 warnings. Phone verification is pending.
+- T-075 implementation in place for explicit local memory. T-076 is the first Gemma-powered feature after T-052.
+- Owner priority: Gemma-4-E2B-it for local personal workflows. T-070 media controls were started out
+  of order at the owner's request. T-072 capture and follow-up comes after T-052.
 - Phase: P0–P4 complete; P5 in progress (T-050 provisional; T-052b, T-051, T-053, T-054 done)
 - Last completed task: T-054 TextRank (Session 10), then T-057's non-LLM scope (Session 11): private
   search providers + mode toggle. All non-LLM pipeline pieces are now ready for T-055.
 - T-057 code complete (Session 11): both private search providers + parsers + ModeToggle + keys wired;
   card left unticked until the end-to-end acceptance (PRIVATE answers via local LLM) lands with T-055.
-- Next task: T-050b Gate L [HUMAN] (model file + runtime + licence) → T-052 LlmEngine → T-055
-  PrivatePipeline (consumes container.privateSearch + ReadabilityExtractor + TextRank + ModelManager.llm).
-  T-052's factory yields PendingLlmEngine until then. [HUMAN] also: create a Programmable Search key
+- Next model task: T-050b Gate L [HUMAN] (model file + runtime + licence) → T-052 LlmEngine → T-076
+  validated intent fallback. T-055 PrivatePipeline remains on the roadmap.
+  T-052's LiteRT-LM adapter and test screen are in place. [HUMAN] also: create a Programmable Search key
   (key + cx) or a Brave token; capture real search fixtures (resources/web/README.md).
-- Known issues: none in code; on-device build/run not yet performed (see sandbox note below)
+- Known issues: the phone launch and Gemma smoke test have yet to run. The two lint warnings are
+  the intentionally pinned LiteRT-LM version and the redundant launcher resource API qualifier.
 - Open UNVERIFIED items: see the list in the latest handoff entry
 
-> **Sandbox build note (read first):** this session ran in the Arena sandbox, which has **no Android
+> **Earlier Arena build note:** the original implementation ran in the Arena sandbox, which had **no Android
 > SDK / Gradle / Maven access**. `./gradlew :app:assembleDebug`, `:app:testDebugUnitTest`, and
 > `:app:lintDebug` could NOT be run here. Instead, the pure logic was compiled with a standalone
 > **Kotlin 2.4.21** compiler and **55/55** unit/smoke tests passed (see "Measured" below). The voice
 > engines, AppContainer, and Secrets were also compile-checked against stubs that mirror the real
 > Android API signatures. The Compose UI was hand-reviewed (Compose/AndroidX jars unavailable here).
-> **The owner must run the Gradle commands in AGENTS.md and the one-line phone tests before treating
-> any task as fully Done.**
+> The later Windows run passed the Gradle build, unit tests, and lint. Phone acceptance remains pending.
 
 ## Verified facts (checked against official sources, 2026-11-28)
 - **AGP 9.5.3** is the latest stable (dl.google.com maven-metadata). AGP 9 uses **built-in Kotlin**:
@@ -52,6 +57,64 @@
 - Decisions made: <short>
 - UNVERIFIED / owner must check: <list>
 - Next: T-0YY
+
+### 2026-11-30: Android debug build and verification
+
+- Built and verified the debug-signed APK at `app/build/outputs/apk/debug/app-debug.apk`.
+- Raised compile SDK to 37.1 for the pinned Compose libraries and corrected the flashlight
+  camera characteristic. The minimum SDK stays at 31. Scoped an Instantiatable lint suppression to
+  the launcher after verifying its compiled superclass chain reaches `android.app.Activity`.
+  Added data extraction rules to exclude local assistant data from cloud backup and device transfer.
+- Gradle passed `assembleDebug`, `testDebugUnitTest` (278 passed), and `lintDebug` (0 errors,
+  2 warnings). Used a full JDK 17 with two Gradle workers on this Windows machine.
+- Manual test on phone: no device was connected. Launch and try “set a timer for one minute,”
+  then use Test local model for Gate L after side-loading the Gemma bundle.
+
+### 2026-11-30: T-052 LiteRT-LM text generation
+
+- Added the pinned LiteRT-LM Android runtime, a CPU-backed 4096-token engine, bounded output,
+  cancellation with native completion, and an in-app Model Test screen with timing.
+- Files: `LiteRtLlmEngine.kt`, `AppContainer.kt`, `ModelManager.kt`, `ModelInfo.kt`,
+  `AssistantScreen.kt`, `AssistantViewModel.kt`, Gradle catalog/build script, and NOTICE.
+- Uses a new one-shot native conversation per generation and passes no executable tools. No prompts
+  or generated text are logged. The runtime and model use Apache-2.0.
+- Verification: compiled the adapter against the published 0.18.0 Android AAR. A standalone harness
+  exercised missing-model handling, cold collection, prompt rejection, and idle unload. A second
+  harness checked that ModelManager blocks model switching during load and unloads on idle trim.
+  The subsequent Windows verification passed `assembleDebug`, all 278 JVM unit tests, and
+  `lintDebug` with 0 errors and 2 warnings. See the Android debug build and verification entry above.
+- Manual test on phone: pending. Side-load [gemma-4-E2B-it.litertlm](https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/blob/main/gemma-4-E2B-it.litertlm)
+  (2.59 GB) at the path shown in the app. Open Test local model and stream a short summary.
+  Cancel a long output, then immediately run another prompt. No device was connected over adb.
+- Next: Gate L phone verification and T-076 validated JSON fallback. T-079 starts with Telugu ↔ English.
+
+### 2026-11-30: T-075 Explicit local memory
+
+- Added an app-private `files/memory.md` store with atomic writes, voice save, keyword recall, and confirmed deletion. Recent conversation context is tracked separately in T-076. Notes and reminders stay in their existing stores.
+- Files: `data/PersonalMemoryStore.kt`, `skills/PersonalMemorySkill.kt`, `AppContainer.kt`, `PersonalMemoryStoreTest.kt`, and task/intent docs.
+- Phone acceptance pending. Save a fact, restart, recall it, clear memory and confirm recall is empty after restarting.
+- Verification: both store tests passed in the initial Kotlin harness and the subsequent Windows Gradle run.
+- Next: T-050b/T-052, then T-076 validated intent fallback.
+
+### 2026-11-30: T-070 Voice media controls and song search
+
+- Added: deterministic play/pause/resume/skip/previous and named-song handoff, with parser tests.
+- Files: `nlu/MediaParser.kt`, `skills/MediaSkill.kt`, `service/MediaAccessService.kt`, `AppContainer.kt`,
+  `AndroidManifest.xml`, `MediaParserTest.kt`, and the intent specs and roadmap.
+- Decisions: playback controls target the active Android media session and require opt-in Android
+  notification access. The listener has no notification-reading callbacks. Song search uses Android's
+  standard music intent and depends on the receiving app, account, and connection. Successful handoffs
+  are quiet so speech does not play over the track.
+- Model setup: the LiteRT community listing publishes
+  [gemma-4-E2B-it.litertlm](https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/blob/main/gemma-4-E2B-it.litertlm)
+  (2.59 GB, Apache-2.0). Candidate runtime is
+  [LiteRT-LM Android 0.18.0](https://github.com/android/skills/blob/main/skills/device-ai/litert/litert-lm/SKILL.md).
+- Manual test on phone: pending. See T-070 for the parked Bluetooth test.
+- Verification: all five media parser tests passed in the initial Kotlin harness and the subsequent
+  Windows Gradle run.
+- UNVERIFIED on the phone: app-specific autoplay, audio routing, locked-phone activation, and the
+  Gemma model smoke test.
+- Next: T-070 phone verification, then T-050b/T-052 and T-072.
 
 ---
 

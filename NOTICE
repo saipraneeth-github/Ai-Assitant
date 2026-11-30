@@ -23,6 +23,9 @@ Apache License 2.0
 - KSP (Kotlin Symbol Processing)
   Copyright Google LLC. Licensed under Apache-2.0.
   https://github.com/google/ksp
+- LiteRT-LM Android
+  Copyright Google LLC. Licensed under Apache-2.0.
+  https://github.com/google-ai-edge/LiteRT-LM/blob/v0.18.0/LICENSE
 
 ================================================================================
 MIT License

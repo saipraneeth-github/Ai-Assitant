@@ -12,11 +12,11 @@ data class ModelInfo(
 )
 
 /**
- * The models v1 knows about. File names mirror the Gallery 1.0.23 allowlist; the exact E2B file
- * name / format is UNVERIFIED until Gate L (T-050b) confirms it on Hugging Face.
+ * The models v1 knows about. File names follow the LiteRT community release and the Gallery
+ * allowlist. Gate L verifies loading the E2B bundle in MyAssistant on the target phone.
  */
 object ModelCatalog {
-    /** D10 provisional default. */
+    /** Owner's target model (D10). */
     val E2B = ModelInfo(id = "gemma-4-e2b-it", fileName = "gemma-4-E2B-it.litertlm")
 
     /** Low-memory fallback. */

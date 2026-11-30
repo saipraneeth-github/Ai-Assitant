@@ -9,6 +9,7 @@ Every row below becomes a unit-test case. Add rows before implementing a skill.
 | alarm | hour, minute, label? , dayOffset? | 24h internally |
 | reminder | text, triggerAtEpochMs | time may be relative or absolute |
 | note | text | |
+| memory | op(save/read/clear), entry?, keyword? | Explicit local memory in `memory.md` |
 | list | listName, item, op(add/remove/read/clear) | default list "shopping" |
 | call | name | |
 | sms | name, body? | body missing → multi-turn dictation |
@@ -17,6 +18,7 @@ Every row below becomes a unit-test case. Add rows before implementing a skill.
 | web | query | catch-all, score 0.3 to 0.7 |
 | summarize | target(url/clipboard/page) | |
 | device | action(flashlight_on/off, vol_up/vol_down/vol_max/mute, open_app), arg? | |
+| media | action(next/previous/pause/resume/search), query?, app? | Search uses the original title and optionally a named music app. |
 | meta | action(private_on/private_off/stop/cancel) | |
 
 ## Cases
@@ -33,6 +35,9 @@ Every row below becomes a unit-test case. Add rows before implementing a skill.
 | note buy milk | note | text=buy milk | "Saved." |
 | take a note call the bank tomorrow | note | text=call the bank tomorrow | "Saved." |
 | read my notes | note | op=read | reads the last 5 |
+| remember that my bike warranty ends in March | memory | op=save | "Saved to memory." |
+| what do you remember about bike | memory | op=read, keyword=bike | reads matching saved entries |
+| clear my memory | memory | op=clear | asks for confirmation before deletion |
 | add eggs to my shopping list | list | item=eggs, listName=shopping, op=add | "Added eggs." |
 | what's on my shopping list | list | op=read | reads the items |
 | call mom | call | name=mom | "Call Mom on mobile?" → yes |
@@ -51,6 +56,13 @@ Every row below becomes a unit-test case. Add rows before implementing a skill.
 | turn on the flashlight | device | action=flashlight_on | "Flashlight on." |
 | volume up | device | action=vol_up | "Volume up." |
 | open spotify | device | action=open_app, arg=spotify | "Opening Spotify." |
+| change the song / skip this track | media | action=next | silent, shows "Playback command sent." |
+| previous song | media | action=previous | same |
+| pause the music | media | action=pause | same |
+| play music | media | action=resume | same |
+| play Take On Me on Spotify | media | action=search, query=Take On Me, app=Spotify | silent when handed to a compatible app |
+| play Adele in app My Player | media | action=search, query=Adele, app=My Player | same |
+| play | media | action=search, no query | "What would you like to play?" |
 | private mode on | meta | action=private_on | "Private mode on." |
 | stop / cancel | meta | action=stop | silent stop |
 

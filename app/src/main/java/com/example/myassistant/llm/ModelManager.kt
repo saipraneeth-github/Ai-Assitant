@@ -5,7 +5,7 @@ import android.content.Context
 import com.example.myassistant.core.LlmEngine
 import java.io.File
 import java.security.MessageDigest
-import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -39,41 +39,51 @@ class ModelManager(
 ) {
 
     /** The model currently selected. */
+    @Volatile
     var active: ModelInfo = ModelCatalog.DEFAULT
         private set
 
     /** Global idle-unload timeout (D11). Updated from SettingsStore; default 10 minutes. */
+    @Volatile
     var idleTimeoutMs: Long = DEFAULT_IDLE_TIMEOUT_MS
 
+    private val lock = Any()
     private var engine: LlmEngine = engineFactory(modelFile(active))
-    private val busy = AtomicInteger(0)
+    private var busy = 0
     private var idleJob: Job? = null
 
     /** The ONLY LlmEngine the rest of the app uses. */
     val llm: LlmEngine = object : LlmEngine {
-        override val isLoaded: Boolean get() = engine.isLoaded
+        override val isLoaded: Boolean get() = synchronized(lock) { engine.isLoaded }
 
         override suspend fun load() {
-            engine.load()
+            val current = beginWork()
+            try {
+                current.load()
+            } finally {
+                finishWork()
+            }
         }
 
         override fun generateStream(prompt: String, maxTokens: Int): Flow<String> = flow {
-            val current = engine
-            busy.incrementAndGet()
-            idleJob?.cancel()
+            val current = beginWork()
             try {
                 // Lazy load inside the busy window so trim-memory can never unload mid-load.
                 // Idempotent per §4.1; engines also auto-load, so this never double-loads.
                 if (!current.isLoaded) current.load()
                 current.generateStream(prompt, maxTokens).collect { emit(it) }
             } finally {
-                busy.decrementAndGet()
-                scheduleIdleUnload()
+                finishWork()
             }
         }
 
         override fun unload() {
-            engine.unload()
+            synchronized(lock) {
+                if (busy == 0) {
+                    idleJob?.cancel()
+                    engine.unload()
+                }
+            }
         }
     }
 
@@ -103,9 +113,9 @@ class ModelManager(
      * Selects a different model, unloading the previous one. One model in RAM.
      * Throws [IllegalStateException] while a generation is running — never unload mid-generation.
      */
-    fun switchTo(info: ModelInfo) {
-        if (info.id == active.id) return
-        check(busy.get() == 0) { "Cannot switch model while a generation is running." }
+    fun switchTo(info: ModelInfo) = synchronized(lock) {
+        if (info.id == active.id) return@synchronized
+        check(busy == 0) { "Cannot switch model while a generation is running." }
         idleJob?.cancel()
         engine.unload()
         active = info
@@ -118,13 +128,12 @@ class ModelManager(
      */
     fun preload() {
         scope.launch {
-            busy.incrementAndGet()
-            idleJob?.cancel()
             try {
-                runCatching { engine.load() }
-            } finally {
-                busy.decrementAndGet()
-                scheduleIdleUnload()
+                llm.load()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // The requesting skill can report a load failure when it attempts generation.
             }
         }
     }
@@ -134,22 +143,33 @@ class ModelManager(
      * RUNNING_CRITICAL (15) or at least BACKGROUND (40). Constants verified against AOSP.
      */
     fun onTrimMemory(level: Int) {
-        if (busy.get() > 0) return
         if (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
             level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
         ) {
-            idleJob?.cancel()
-            engine.unload()
+            llm.unload()
         }
+    }
+
+    private fun beginWork(): LlmEngine = synchronized(lock) {
+        busy++
+        idleJob?.cancel()
+        engine
+    }
+
+    private fun finishWork() = synchronized(lock) {
+        busy--
+        scheduleIdleUnload()
     }
 
     /** (Re)starts the idle-unload countdown. No-op while busy or when nothing is loaded. */
     private fun scheduleIdleUnload() {
         idleJob?.cancel()
-        if (busy.get() > 0 || !engine.isLoaded) return
+        if (busy > 0 || !engine.isLoaded) return
         idleJob = scope.launch {
             delay(idleTimeoutMs)
-            if (busy.get() == 0 && engine.isLoaded) engine.unload()
+            synchronized(lock) {
+                if (busy == 0 && engine.isLoaded) engine.unload()
+            }
         }
     }
 

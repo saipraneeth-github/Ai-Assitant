@@ -18,7 +18,11 @@ fun secret(name: String): String = localProps.getProperty(name) ?: ""
 
 android {
     namespace = "com.example.myassistant"
-    compileSdk { version = release(37) }
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 1
+        }
+    }
 
     defaultConfig {
         applicationId = "com.example.myassistant"
@@ -108,6 +112,7 @@ dependencies {
     ksp(libs.room.compiler)
 
     implementation(libs.datastore.preferences)
+    implementation(libs.litert.lm)
     implementation(libs.okhttp)
     implementation(libs.jsoup)
     implementation(libs.readability4j)

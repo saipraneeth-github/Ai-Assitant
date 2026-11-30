@@ -8,17 +8,20 @@ import com.example.myassistant.core.SkillRouter
 import com.example.myassistant.core.SttEngine
 import com.example.myassistant.core.TtsEngine
 import com.example.myassistant.data.AppDatabase
+import com.example.myassistant.data.PersonalMemoryStore
 import com.example.myassistant.data.SettingsStore
 import com.example.myassistant.llm.ModelManager
-import com.example.myassistant.llm.PendingLlmEngine
+import com.example.myassistant.llm.LiteRtLlmEngine
 import com.example.myassistant.skills.AlarmSkill
 import com.example.myassistant.skills.CallSkill
 import com.example.myassistant.skills.ContactResolver
 import com.example.myassistant.skills.DeviceSkill
 import com.example.myassistant.skills.EchoSkill
 import com.example.myassistant.skills.ListsSkill
+import com.example.myassistant.skills.MediaSkill
 import com.example.myassistant.skills.NavigationSkill
 import com.example.myassistant.skills.NotesSkill
+import com.example.myassistant.skills.PersonalMemorySkill
 import com.example.myassistant.skills.ReminderSkill
 import com.example.myassistant.skills.SmsSkill
 import com.example.myassistant.skills.TimerSkill
@@ -62,12 +65,9 @@ class AppContainer(application: Context) {
     val database: AppDatabase = AppDatabase.get(appContext)
     val settings: SettingsStore = SettingsStore(appContext)
 
-    /**
-     * Side-loaded model lifecycle (T-051). Until T-052 lands the real runtime, the factory yields a
-     * [PendingLlmEngine] so discovery/preload/trim-memory wiring can be exercised safely.
-     */
+    /** Side-loaded model lifecycle and local text generation. */
     val modelManager: ModelManager = ModelManager(
-        engineFactory = { PendingLlmEngine() },
+        engineFactory = { LiteRtLlmEngine(it, appContext.cacheDir) },
         scope = scope,
         modelsDir = ModelManager.modelsDirFor(appContext),
         idleTimeout = settings.idleTimeoutMs,
@@ -101,12 +101,14 @@ class AppContainer(application: Context) {
         AlarmSkill(),
         ReminderSkill(database.reminderDao()),
         NotesSkill(database.noteDao()),
+        PersonalMemorySkill(PersonalMemoryStore(appContext.filesDir)),
         ListsSkill(database.listItemDao()),
         WeatherSkill(weatherClient, settings),
         NavigationSkill(),
         DeviceSkill(),
         CallSkill(contactResolver),
         SmsSkill(contactResolver),
+        MediaSkill(),
         WebSkill(searchProvider, settings, connectivity, searchCache),
         EchoSkill(),
     )

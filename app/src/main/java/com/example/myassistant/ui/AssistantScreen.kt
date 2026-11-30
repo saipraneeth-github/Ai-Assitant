@@ -1,5 +1,8 @@
 package com.example.myassistant.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -10,6 +13,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -17,10 +21,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.myassistant.BuildConfig
 import com.example.myassistant.core.AssistantState
 
 @Composable
@@ -30,6 +38,15 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     val transcript by viewModel.transcript.collectAsState()
     val permission by viewModel.permissionRequest.collectAsState()
     val modelStatus by viewModel.modelStatus.collectAsState()
+    var showModelTest by remember { mutableStateOf(false) }
+
+    if (showModelTest) {
+        ModelTestScreen(viewModel) {
+            viewModel.cancelDebugGeneration()
+            showModelTest = false
+        }
+        return
+    }
 
     val requester = rememberPermissionRequester(
         permission = permission,
@@ -71,6 +88,12 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
             }
             Text("Push files to: ${viewModel.modelsDirPath}", style = MaterialTheme.typography.bodySmall)
             TextButton(onClick = viewModel::refreshModelStatus) { Text("Refresh model status") }
+            if (BuildConfig.DEBUG) {
+                TextButton(
+                    onClick = { showModelTest = true },
+                    enabled = state == AssistantState.IDLE && permission == null,
+                ) { Text("Test local model") }
+            }
 
             Spacer(Modifier.height(8.dp))
 
@@ -90,6 +113,41 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                     style = MaterialTheme.typography.titleMedium,
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun ModelTestScreen(viewModel: AssistantViewModel, onClose: () -> Unit) {
+    BackHandler(onBack = onClose)
+    val run by viewModel.modelRun.collectAsState()
+    var prompt by remember { mutableStateOf("") }
+    Scaffold { padding ->
+        Column(
+            Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
+        ) {
+            TextButton(onClick = onClose) { Text("Back to assistant") }
+            OutlinedTextField(
+                value = prompt,
+                onValueChange = { prompt = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Prompt") },
+                maxLines = 6,
+                enabled = !run.running,
+            )
+            if (run.running) {
+                Button(onClick = viewModel::cancelDebugGeneration) { Text("Cancel generation") }
+            } else {
+                Button(onClick = { viewModel.generateDebug(prompt) }, enabled = prompt.isNotBlank()) {
+                    Text("Generate (streamed)")
+                }
+                TextButton(onClick = viewModel::unloadDebugModel) { Text("Release model") }
+            }
+            run.loadMs?.let { Text("Model load ${it} ms") }
+            run.firstChunkMs?.let { Text("First output ${it} ms after load") }
+            run.chunksPerSecond?.let { Text("Approx. $it text chunks/sec") }
+            run.message?.let { Text(it) }
+            Text(run.output)
         }
     }
 }
