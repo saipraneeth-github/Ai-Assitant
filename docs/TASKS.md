@@ -214,6 +214,11 @@ Deps: T-055 · Files: ui/ShareActivity.kt, manifest intent filter (`ACTION_SEND`
 Deps: T-055, T-029 · Files: web/{ProgrammableSearch.kt | BraveSearch.kt}, ui/ModeToggle.kt
 [HUMAN]: check whether you can create a Programmable Search key; otherwise use Brave.
 Accept: PRIVATE mode answers a web question using search snippets/links → fetch → local LLM; the UI shows the mode and the Gemini path is never called in PRIVATE mode.
+Progress (Session 11): DONE — both providers (Programmable Search + Brave, chained; APIs verified against
+Google's discovery doc and Brave's official docs), parsers + 18 unit tests, ModeToggle chips on the main
+screen, keys wired (SEARCH_API_KEY + SEARCH_ENGINE_ID / BRAVE_API_KEY), container.privateSearch ready for
+T-055. WebSkill already routes PRIVATE away from Gemini. REMAINING — the end-to-end acceptance above needs
+T-055 + T-052 (Gate L); [HUMAN] key creation + real fixture captures still open. Tick when PRIVATE answers live.
 
 ## PHASE P6: v1 polish
 

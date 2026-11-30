@@ -49,7 +49,9 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
             Text("MyAssistant", style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(4.dp))
             Text(stateLabel(state), style = MaterialTheme.typography.bodyMedium)
-            Text("Mode: ${mode.name.lowercase()}", style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(4.dp))
+            // T-057: the selected chip is the active web mode (always visible, ARCHITECTURE §9).
+            ModeToggle(mode = mode, onModeChange = viewModel::setMode)
             if (viewModel.usingCloudRecognizer) {
                 Text(
                     "On-device speech is unavailable; using cloud recognition.",

@@ -1,0 +1,48 @@
+{
+  "type": "search",
+  "query": {
+    "original": "flood barrier",
+    "show_strict_warning": false,
+    "is_navigational": false,
+    "more_results_available": true
+  },
+  "web": {
+    "type": "search",
+    "results": [
+      {
+        "title": "City council approves flood barrier upgrade",
+        "url": "https://example.com/news/flood-barrier",
+        "description": "The city council approved a 900 crore project to raise flood barriers along the eastern riverfront.",
+        "age": "2 days ago",
+        "language": "en",
+        "meta_url": {
+          "scheme": "https",
+          "netloc": "example.com",
+          "hostname": "example.com",
+          "path": "/news/flood-barrier"
+        }
+      },
+      {
+        "title": "How sluice gates work",
+        "url": "https://example.org/explainer/sluice-gates",
+        "description": "Sluice gates control water flow in flood defences.",
+        "meta_url": {
+          "scheme": "https",
+          "netloc": "example.org",
+          "hostname": "example.org",
+          "path": "/explainer/sluice-gates"
+        }
+      },
+      {
+        "title": "Monsoon retrospective",
+        "url": "https://example.net/longform/monsoon",
+        "meta_url": {
+          "scheme": "https",
+          "netloc": "example.net",
+          "hostname": "example.net",
+          "path": "/longform/monsoon"
+        }
+      }
+    ]
+  }
+}

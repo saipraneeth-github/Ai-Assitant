@@ -65,6 +65,15 @@ androidComponents {
             "SEARCH_API_KEY",
             BuildConfigField(type = "String", value = "\"${secret("SEARCH_API_KEY")}\"", comment = "From local.properties"),
         )
+        // T-057: Programmable Search engine id ("cx") and Brave Search token for PRIVATE mode.
+        variant.buildConfigFields?.put(
+            "SEARCH_ENGINE_ID",
+            BuildConfigField(type = "String", value = "\"${secret("SEARCH_ENGINE_ID")}\"", comment = "From local.properties"),
+        )
+        variant.buildConfigFields?.put(
+            "BRAVE_API_KEY",
+            BuildConfigField(type = "String", value = "\"${secret("BRAVE_API_KEY")}\"", comment = "From local.properties"),
+        )
     }
 }
 

@@ -92,6 +92,11 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     /** Talk button: starts a turn, or cancels the running one (toggle). */
     fun onTalk() = container.orchestrator.onTrigger()
 
+    /** Mode chips (T-057): persist the web mode; the [mode] flow updates the UI. */
+    fun setMode(mode: AssistantMode) {
+        viewModelScope.launch { container.settings.setMode(mode) }
+    }
+
     /** Called by the permission helper. After granting, automatically retry the turn (T-013). */
     fun onPermissionResult(granted: Boolean) {
         _permissionRequest.value = null
