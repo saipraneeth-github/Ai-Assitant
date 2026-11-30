@@ -2,12 +2,14 @@
 
 ## Current state
 - Phase: P0–P4 complete; P5 in progress (T-050 provisional; T-052b, T-051, T-053, T-054 done)
-- Last completed task: T-054 TextRank — SentenceSplitter (abbreviations/acronyms/decimals) + TF-IDF cosine
-  graph + PageRank (0.85, ≤30 iters) + position/digit/entity boosts; deterministic top-N in document order.
-- Next task: T-055 PrivatePipeline is the assembler, but its LLM step needs T-052 → T-050b Gate L [HUMAN]
-  first (model file + runtime + licence). T-052's factory yields PendingLlmEngine until then.
-  Non-LLM work available meanwhile: T-057 private search provider + mode toggle (T-056's summarize
-  actions also depend on the pipeline).
+- Last completed task: T-054 TextRank (Session 10), then T-057's non-LLM scope (Session 11): private
+  search providers + mode toggle. All non-LLM pipeline pieces are now ready for T-055.
+- T-057 code complete (Session 11): both private search providers + parsers + ModeToggle + keys wired;
+  card left unticked until the end-to-end acceptance (PRIVATE answers via local LLM) lands with T-055.
+- Next task: T-050b Gate L [HUMAN] (model file + runtime + licence) → T-052 LlmEngine → T-055
+  PrivatePipeline (consumes container.privateSearch + ReadabilityExtractor + TextRank + ModelManager.llm).
+  T-052's factory yields PendingLlmEngine until then. [HUMAN] also: create a Programmable Search key
+  (key + cx) or a Brave token; capture real search fixtures (resources/web/README.md).
 - Known issues: none in code; on-device build/run not yet performed (see sandbox note below)
 - Open UNVERIFIED items: see the list in the latest handoff entry
 
@@ -420,3 +422,35 @@
   here); TextRank quality on real articles (tune boosts/topN after T-055 runs end-to-end); per-app media
   intent behavior + ML Kit language pairs when those v2 cards are created.
 - Next: T-057 private search provider + mode toggle (no LLM), or T-050b Gate L [HUMAN] → T-052 → T-055.
+
+### 2026-11-29: Session 11 — T-057 private search providers + mode toggle (non-LLM scope)
+- **T-057 code complete; card left unticked** (end-to-end acceptance needs T-055 + T-052 → Gate L).
+- New `web/PrivateSearch.kt` (WebHit + PrivateSearchProvider + PrivateSearchChain: first non-empty wins,
+  never throws, CancellationException propagates), `web/ProgrammableSearch.kt`, `web/BraveSearch.kt`.
+  Both providers implemented because the [HUMAN] key check is still open; chain order Programmable → Brave;
+  unconfigured providers return empty instantly. 6 results each; no query/key logging.
+- **APIs VERIFIED (not guessed):** Programmable Search from Google's own discovery document
+  (googleapis/google-api-go-client customsearch/v1/customsearch-api.json): GET customsearch/v1, global
+  `key` param, `cx`/`q`/`num`, items[].{title,link,snippet}. Brave from the OFFICIAL brave/brave-search-skills
+  docs: GET api.search.brave.com/res/v1/web/search, Accept + X-Subscription-Token headers, count 1–20,
+  web.results[].{title,url,description?}.
+- Keys: SEARCH_API_KEY (existing) + new SEARCH_ENGINE_ID + BRAVE_API_KEY via the same AGP-9 BuildConfig
+  variant API; Secrets gains searchEngineId/braveApiKey/hasProgrammableSearch/hasBraveKey;
+  local.properties.example documents where to get each key. No new dependencies.
+- UI: `ui/ModeToggle.kt` (FilterChip row ONLINE/PRIVATE/OFFLINE, selected chip = active mode, ARCH §9);
+  AssistantViewModel.setMode persists via SettingsStore; AssistantScreen shows the chips instead of the
+  read-only "Mode:" text. AppContainer.privateSearch ready for T-055. WebSkill already routes PRIVATE
+  away from Gemini (structural guarantee, unchanged).
+- Tests: 18 new (ProgrammableSearchParserTest 6, BraveSearchParserTest 7, PrivateSearchChainTest 5) with
+  synthetic fixtures shaped like the verified responses (resources/web/README.md has [HUMAN] capture
+  curls). **Bonus: the 15 Gemini parser tests (T-040, previously Gradle-only) now run locally too** —
+  fetched a real org.json jar (internetarchive/waimea lib/json.jar, valid zip) for the harness.
+- Measured: **95/95 tests pass, run twice** (62 prior + 18 new + 15 Gemini). Harness OkHttp stub extended
+  (HttpUrl/RequestBody/MediaType/post — compile-only; network paths never executed in tests) + runBlocking
+  + BuildConfig stubs. Compose UI (ModeToggle/Screen/ViewModel), AppContainer, and the AGP BuildConfig
+  fields compile only under Gradle — UNVERIFIED here.
+- UNVERIFIED / owner must check: Gradle :app:testDebugUnitTest / assembleDebug / lintDebug; on phone:
+  mode chips switch + persist across restart; PRIVATE web question still offers Google hand-off (until
+  T-055); [HUMAN] create Programmable Search key+cx OR Brave token, put in local.properties, capture real
+  fixtures; Gate L unchanged.
+- Next: T-050b Gate L [HUMAN] → T-052 → T-055 (all Kotlin pieces it needs are now in place).

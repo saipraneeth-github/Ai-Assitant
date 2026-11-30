@@ -8,5 +8,12 @@ sdk.dir=/path/to/Android/Sdk
 # Leave blank to build without it; web search simply won't be available until set.
 GEMINI_API_KEY=
 
-# Optional: Programmable Search / Brave key (used in P5, private mode).
+# Optional: PRIVATE-mode web search (T-057). Configure ONE of these:
+# 1) Google Programmable Search — needs BOTH a JSON API key and a search-engine id ("cx"):
+#    key: https://developers.google.com/custom-search/v1/overview ("Get a Key")
+#    cx:  https://programmablesearchengine.google.com/ (create an engine, "Search the entire web")
 SEARCH_API_KEY=
+SEARCH_ENGINE_ID=
+# 2) Brave Search API — subscription token from https://api-dashboard.search.brave.com/
+#    (free tier available). Used when Programmable Search is not configured.
+BRAVE_API_KEY=

@@ -27,9 +27,13 @@ import com.example.myassistant.skills.WebSkill
 import com.example.myassistant.voice.AndroidSttEngine
 import com.example.myassistant.voice.AndroidTtsEngine
 import com.example.myassistant.voice.AudioSessionManager
+import com.example.myassistant.web.BraveSearch
 import com.example.myassistant.web.ConnectivityChecker
 import com.example.myassistant.web.GeminiGroundedSearch
 import com.example.myassistant.web.OpenMeteoClient
+import com.example.myassistant.web.PrivateSearchChain
+import com.example.myassistant.web.PrivateSearchProvider
+import com.example.myassistant.web.ProgrammableSearch
 import com.example.myassistant.web.SearchCache
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
@@ -79,6 +83,16 @@ class AppContainer(application: Context) {
     private val searchProvider = GeminiGroundedSearch(httpClient)
     private val connectivity = ConnectivityChecker(appContext)
     private val searchCache = SearchCache()
+
+    /**
+     * PRIVATE-mode search (T-057): Programmable Search first, Brave as fallback; unconfigured
+     * providers return empty, so the chain degrades to "no results" without crashing.
+     * T-055's PrivatePipeline will consume this (fetch → extract → TextRank → local LLM).
+     * Gemini is NEVER in this chain — PRIVATE mode cannot reach it (WebSkill routes by mode).
+     */
+    val privateSearch: PrivateSearchProvider = PrivateSearchChain(
+        listOf(ProgrammableSearch(httpClient), BraveSearch(httpClient)),
+    )
 
     // Order matters: specific skills before the web catch-all (ARCHITECTURE §7).
     // EchoSkill is temporary (T-012) for testing the voice loop.

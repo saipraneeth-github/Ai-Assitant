@@ -1,0 +1,56 @@
+{
+  "kind": "customsearch#search",
+  "url": {
+    "type": "application/json",
+    "template": "https://www.googleapis.com/customsearch/v1?q={searchTerms}&num={count?}&start={startIndex?}&key={apiKey?}&cx={cx?}"
+  },
+  "queries": {
+    "request": [
+      {
+        "title": "Google Custom Search - flood barrier",
+        "totalResults": "12300",
+        "searchTerms": "flood barrier",
+        "count": 6,
+        "startIndex": 1,
+        "inputEncoding": "utf8",
+        "outputEncoding": "utf8",
+        "safe": "off",
+        "cx": "placeholder-engine-id"
+      }
+    ]
+  },
+  "context": { "title": "MyAssistant Web" },
+  "searchInformation": {
+    "searchTime": 0.31,
+    "formattedSearchTime": "0.31",
+    "totalResults": "12300",
+    "formattedTotalResults": "12,300"
+  },
+  "items": [
+    {
+      "kind": "customsearch#result",
+      "title": "City council approves flood barrier upgrade",
+      "link": "https://example.com/news/flood-barrier",
+      "displayLink": "example.com",
+      "snippet": "The city council approved a 900 crore project to raise flood barriers along the eastern riverfront.",
+      "htmlSnippet": "The city council approved a 900 crore project to raise <b>flood barriers</b> along the eastern riverfront.",
+      "formattedUrl": "https://example.com/news/flood-barrier"
+    },
+    {
+      "kind": "customsearch#result",
+      "title": "How sluice gates work",
+      "link": "https://example.org/explainer/sluice-gates",
+      "displayLink": "example.org",
+      "snippet": "Sluice gates control water flow in flood defences; automated gates close when the river crosses the danger mark.",
+      "formattedUrl": "https://example.org/explainer/sluice-gates"
+    },
+    {
+      "kind": "customsearch#result",
+      "title": "Monsoon retrospective",
+      "link": "https://example.net/longform/monsoon",
+      "displayLink": "example.net",
+      "snippet": "A look back at the week the city stopped, and what the new defences promise.",
+      "formattedUrl": "https://example.net/longform/monsoon"
+    }
+  ]
+}

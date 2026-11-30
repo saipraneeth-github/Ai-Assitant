@@ -18,3 +18,28 @@ curl -s "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flas
 
 `GeminiResponseParserTest` reads this file. It runs under Gradle (which adds the real
 `org.json:json` test dependency); the sandbox harness only runs the pure text-parser tests.
+
+## programmable_search_sample.json (T-057)
+
+**SYNTHETIC placeholder** shaped like a Custom Search JSON API response (verified 2026-11-29 against
+Google's discovery document: googleapis/google-api-go-client customsearch/v1/customsearch-api.json).
+Hits are `items[].{title, link, snippet}`; URLs are example.com placeholders.
+
+**[HUMAN] action (T-057):** once you have a key + engine id, capture a real response and replace this file:
+
+```bash
+curl -s "https://customsearch.googleapis.com/customsearch/v1?key=$SEARCH_API_KEY&cx=$SEARCH_ENGINE_ID&q=flood+barrier&num=6"
+```
+
+## brave_search_sample.json (T-057)
+
+**SYNTHETIC placeholder** shaped like a Brave web-search response (verified 2026-11-29 against
+Brave's official brave/brave-search-skills docs). Hits are `web.results[].{title, url, description?}`;
+the third result intentionally omits `description` (optional field).
+
+**[HUMAN] action (T-057):** with a Brave token, capture and replace:
+
+```bash
+curl -s "https://api.search.brave.com/res/v1/web/search?q=flood+barrier&count=6" \
+  -H "Accept: application/json" -H "X-Subscription-Token: $BRAVE_API_KEY"
+```
