@@ -82,7 +82,9 @@ Semantics (every implementation and fake must obey these):
 ```kotlin
 data class ModelInfo(val id: String, val fileName: String, val sha256: String? = null)
 
-class ModelManager(/* context, engineFactory: (File) -> LlmEngine, scope, settings */) {
+// modelsDir + idleTimeout are injected instead of Context/SettingsStore so unit tests need no Android.
+// AppContainer passes ModelManager.modelsDirFor(context) and settings.idleTimeoutMs.
+class ModelManager(engineFactory: (File) -> LlmEngine, scope: CoroutineScope, val modelsDir: File, idleTimeout: Flow<Long>) {
     /** The ONLY LlmEngine the rest of the app uses. Wraps the runtime engine: lazy load, idle timer, busy tracking. */
     val llm: LlmEngine
     val active: ModelInfo
@@ -97,7 +99,9 @@ class ModelManager(/* context, engineFactory: (File) -> LlmEngine, scope, settin
 ```
 Rules: never unload while a generation is running (busy counter). The idle timer restarts when a generation finishes.
 v1 gets the model file by side-loading (adb push); there is no in-app download or token handling.
-`MyAssistantApp.onTrimMemory` forwards to `ModelManager.onTrimMemory`. ⚠ Verify the constants and the callback API.
+`MyAssistantApp.onTrimMemory` forwards to `ModelManager.onTrimMemory`. Constants verified against AOSP
+`ComponentCallbacks2` (2026-11-29): RUNNING_CRITICAL=15, BACKGROUND=40, MODERATE=60, COMPLETE=80; unload when idle and
+(level == 15 || level >= 40). `switchTo` throws IllegalStateException while a generation is running.
 
 ### 4.3 Other contracts (create when their task arrives)
 ```kotlin

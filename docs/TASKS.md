@@ -157,7 +157,7 @@ Accept: PROGRESS.md records file name, runtime + version, licence, smoke-test re
 Side-load: `adb push <file> /sdcard/Android/data/<package>/files/models/` ⚠ Android 16 may block this path; fallback:
 `adb push <file> /data/local/tmp/` then `adb shell run-as <package> cp /data/local/tmp/<file> files/models/` (debug builds only).
 
-### [ ] T-051 ModelManager (REVISED, D11)
+### [x] T-051 ModelManager (REVISED, D11)
 Deps: T-050 · Files: llm/ModelManager.kt, llm/ModelInfo.kt, MyAssistantApp.kt (onTrimMemory), data/SettingsStore (idleTimeoutMs)
 Do: implement the contract in ARCHITECTURE §4.2. Side-loaded model file only; no download code or tokens in v1.
 Decorator `llm` provides lazy load, idle unload (default 10 min), busy tracking, `preload()`, and `onTrimMemory()`.
@@ -186,11 +186,11 @@ Do: add the files as provided, fix compile errors only, and add the blank-spoken
 Accept: all tests pass, including "speaks first sentence before the stream ends" and "KEY POINTS never spoken".
 Test: temporary debug button feeds FakeLlmEngine's scripted text through `speakStream` into the real TTS; the first sentence is heard before the "generation" finishes.
 
-### [ ] T-053 ReadabilityExtractor
+### [x] T-053 ReadabilityExtractor
 Deps: T-001 · Files: web/ReadabilityExtractor.kt · Do: OkHttp fetch (UA string, 8 s timeouts, 2 MB cap, follow redirects) → Readability4J → title + clean text; fallback to Jsoup `body().text()`. ⚠ verify the Readability4J coordinates.
 Accept: unit tests with 2 saved HTML fixtures yield the article text without navigation boilerplate.
 
-### [ ] T-054 TextRank
+### [x] T-054 TextRank
 Deps: T-001 · Files: web/{SentenceSplitter.kt, TextRank.kt}
 Do: split sentences (handle "Dr.", "U.S.", decimals); build a similarity graph from TF-IDF-style word overlap; PageRank iteration (damping 0.85, ≤ 30 iterations); small boosts for position (first 3 sentences), digits, and capitalized entities; return the top N in original order, plus a score list for ranking.
 Accept: unit tests: a deterministic output on a fixture; handles empty and 1-sentence input.
@@ -225,3 +225,14 @@ Accept: PRIVATE mode answers a web question using search snippets/links → fetc
 sherpa-onnx ASR/TTS swap · morning briefing · calendar · media control · notification reading + quick replies ·
 car mode (BT connect receiver) · conversation memory · ML Kit translation/OCR · wake word (foreground service, opt-in) ·
 ROLE_ASSISTANT · LLM-to-JSON intent fallback (GBNF) · local RAG · function-calling model · routines.
+
+Owner questions (2026-11-29), answered in PROGRESS Session 10 — v2 candidates, NOT v1 scope:
+- **Music search + play**: "open Spotify" already works (T-028 DeviceSkill). A v2 MediaSkill would send
+  `MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH` (verified in AOSP MediaStore.java; documented for
+  music-search-and-play services) or app deep links (Spotify `spotify:search:…`, YouTube Music search URL);
+  pause/skip needs MediaSessionManager + notification-listener access. ⚠ Per-app behavior and account
+  requirements must be verified on the phone when the card is created. → backlog "media control".
+- **Two-speaker conversation translation**: v2 via ML Kit Translate (on-device; official sample
+  googlesamples/mlkit/android/translate verified) + the existing Stt/Tts engines with per-turn language
+  switching (turn-taking UI). Automatic speaker-language detection is the hard part; on-device STT
+  language coverage limits offline pairs. → backlog "ML Kit translation/OCR".

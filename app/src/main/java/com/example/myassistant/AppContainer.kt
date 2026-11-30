@@ -9,6 +9,8 @@ import com.example.myassistant.core.SttEngine
 import com.example.myassistant.core.TtsEngine
 import com.example.myassistant.data.AppDatabase
 import com.example.myassistant.data.SettingsStore
+import com.example.myassistant.llm.ModelManager
+import com.example.myassistant.llm.PendingLlmEngine
 import com.example.myassistant.skills.AlarmSkill
 import com.example.myassistant.skills.CallSkill
 import com.example.myassistant.skills.ContactResolver
@@ -55,6 +57,17 @@ class AppContainer(application: Context) {
 
     val database: AppDatabase = AppDatabase.get(appContext)
     val settings: SettingsStore = SettingsStore(appContext)
+
+    /**
+     * Side-loaded model lifecycle (T-051). Until T-052 lands the real runtime, the factory yields a
+     * [PendingLlmEngine] so discovery/preload/trim-memory wiring can be exercised safely.
+     */
+    val modelManager: ModelManager = ModelManager(
+        engineFactory = { PendingLlmEngine() },
+        scope = scope,
+        modelsDir = ModelManager.modelsDirFor(appContext),
+        idleTimeout = settings.idleTimeoutMs,
+    )
 
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)

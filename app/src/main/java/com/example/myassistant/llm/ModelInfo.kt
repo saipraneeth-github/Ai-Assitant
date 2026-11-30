@@ -1,0 +1,30 @@
+package com.example.myassistant.llm
+
+/**
+ * A side-loaded on-device model (ARCHITECTURE §4.2, D11). v1 has no in-app download: the owner
+ * `adb push`es the file into the models directory. [sha256] is null when the source publishes no
+ * checksum, in which case [ModelManager.verify] falls back to "exists and size > 0".
+ */
+data class ModelInfo(
+    val id: String,
+    val fileName: String,
+    val sha256: String? = null,
+)
+
+/**
+ * The models v1 knows about. File names mirror the Gallery 1.0.23 allowlist; the exact E2B file
+ * name / format is UNVERIFIED until Gate L (T-050b) confirms it on Hugging Face.
+ */
+object ModelCatalog {
+    /** D10 provisional default. */
+    val E2B = ModelInfo(id = "gemma-4-e2b-it", fileName = "gemma-4-E2B-it.litertlm")
+
+    /** Low-memory fallback. */
+    val GEMMA3_1B = ModelInfo(id = "gemma3-1b-it", fileName = "gemma3-1b-it-int4.litertlm")
+
+    val DEFAULT = E2B
+
+    val all = listOf(E2B, GEMMA3_1B)
+
+    fun byId(id: String): ModelInfo? = all.firstOrNull { it.id == id }
+}

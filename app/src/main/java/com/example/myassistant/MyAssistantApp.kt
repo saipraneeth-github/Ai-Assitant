@@ -15,4 +15,10 @@ class MyAssistantApp : Application() {
         super.onCreate()
         container = AppContainer(this)
     }
+
+    /** System memory pressure → let ModelManager unload the idle model (T-051, D11). */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        container.modelManager.onTrimMemory(level)
+    }
 }

@@ -8,12 +8,18 @@ import com.example.myassistant.core.AssistantEvent
 import com.example.myassistant.core.AssistantMode
 import com.example.myassistant.core.AssistantState
 import com.example.myassistant.core.Source
+import com.example.myassistant.llm.ModelCatalog
+import com.example.myassistant.llm.ModelInfo
 import com.example.myassistant.voice.AndroidSttEngine
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+/** One line in the debug model-status list (T-051): "Model installed: yes/no". */
+data class ModelStatus(val info: ModelInfo, val installed: Boolean)
 
 /** One line in the on-screen transcript. */
 data class TranscriptEntry(
@@ -45,7 +51,23 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     val usingCloudRecognizer: Boolean
         get() = (container.stt as? AndroidSttEngine)?.usingCloudRecognizer ?: false
 
+    /** Debug: side-load status of the known models (T-051). Refresh after `adb push`. */
+    private val _modelStatus = MutableStateFlow<List<ModelStatus>>(emptyList())
+    val modelStatus: StateFlow<List<ModelStatus>> = _modelStatus
+
+    /** Where to `adb push` model files; shown on the debug section. */
+    val modelsDirPath: String = container.modelManager.modelsDir.absolutePath
+
+    fun refreshModelStatus() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _modelStatus.value = ModelCatalog.all.map {
+                ModelStatus(it, container.modelManager.isInstalled(it))
+            }
+        }
+    }
+
     init {
+        refreshModelStatus()
         viewModelScope.launch {
             container.orchestrator.events.collect { event ->
                 when (event) {

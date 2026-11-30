@@ -1,11 +1,13 @@
 # PROGRESS (handoff log: newest entry on top)
 
 ## Current state
-- Phase: P0–P4 complete; P5 in progress (T-050 provisional, T-052b streaming core done)
-- Last completed task: T-052b (SentenceChunker / SummaryStreamParser / speakStream + blank-spoken Orchestrator).
-- T-051 was REVISED by the owner (D11): side-loaded model + decorator, no download. The earlier download-based
-  draft was removed; the revised T-051 is the next task.
-- Next task: T-051 ModelManager (REVISED, D11), then T-052 once Gate L (T-050b) names the runtime library.
+- Phase: P0–P4 complete; P5 in progress (T-050 provisional; T-052b, T-051, T-053, T-054 done)
+- Last completed task: T-054 TextRank — SentenceSplitter (abbreviations/acronyms/decimals) + TF-IDF cosine
+  graph + PageRank (0.85, ≤30 iters) + position/digit/entity boosts; deterministic top-N in document order.
+- Next task: T-055 PrivatePipeline is the assembler, but its LLM step needs T-052 → T-050b Gate L [HUMAN]
+  first (model file + runtime + licence). T-052's factory yields PendingLlmEngine until then.
+  Non-LLM work available meanwhile: T-057 private search provider + mode toggle (T-056's summarize
+  actions also depend on the pipeline).
 - Known issues: none in code; on-device build/run not yet performed (see sandbox note below)
 - Open UNVERIFIED items: see the list in the latest handoff entry
 
@@ -322,3 +324,99 @@
 - Still pending for D10 FINAL: valid news + messy article quality scores, repeat-run format stability (3 runs),
   2,000-token benchmark, Gate L (T-050b).
 - Next: T-051 ModelManager (REVISED, D11), then T-052 once Gate L names the runtime. T-052b needed no model.
+
+### 2026-11-29: Session 8 — T-051 ModelManager (REVISED, D11)
+- **T-051 done.** New `llm/ModelInfo.kt` (ModelInfo + ModelCatalog: E2B default, Gemma3-1B fallback; file names
+  mirror the Gallery 1.0.23 allowlist; sha256 = null until Gate L publishes one) and `llm/ModelManager.kt`
+  (decorator per ARCHITECTURE §4.2). Constructor takes `engineFactory, scope, modelsDir, idleTimeout: Flow<Long>`
+  instead of Context/SettingsStore so unit tests need no Android; AppContainer passes
+  `ModelManager.modelsDirFor(context)` + `settings.idleTimeoutMs`. ARCHITECTURE §4.2 updated to match.
+- Decorator rules implemented: lazy load inside the busy window (first generate loads once); busy counter
+  (AtomicInteger) — neither the idle timer nor onTrimMemory nor switchTo can unload mid-generation
+  (switchTo throws IllegalStateException while busy); idle timer via delay() in the injected scope, restarts
+  after every generation AND after preload; global timeout default 10 min from SettingsStore
+  (`llm_idle_timeout_ms`, new key + setter). verify() = SHA-256 when published, else exists && size > 0.
+  modelsDir = getExternalFilesDir("models") ?: filesDir/models. No download code, no HF tokens.
+- **onTrimMemory constants VERIFIED against AOSP ComponentCallbacks2** (was an owner ⚠ item):
+  RUNNING_CRITICAL=15, BACKGROUND=40, MODERATE=60, COMPLETE=80, UI_HIDDEN=20, RUNNING_LOW=10, RUNNING_MODERATE=5.
+  Unload when idle && (level == 15 || level >= 40). MyAssistantApp.onTrimMemory forwards to the manager.
+- Wiring: AppContainer.modelManager added with a `PendingLlmEngine` factory (llm/PendingLlmEngine.kt) — load/
+  generate throw a clean LlmException("runtime not wired yet (T-052)") instead of crashing; T-052 swaps the
+  factory. Debug UI: AssistantScreen shows "Model installed: yes/no" per model + the adb-push directory +
+  Refresh button (AssistantViewModel.refreshModelStatus on Dispatchers.IO).
+- Measured: **35/35 tests pass, run twice** (standalone Kotlin 2.4.21 + a real-thread coroutine harness):
+  SentenceChunkerTest 8, SummaryStreamParserTest 7 (regression), ModelCatalogTest 4, **ModelManagerTest 16**
+  covering acceptance (a)–(f): first-generate-loads-once, idle unload, timer restart, no unload mid-generation
+  (gated fake + trim while busy), trim 15/40 unload vs 10/20 keep, switchTo unloads previous + busy guard,
+  verify missing/empty/non-empty/SHA-256 match+mismatch, preload (+failure swallowed), settings-flow timeout.
+  Tests use runTest/backgroundScope/advanceTimeBy — the SAME code runs under real kotlinx-coroutines-test
+  (already pinned, testImplementation) on Gradle; the sandbox harness emulates advanceTimeBy with real time.
+- Test-vs-code note (owner rule): one initial failure was the TEST's 1-ms timing boundary vs the real-time
+  harness (runCurrent() sleeps there, unlike virtual time) — NOT a product bug. Widened the margin to 100 ms;
+  the assertion still proves "loaded before timeout, unloaded after" under both virtual and real time.
+- UNVERIFIED / owner must check: Gradle :app:testDebugUnitTest (virtual-time run of ModelManagerTest),
+  :app:assembleDebug + lintDebug (SettingsStore/AppContainer/ViewModel/Compose edits compile only under Gradle);
+  on-phone: adb push a model file to the shown directory → Refresh flips to "yes"; Gate L items unchanged
+  (E2B file name/format/licence/gating, runtime streaming/cancel API, Android 16 adb path).
+- Next: T-050b Gate L [HUMAN], then T-052 (real engine + streamed debug screen). T-053/T-054 can start in
+  parallel (no LLM needed).
+
+### 2026-11-29: Session 9 — T-053 ReadabilityExtractor
+- **T-053 done.** New `web/ReadabilityExtractor.kt`: `Article(url, title, text)` + extractor.
+  Fetch: OkHttp `newBuilder()` with 8 s connect/read, followRedirects + followSslRedirects, desktop-browser
+  UA, Accept header, 2 MB streamed cap (truncate, article text fits well inside), content-type guard
+  (html/xml/text only). Parse: `Readability4J(url, document).parse()` → title + textContent; on empty/throw,
+  fallback `document.body()?.text()` with `document.title()`. Null on fetch/HTTP failure, non-HTML, or no
+  text; IOException never escapes; CancellationException propagates (ARCH §6). Charset auto-detected by
+  Jsoup from meta tags. `parse(html, url)` is public so fixture tests need no network.
+- **⚠ Coordinates VERIFIED** from dankito/Readability4J v1.0.8 build.gradle:
+  `net.dankito.readability4j:readability4j:1.0.8` (already pinned in the catalog — no Gradle change).
+  OkHttp 5.5.1 `Response.body` verified NON-null from square/okhttp parent-5.5.1 source (used directly, no `?.`).
+  Readability4J was built against jsoup 1.11.2; app pins jsoup 1.24.1 — the Jsoup APIs it calls are unchanged.
+- Fixtures: `app/src/test/resources/fixtures/{news_article,blog_post}.html` — original prose with heavy
+  boilerplate (nav, sidebar "Most read"/"Recent posts", newsletter, ads, share buttons, author box,
+  comments, footer). Tests assert first/middle/last paragraphs survive and 7–8 boilerplate markers are gone.
+- Measured: **41/41 tests pass, run twice** — the 6 new ReadabilityExtractorTest tests ran against the REAL
+  Readability4J 1.0.8 (compiled from the v1.0.8 tag source with kotlinc 2.4.21) + REAL jsoup 1.18.1 jar.
+  Regression: SentenceChunker 8, SummaryStreamParser 7, ModelCatalog 4, ModelManager 16 all still pass.
+  Harness notes (sandbox-only, Gradle unaffected): jsoup jar fetched from a public .m2 mirror repo on GitHub
+  (Maven Central unreachable); Readability4J source needed `.toLowerCase()→.lowercase()` (2 files) and
+  `-Xjspecify-annotations=ignore` + jspecify/slf4j classpath stubs to compile under Kotlin 2.4 against
+  annotated jsoup 1.18; Gradle uses the published readability4j artifact, unmodified. OkHttp layer is
+  compile-checked against a stub matching verified 5.5.1 signatures (no network in unit tests).
+- UNVERIFIED / owner must check: Gradle :app:testDebugUnitTest with the pinned jsoup 1.24.1 + published
+  readability4j 1.0.8 artifacts; :app:assembleDebug + lintDebug; live fetch on the phone (T-055 will wire
+  the pipeline; extractor is not container-wired yet, by design — T-055's file list owns that).
+- Next: T-054 TextRank (SentenceSplitter + TextRank, pure Kotlin, no LLM). Then Gate L + T-052.
+
+### 2026-11-29: Session 10 — T-054 TextRank + owner capability questions
+- **T-054 done.** New `web/SentenceSplitter.kt` + `web/TextRank.kt` (pure Kotlin, no deps, no LLM).
+  - SentenceSplitter: '.' splits only at whitespace/end + sentence-start lookahead (uppercase/digit/quote);
+    guards for abbreviations (Dr., Mr., Rs., etc. — ~45 entries), dotted acronyms (U.S., e.g., i.e.),
+    single-letter initials before a capital (J. R. R.), decimals (dot between digits never splits);
+    '!'/'?' are strong terminators; terminator runs (...) and closing quotes stay with the sentence.
+  - TextRank: TF-IDF vectors (LinkedHashMap insertion order → deterministic dot products) → cosine
+    similarity graph → PageRank (damping 0.85, ≤30 iterations, stop at max delta < 1e-6, dangling mass
+    redistributed uniformly) → small multiplicative boosts: position ×1.20/1.10/1.05 (first three),
+    digits ×1.05, capitalized entities ×(1+0.02·min(count,3)). `topSentences(text|sentences, topN)` returns
+    winners in original order (stable sort); `score()` exposes index-aligned ScoredSentence list.
+    Empty → [], 1 sentence → itself, topN ≤ 0 → [], no shared words → position order.
+- Measured: **62/62 tests pass, run twice** (standalone Kotlin 2.4.21 harness): SentenceSplitterTest 11,
+  TextRankTest 10 (deterministic fixture: hub sentence wins, coffee outlier loses, document order,
+  cross-run equality, index-aligned finite scores, empty/1-sentence/topN edges, splitter integration),
+  plus regression 41 (chunker 8, parser 7, catalog 4, ModelManager 16, ReadabilityExtractor 6 on real
+  Readability4J 1.0.8 + jsoup 1.18.1). Harness now self-heals libs via .harness/setup_libs.sh.
+- Two implementation bugs caught by review before running: substringAfterLast('.', "") returns "" for
+  dot-less tokens (broke the abbreviation guard); return@repeat continues instead of breaking (switched
+  to a for-loop with break). No test failures were observed at any point — 62/62 on the first run.
+- **Owner capability questions answered** (recorded under TASKS BACKLOG, v2 candidates, not v1 scope):
+  (1) Music: "open Spotify" works today (T-028); search-and-play is a v2 MediaSkill via
+  MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH — constant + "music search and play" javadoc VERIFIED
+  in AOSP MediaStore.java (apex/framework) — or app deep links; pause/skip needs MediaSessionManager +
+  notification access. (2) Two-speaker translation: v2 via ML Kit Translate (official Android sample
+  googlesamples/mlkit/android/translate verified) + existing Stt/Tts with per-turn language switching;
+  automatic speaker-language detection and offline STT language coverage are the hard parts.
+- UNVERIFIED / owner must check: Gradle :app:testDebugUnitTest / assembleDebug / lintDebug (no Android SDK
+  here); TextRank quality on real articles (tune boosts/topN after T-055 runs end-to-end); per-app media
+  intent behavior + ML Kit language pairs when those v2 cards are created.
+- Next: T-057 private search provider + mode toggle (no LLM), or T-050b Gate L [HUMAN] → T-052 → T-055.
