@@ -1,5 +1,6 @@
 package com.example.myassistant.skills
 
+import androidx.room.withTransaction
 import com.example.myassistant.core.AssistantResponse
 import com.example.myassistant.core.Confirm
 import com.example.myassistant.core.Match
@@ -7,13 +8,16 @@ import com.example.myassistant.core.Skill
 import com.example.myassistant.core.SkillContext
 import com.example.myassistant.core.Spoken
 import com.example.myassistant.core.Utterance
-import com.example.myassistant.data.NoteDao
+import com.example.myassistant.data.ActionLogEntity
+import com.example.myassistant.data.AppDatabase
 import com.example.myassistant.data.NoteEntity
 import com.example.myassistant.nlu.NoteParser
 
-/** Saves, reads, and deletes local notes (T-023). Storage is Room; nothing leaves the phone. */
-class NotesSkill(private val noteDao: NoteDao) : Skill {
+/** Saves, reads, and deletes local notes. Creation is logged transactionally for undo (T-081). */
+class NotesSkill(private val database: AppDatabase) : Skill {
     override val id = "note"
+
+    private val noteDao = database.noteDao()
 
     override fun match(utterance: Utterance): Match? {
         val cmd = NoteParser.parse(utterance.text) ?: return null
@@ -25,7 +29,19 @@ class NotesSkill(private val noteDao: NoteDao) : Skill {
     override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match): AssistantResponse =
         when (match.slots["op"]) {
             "add" -> {
-                noteDao.insert(NoteEntity(text = match.slots.getValue("text"), createdAt = System.currentTimeMillis()))
+                val text = match.slots.getValue("text")
+                database.withTransaction {
+                    val id = noteDao.insert(NoteEntity(text = text, createdAt = System.currentTimeMillis()))
+                    database.actionLogDao().insert(
+                        ActionLogEntity(
+                            opType = ActionLogEntity.OP_CREATE_NOTE,
+                            timestampMs = System.currentTimeMillis(),
+                            outcome = ActionLogEntity.OUTCOME_SUCCESS,
+                            targetTable = ActionLogEntity.TABLE_NOTES,
+                            targetRowId = id,
+                        ),
+                    )
+                }
                 AssistantResponse("Saved.")
             }
             "read" -> {

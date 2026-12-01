@@ -21,6 +21,7 @@ internal class LocalIntentFallback(
     private val reminder: Skill,
     private val nowMillis: () -> Long = System::currentTimeMillis,
     additionalTools: List<LocalTool<*>> = emptyList(),
+    policies: ToolPolicyStore? = null,
 ) {
     private val recent = ArrayDeque<String>()
     private val registry = LocalToolRegistry(
@@ -46,6 +47,7 @@ internal class LocalIntentFallback(
             handler = ::handleReminder,
         ),
         *additionalTools.toTypedArray(),
+        policies = policies,
     )
 
     suspend fun handle(ctx: SkillContext, utterance: Utterance): AssistantResponse? {

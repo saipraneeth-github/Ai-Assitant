@@ -15,7 +15,10 @@ import java.text.NumberFormat
 import java.util.Locale
 import kotlin.math.abs
 
-internal class CalculatorSkill(private val llm: LlmEngine? = null) : Skill {
+internal class CalculatorSkill(
+    private val llm: LlmEngine? = null,
+    policies: ToolPolicyStore? = null,
+) : Skill {
     override val id = "calculator"
 
     private val extraction = LocalToolRegistry(
@@ -30,6 +33,7 @@ internal class CalculatorSkill(private val llm: LlmEngine? = null) : Skill {
             },
             handler = { _, _, _, expression -> calculate(expression) },
         ),
+        policies = policies,
     )
 
     override fun match(utterance: Utterance): Match? {

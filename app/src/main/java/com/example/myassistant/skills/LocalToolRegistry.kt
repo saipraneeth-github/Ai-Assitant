@@ -39,8 +39,9 @@ internal class LocalTool<Args : Any>(
 
     fun prepare(
         ctx: SkillContext, utterance: Utterance, request: String, json: JSONObject,
+        effectivePermission: ToolPermission = permission,
     ): (suspend () -> AssistantResponse?)? {
-        if (permission == ToolPermission.DISABLED) return null
+        if (effectivePermission == ToolPermission.DISABLED) return null
         if (json.keys().asSequence().toSet() != keys) return null
         if (slots.any { (key, nullable) -> json.opt(key) !is String && !(nullable && json.isNull(key)) }) {
             return null
@@ -48,9 +49,9 @@ internal class LocalTool<Args : Any>(
         val arguments = decode(json) ?: return null
         if (!verify(utterance, arguments)) return null
         return {
-            if (permission == ToolPermission.ASK_FIRST) {
+            if (effectivePermission == ToolPermission.ASK_FIRST) {
                 AssistantResponse(
-                    checkNotNull(preview)(arguments),
+                    preview?.invoke(arguments) ?: "Run $name for this request?",
                     pending = Confirm(onYes = {
                         handler(ctx, utterance, request, arguments)
                             ?: AssistantResponse("I couldn't validate the requested details.")
@@ -63,16 +64,19 @@ internal class LocalTool<Args : Any>(
     init { require(permission != ToolPermission.ASK_FIRST || preview != null) }
 }
 
-internal class LocalToolRegistry(vararg tools: LocalTool<*>) {
+internal class LocalToolRegistry(
+    vararg tools: LocalTool<*>,
+    private val policies: ToolPolicyStore? = null,
+) {
     private val byName = tools.associateBy { it.name }
 
     init {
         require(byName.size == tools.size) { "Tool names must be unique" }
     }
 
-    fun select(request: String): List<LocalTool<*>> {
+    suspend fun select(request: String): List<LocalTool<*>> {
         val words = request.split(Regex("[^\\p{L}\\p{N}]+")).toSet()
-        return byName.values.filter { it.permission != ToolPermission.DISABLED }
+        return byName.values.filter { effective(it) != ToolPermission.DISABLED }
             .sortedByDescending { tool -> tool.keywords.count(words::contains) }.take(6)
     }
 
@@ -80,13 +84,19 @@ internal class LocalToolRegistry(vararg tools: LocalTool<*>) {
         output: String, ctx: SkillContext, utterance: Utterance, request: String,
     ): AssistantResponse? = prepare(output, ctx, utterance, request, byName.keys)?.invoke()
 
-    fun prepare(
+    suspend fun prepare(
         output: String, ctx: SkillContext, utterance: Utterance, request: String, allowed: Set<String>,
     ): (suspend () -> AssistantResponse?)? {
         val proposal = IntentProposalParser.parse(output) ?: return null
         val name = proposal.opt("intent") as? String ?: return null
         if (name == "none" && proposal.length() == 1) return { null }
         if (name !in allowed) return null
-        return byName[name]?.prepare(ctx, utterance, request, proposal)
+        val tool = byName[name] ?: return null
+        val permission = effective(tool)
+        if (permission == ToolPermission.DISABLED) return null
+        return tool.prepare(ctx, utterance, request, proposal, permission)
     }
+
+    private suspend fun effective(tool: LocalTool<*>): ToolPermission =
+        policies?.effective(tool.name, tool.permission) ?: ToolPolicyStore.clamp(tool.name, tool.permission)
 }

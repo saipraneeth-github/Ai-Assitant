@@ -69,6 +69,7 @@ import com.example.myassistant.BuildConfig
 import com.example.myassistant.core.InternetLookups
 import com.example.myassistant.core.ApprovalPrompt
 import com.example.myassistant.core.AssistantState
+import com.example.myassistant.skills.ToolPermission
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
@@ -108,6 +109,7 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     val internetLookups by viewModel.internetLookups.collectAsState()
     val transcript by viewModel.transcript.collectAsState()
     val history by viewModel.history.collectAsState()
+    val toolPolicies by viewModel.toolPolicies.collectAsState()
     val speechPreferences by viewModel.speechPreferences.collectAsState(initial = SpeechPreferences())
     val approval by viewModel.approval.collectAsState()
     val liveTranscript by viewModel.liveTranscript.collectAsState()
@@ -174,6 +176,8 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                     voiceSettingsEnabled = state == AssistantState.IDLE && approval == null && permission == null,
                     onVoiceSettings = { showVoiceSettings = true },
                     onIdleTimeoutChange = viewModel::setIdleTimeoutMs,
+                    toolPolicies = toolPolicies,
+                    onToolPolicyChange = viewModel::setToolPolicy,
                 )
                 AssistantTab.MODEL -> ModelTabContent(
                     viewModel = viewModel,
@@ -552,14 +556,24 @@ private fun HistoryTabContent(entries: List<HistoryEntry>) {
     ) {
         item {
             Text("Action History", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Text("This session records response types and times.", fontSize = 12.sp, color = colors.onSurfaceVariant)
+            Text("Saved on this phone. No note text, contacts, or queries are stored here.", fontSize = 12.sp, color = colors.onSurfaceVariant)
         }
-        if (entries.isEmpty()) item { Text("No activity this session.", color = colors.onSurfaceVariant) }
+        if (entries.isEmpty()) item { Text("No recorded actions yet.", color = colors.onSurfaceVariant) }
         items(entries) { entry ->
             PrototypeCard {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    OriginBadge(entry.origin)
+                    Text(
+                        entry.opType.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() },
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                     Text(entry.time.format(timeFormat), fontSize = 11.sp, color = colors.onSurfaceVariant)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Surface(color = colors.surfaceVariant, shape = RoundedCornerShape(8.dp)) {
+                        Text(entry.outcome, Modifier.padding(horizontal = 8.dp, vertical = 3.dp), fontSize = 10.sp, fontFamily = PrototypeMono)
+                    }
+                    if (entry.undone) Text("Undone", fontSize = 11.sp, color = colors.onSurfaceVariant)
                 }
             }
         }
@@ -589,6 +603,8 @@ private fun SettingsTabContent(
     voiceSettingsEnabled: Boolean,
     onVoiceSettings: () -> Unit,
     onIdleTimeoutChange: (Long) -> Unit,
+    toolPolicies: List<ToolPolicySetting>,
+    onToolPolicyChange: (String, ToolPermission) -> Unit,
 ) {
     var cityDraft by remember(homeCity) { mutableStateOf(homeCity) }
     var rateDraft by remember(speechRate) { mutableStateOf(speechRate) }
@@ -651,18 +667,27 @@ private fun SettingsTabContent(
         }
         PrototypeCard {
             Text("TOOL POLICIES", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            listOf(
-                "Timer" to "AUTO RUN",
-                "Phone call" to "ASK FIRST",
-                "SMS" to "ANDROID REVIEW",
-                "Calendar event" to "ASK FIRST",
-                "Web lookup" to "CONSENT REQUIRED",
-            ).forEach { (tool, policy) ->
+            Text("Calls, messages, WhatsApp, and destructive clears always require review or can be disabled.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            toolPolicies.forEach { setting ->
                 HorizontalDivider()
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(tool, fontSize = 13.sp)
-                    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(8.dp)) {
-                        Text(policy, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), fontSize = 10.sp, fontFamily = PrototypeMono)
+                Text(setting.label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ToolPermission.entries.forEach { permission ->
+                        FilterChip(
+                            selected = setting.policy == permission,
+                            onClick = { onToolPolicyChange(setting.name, permission) },
+                            enabled = permission != ToolPermission.AUTO_RUN || !setting.safetyFloor,
+                            label = {
+                                Text(
+                                    when (permission) {
+                                        ToolPermission.AUTO_RUN -> "Auto"
+                                        ToolPermission.ASK_FIRST -> "Ask"
+                                        ToolPermission.DISABLED -> "Off"
+                                    },
+                                    fontSize = 10.sp,
+                                )
+                            },
+                        )
                     }
                 }
             }

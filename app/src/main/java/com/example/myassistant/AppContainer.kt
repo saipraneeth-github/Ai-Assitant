@@ -33,7 +33,10 @@ import com.example.myassistant.skills.NotificationSkill
 import com.example.myassistant.skills.WhatsAppSkill
 import com.example.myassistant.skills.WhatsAppReplySkill
 import com.example.myassistant.skills.PersonalMemorySkill
+import com.example.myassistant.skills.PolicyEnforcedSkill
 import com.example.myassistant.skills.ReminderSkill
+import com.example.myassistant.skills.ToolPolicyStore
+import com.example.myassistant.skills.UndoSkill
 import com.example.myassistant.skills.SmsSkill
 import com.example.myassistant.skills.TimerSkill
 import com.example.myassistant.skills.WeatherSkill
@@ -79,6 +82,8 @@ class AppContainer(application: Context) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     val database: AppDatabase = AppDatabase.get(appContext)
+    internal val toolPolicyStore: ToolPolicyStore = ToolPolicyStore(database.toolPolicyDao())
+    private fun guarded(skill: Skill): Skill = PolicyEnforcedSkill(skill, toolPolicyStore)
     val settings: SettingsStore = SettingsStore(appContext)
     val stt: SttEngine = AndroidSttEngine(appContext) { settings.speechPreferences.first().locale() }
     internal val voicePlayback = AndroidTtsEngine(appContext) { settings.speechPreferences.first() }
@@ -108,15 +113,20 @@ class AppContainer(application: Context) {
     private val weatherClient = OpenMeteoClient(httpClient)
     private val contactResolver = ContactResolver(appContext)
     private val timerSkill = TimerSkill()
-    private val reminderSkill = ReminderSkill(database.reminderDao())
+    private val reminderSkill = ReminderSkill(database)
     private val audioSession = AudioSessionManager(appContext)
     private val searchProvider = GeminiGroundedSearch(httpClient)
     private val connectivity = ConnectivityChecker(appContext)
     private val searchCache = SearchCache()
-    private val notesSkill = NotesSkill(database.noteDao())
+    private val notesSkill = NotesSkill(database)
     private val smsSkill = SmsSkill(contactResolver)
     private val deviceSkill = DeviceSkill()
     private val weatherSkill = WeatherSkill(weatherClient, ::lookupsEnabled) { settings.homeCity.first() }
+    private val guardedTimer = guarded(timerSkill)
+    private val guardedReminder = guarded(reminderSkill)
+    private val guardedNotes = guarded(notesSkill)
+    private val guardedSms = guarded(smsSkill)
+    private val guardedDevice = guarded(deviceSkill)
 
     private val searchLookups = buildList {
         if (Secrets.hasProgrammableSearch) add(searchLookup("Google Programmable Search", ProgrammableSearch(httpClient)))
@@ -153,31 +163,33 @@ class AppContainer(application: Context) {
     // Order matters: specific skills before the web catch-all (ARCHITECTURE §7).
     // EchoSkill is debug-only for testing the voice loop.
     val skills: List<Skill> = listOf(
-        timerSkill,
-        AlarmSkill(),
-        reminderSkill,
-        notesSkill,
-        PersonalMemorySkill(PersonalMemoryStore(appContext.filesDir)),
-        ListsSkill(database.listItemDao()),
-        weatherSkill,
-        NavigationSkill(),
-        WhatsAppSkill(contactResolver::resolve),
-        WhatsAppReplySkill(),
-        NotificationSkill(),
-        deviceSkill,
-        BriefingSkill(database.reminderDao(), database.noteDao(), database.listItemDao(), weatherSkill) { settings.homeCity.first() },
-        RoutineSkill(timerSkill, deviceSkill, database.reminderDao()),
-        UnitConvertSkill(),
-        CallSkill(contactResolver),
-        smsSkill,
-        MediaSkill(),
-        CalculatorSkill(modelManager.llm),
+        guardedTimer,
+        guarded(AlarmSkill()),
+        guardedReminder,
+        guardedNotes,
+        guarded(UndoSkill(database)),
+        guarded(PersonalMemorySkill(PersonalMemoryStore(appContext.filesDir))),
+        guarded(ListsSkill(database.listItemDao())),
+        guarded(weatherSkill),
+        guarded(NavigationSkill()),
+        guarded(WhatsAppSkill(contactResolver::resolve)),
+        guarded(WhatsAppReplySkill()),
+        guarded(NotificationSkill()),
+        guardedDevice,
+        guarded(BriefingSkill(database.reminderDao(), database.noteDao(), database.listItemDao(), weatherSkill) { settings.homeCity.first() }),
+        guarded(RoutineSkill(guardedTimer, guardedDevice, database.reminderDao())),
+        guarded(UnitConvertSkill()),
+        guarded(CallSkill(contactResolver)),
+        guardedSms,
+        guarded(MediaSkill()),
+        guarded(CalculatorSkill(modelManager.llm, toolPolicyStore)),
         webSkill,
-    ) + if (BuildConfig.DEBUG) listOf(EchoSkill()) else emptyList()
+    ) + if (BuildConfig.DEBUG) listOf(guarded(EchoSkill())) else emptyList()
 
     private val localIntentFallback = LocalIntentFallback(
-        modelManager.llm, timerSkill, reminderSkill,
-        additionalTools = additionalAssistantTools(notesSkill, smsSkill),
+        modelManager.llm, guardedTimer, guardedReminder,
+        additionalTools = additionalAssistantTools(guardedNotes, guardedSms),
+        policies = toolPolicyStore,
     )
     private val offlineAnswer = OfflineAnswer(modelManager.llm, ::lookupsEnabled, webSkill::offerLookup)
     val router = SkillRouter(
