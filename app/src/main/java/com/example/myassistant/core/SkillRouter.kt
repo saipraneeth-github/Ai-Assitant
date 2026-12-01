@@ -13,6 +13,11 @@ class SkillRouter(
      * multi-command block. Defaults to false so pure-core tests keep the strict behavior.
      */
     private val isCombinedSearch: (String) -> Boolean = { false },
+    /**
+     * Predicate injected from AppContainer (T-072): true for a statement + reminder capture
+     * sentence, which routes to CaptureSkill instead of the multi-command block.
+     */
+    private val isCapture: (String) -> Boolean = { false },
     /** Called when nothing matches. Default offers a web search via the skill with id "web", if registered. */
     private val noMatch: suspend (SkillContext, Utterance) -> AssistantResponse = { ctx, u ->
         skills.firstOrNull { it.id == "web" }
@@ -41,7 +46,7 @@ class SkillRouter(
             return AssistantResponse("There is no action waiting for confirmation.")
         }
         if (promptOverride.containsMatchIn(u.text)) return AssistantResponse("Tell me the action you want in your own words.")
-        if (multipleCommands.containsMatchIn(u.text) && !isCombinedSearch(u.raw)) {
+        if (multipleCommands.containsMatchIn(u.text) && !isCombinedSearch(u.raw) && !isCapture(u.text)) {
             return AssistantResponse("Please give me one command at a time.")
         }
         val best = skills

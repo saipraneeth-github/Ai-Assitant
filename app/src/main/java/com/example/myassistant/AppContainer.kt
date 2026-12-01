@@ -19,6 +19,7 @@ import com.example.myassistant.skills.RoutineSkill
 import com.example.myassistant.skills.UnitConvertSkill
 import com.example.myassistant.skills.CallSkill
 import com.example.myassistant.skills.CalculatorSkill
+import com.example.myassistant.skills.CaptureSkill
 import com.example.myassistant.skills.ClipboardSummarizeSkill
 import com.example.myassistant.skills.ContactResolver
 import com.example.myassistant.skills.DeviceSkill
@@ -34,6 +35,7 @@ import com.example.myassistant.skills.NotificationSkill
 import com.example.myassistant.skills.WhatsAppSkill
 import com.example.myassistant.skills.WhatsAppReplySkill
 import com.example.myassistant.skills.PersonalMemorySkill
+import com.example.myassistant.skills.PersonalSearchSkill
 import com.example.myassistant.skills.PolicyEnforcedSkill
 import com.example.myassistant.skills.ReminderSkill
 import com.example.myassistant.skills.ToolPolicyStore
@@ -42,7 +44,9 @@ import com.example.myassistant.skills.SmsSkill
 import com.example.myassistant.skills.TimerSkill
 import com.example.myassistant.skills.WeatherSkill
 import com.example.myassistant.skills.WebSkill
+import com.example.myassistant.skills.WriteAssistSkill
 import com.example.myassistant.skills.additionalAssistantTools
+import com.example.myassistant.skills.looksLikeCapture
 import com.example.myassistant.voice.AndroidSttEngine
 import com.example.myassistant.voice.AndroidTtsEngine
 import com.example.myassistant.voice.AudioSessionManager
@@ -199,15 +203,26 @@ class AppContainer(application: Context) {
         )
     }
 
+    private val personalMemoryStore = PersonalMemoryStore(appContext.filesDir)
+    private val modelInstalled = { modelManager.isInstalled(modelManager.active) }
+    private val captureSkill = CaptureSkill(modelManager.llm, guardedNotes, guardedReminder, modelInstalled)
+    private val personalSearchSkill = PersonalSearchSkill(
+        database.noteDao(), database.reminderDao(), personalMemoryStore, modelManager.llm, modelInstalled,
+    )
+    private val writeAssistSkill = WriteAssistSkill(modelManager.llm, database.noteDao(), guardedNotes, modelInstalled)
+
     // Order matters: specific skills before the web catch-all (ARCHITECTURE §7).
+    // CaptureSkill precedes note/reminder so a statement + reminder sentence routes to it.
     // EchoSkill is debug-only for testing the voice loop.
     val skills: List<Skill> = listOf(
+        guarded(captureSkill),
         guardedTimer,
         guarded(AlarmSkill()),
         guardedReminder,
         guardedNotes,
         guarded(UndoSkill(database)),
-        guarded(PersonalMemorySkill(PersonalMemoryStore(appContext.filesDir))),
+        guarded(PersonalMemorySkill(personalMemoryStore)),
+        guarded(personalSearchSkill),
         guarded(ListsSkill(database.listItemDao())),
         guarded(weatherSkill),
         guarded(NavigationSkill()),
@@ -223,6 +238,7 @@ class AppContainer(application: Context) {
         guarded(MediaSkill()),
         guarded(CalculatorSkill(modelManager.llm, toolPolicyStore)),
         guarded(ClipboardSummarizeSkill(privatePipeline, isFocused = { clipboardFocused })),
+        guarded(writeAssistSkill),
         webSkill,
     ) + if (BuildConfig.DEBUG) listOf(guarded(EchoSkill())) else emptyList()
 
@@ -237,6 +253,7 @@ class AppContainer(application: Context) {
         localFallback = localIntentFallback::handle,
         offlineAnswer = offlineAnswer::answer,
         isCombinedSearch = WhatsAppParser::isCombinedSearch,
+        isCapture = ::looksLikeCapture,
     )
     val orchestrator = Orchestrator(stt, tts, router, skillContext, scope, audioSession)
 }

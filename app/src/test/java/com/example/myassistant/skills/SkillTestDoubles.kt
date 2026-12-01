@@ -1,0 +1,70 @@
+package com.example.myassistant.skills
+
+import com.example.myassistant.core.AssistantResponse
+import com.example.myassistant.core.Match
+import com.example.myassistant.core.Skill
+import com.example.myassistant.core.SkillContext
+import com.example.myassistant.core.Utterance
+import com.example.myassistant.data.NoteDao
+import com.example.myassistant.data.NoteEntity
+import com.example.myassistant.data.ReminderDao
+import com.example.myassistant.data.ReminderEntity
+
+/** In-memory NoteDao for JVM skill tests (no Room runtime in the sandbox harness). */
+class TestNoteDao : NoteDao {
+    val rows = mutableListOf<NoteEntity>()
+    private var nextId = 1L
+    override suspend fun insert(note: NoteEntity): Long {
+        val id = nextId++
+        rows += note.copy(id = id)
+        return id
+    }
+    override suspend fun latest(limit: Int): List<NoteEntity> =
+        rows.sortedWith(compareByDescending<NoteEntity> { it.createdAt }.thenByDescending { it.id }).take(limit)
+    override suspend fun deleteLast(): Int {
+        val last = latest(1).firstOrNull() ?: return 0
+        rows.remove(last)
+        return 1
+    }
+    override suspend fun deleteById(id: Long): Int {
+        val before = rows.size
+        rows.removeAll { it.id == id }
+        return before - rows.size
+    }
+    override suspend fun count(): Int = rows.size
+}
+
+/** In-memory ReminderDao for JVM skill tests. */
+class TestReminderDao : ReminderDao {
+    val rows = mutableListOf<ReminderEntity>()
+    private var nextId = 1L
+    override suspend fun insert(reminder: ReminderEntity): Long {
+        val id = nextId++
+        rows += reminder.copy(id = id)
+        return id
+    }
+    override suspend fun pending(): List<ReminderEntity> = rows.filter { !it.fired }.sortedBy { it.triggerAt }
+    override suspend fun byId(id: Long): ReminderEntity? = rows.firstOrNull { it.id == id }
+    override suspend fun markFired(id: Long): Int {
+        val index = rows.indexOfFirst { it.id == id }
+        if (index < 0) return 0
+        rows[index] = rows[index].copy(fired = true)
+        return 1
+    }
+    override suspend fun delete(id: Long): Int {
+        val before = rows.size
+        rows.removeAll { it.id == id }
+        return before - rows.size
+    }
+}
+
+/** Records every run() dispatch so tests can assert exactly what was written, and when. */
+class RecordingSkill(override val id: String, private val reply: String = "Saved.") : Skill {
+    data class Call(val utterance: String, val slots: Map<String, String>)
+    val calls = mutableListOf<Call>()
+    override fun match(utterance: Utterance): Match? = null
+    override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match): AssistantResponse {
+        calls += Call(utterance.text, match.slots)
+        return AssistantResponse(reply)
+    }
+}

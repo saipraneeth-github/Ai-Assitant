@@ -76,6 +76,9 @@ internal object ToolPolicyCatalog {
         ToolPolicyDefinition("calculator", "Calculator", ToolPermission.AUTO_RUN),
         ToolPolicyDefinition("calculate", "Calculator (model extraction)", ToolPermission.AUTO_RUN),
         ToolPolicyDefinition("clipboard_summarize", "Summarize clipboard", ToolPermission.AUTO_RUN),
+        ToolPolicyDefinition("capture", "Note + reminder capture", ToolPermission.AUTO_RUN),
+        ToolPolicyDefinition("personal_search", "Search my notes", ToolPermission.AUTO_RUN),
+        ToolPolicyDefinition("write_assist", "Write and rewrite drafts", ToolPermission.AUTO_RUN),
     )
 
     fun defaultFor(name: String): ToolPermission =
