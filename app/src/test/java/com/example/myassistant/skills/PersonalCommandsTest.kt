@@ -6,6 +6,7 @@ import com.example.myassistant.core.SkillRouter
 import com.example.myassistant.core.Utterance
 import com.example.myassistant.core.stubContext
 import com.example.myassistant.nlu.DeviceParser
+import com.example.myassistant.nlu.WhatsAppParser
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -15,7 +16,7 @@ import org.junit.Test
 class PersonalCommandsTest {
     @Test fun whatsapp_opens_a_contact_chat_instead_of_launching_home() = runTest {
         val opened = mutableListOf<Pair<String, String>>()
-        val router = SkillRouter(listOf(whatsapp(opened), DeviceSkill()))
+        val router = SkillRouter(listOf(whatsapp(opened), DeviceSkill()), isCombinedSearch = WhatsAppParser::isCombinedSearch)
         for (command in listOf("Open WhatsApp and search for Asha", "Open WhatsApp and then search for Asha", "Find Asha in WhatsApp")) {
             assertTrue(router.handle(stubContext, Utterance(command)).spoken.contains("chat with Asha"))
         }

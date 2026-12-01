@@ -20,6 +20,9 @@ Every row below becomes a unit-test case. Add rows before implementing a skill.
 | device | action(flashlight_on/off, vol_up/vol_down/vol_max/mute, open_app), arg? | |
 | media | action(next/previous/pause/resume/search), query?, app? | Search uses the original title and optionally a named music app. |
 | meta | action(private_on/private_off/stop/cancel) | |
+| capture | statement + reminder clause | statement + "remind me …"; one AM/PM question max; single confirm; writes via note + reminder |
+| personal_search | topic, mode(recall/ask) | pure-Kotlin keyword recall; ask-mode optionally uses matched excerpts only |
+| write_assist | op(rewrite/draft/cleanup), style?, text? | tool-free local drafts; never auto-sent; cleanup saves a new note after confirm |
 
 ## Cases
 | Utterance | Skill | Slots | Spoken reply (success) |
@@ -68,6 +71,21 @@ Every row below becomes a unit-test case. Add rows before implementing a skill.
 | play Adele in app My Player | media | action=search, query=Adele, app=My Player | same |
 | play | media | action=search, no query | "What would you like to play?" |
 | stop / cancel | meta | action=stop | silent stop |
+| the bike service is friday at ten remind me thursday evening to check the warranty | capture | statement + reminder clause | preview → yes → note + reminder saved |
+| the meeting is at ten remind me at nine to prepare | capture | ambiguous clock | "A.M. or P.M.?" (one question) → preview |
+| what did i say about the bike | personal_search | topic=bike, mode=recall | matched notes/reminders/memory with timestamps |
+| search my notes for warranty | personal_search | topic=warranty, mode=recall | matched entries |
+| ask my notes about the bike warranty | personal_search | topic=…, mode=ask | local answer from matched excerpts (model optional) |
+| rewrite this politely: send the report | write_assist | op=rewrite, style=politely | reviewable draft, nothing sent |
+| draft a short reply saying i will be late | write_assist | op=draft | reviewable draft, nothing sent |
+| clean up my last note | write_assist | op=cleanup | cleaned draft → confirm → saved as a NEW note |
+| save my home address as 12 mg road hyderabad | routine | kind=save_place, label=home | "Saved home." (address casing preserved) |
+| save place gym as anytime fitness kukatpally | routine | kind=save_place, label=gym | "Saved gym." |
+| take me home | navigate | destination=home → saved address | navigation to saved home; unsaved → save hint |
+| start my commute | routine | kind=commute | per-step keyPoints: navigation + music + ETA draft offer |
+| (commute ETA reply) priya | routine pending | contact name | SMS draft prepared for review — nothing sent |
+| focus mode for 25 minutes | routine | kind=focus, seconds=1500 | mute + timer, per-step status |
+| good night | routine | kind=bedtime | mute + torch off + next reminder |
 
 ## Negative / conflict cases (must NOT mis-route)
 | Utterance | Expected | Why |

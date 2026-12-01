@@ -69,6 +69,7 @@ import com.example.myassistant.BuildConfig
 import com.example.myassistant.core.InternetLookups
 import com.example.myassistant.core.ApprovalPrompt
 import com.example.myassistant.core.AssistantState
+import com.example.myassistant.skills.ToolPermission
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
@@ -108,6 +109,7 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     val internetLookups by viewModel.internetLookups.collectAsState()
     val transcript by viewModel.transcript.collectAsState()
     val history by viewModel.history.collectAsState()
+    val toolPolicies by viewModel.toolPolicies.collectAsState()
     val speechPreferences by viewModel.speechPreferences.collectAsState(initial = SpeechPreferences())
     val approval by viewModel.approval.collectAsState()
     val liveTranscript by viewModel.liveTranscript.collectAsState()
@@ -115,11 +117,22 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     val modelStatus by viewModel.modelStatus.collectAsState()
     val homeCity by viewModel.homeCity.collectAsState()
     val idleTimeoutMs by viewModel.idleTimeoutMs.collectAsState()
+    val preferredMusicApp by viewModel.preferredMusicApp.collectAsState()
 
     var activeTab by rememberSaveable { mutableStateOf(AssistantTab.HOME) }
     var showVoiceSettings by rememberSaveable { mutableStateOf(false) }
+    var showInterpreter by rememberSaveable { mutableStateOf(false) }
+    var showMemory by rememberSaveable { mutableStateOf(false) }
     if (showVoiceSettings) {
         VoiceSettingsScreen(viewModel) { showVoiceSettings = false }
+        return
+    }
+    if (showInterpreter) {
+        InterpreterScreen(onBack = { showInterpreter = false })
+        return
+    }
+    if (showMemory) {
+        MemoryScreen(viewModel) { showMemory = false }
         return
     }
 
@@ -140,6 +153,7 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                 internetLookups = internetLookups,
                 modelInstalled = anyModelInstalled,
                 onInternetLookupsChange = viewModel::setInternetLookups,
+                onOpenInterpreter = { showInterpreter = true },
             )
         },
         bottomBar = { PrototypeNavigation(activeTab) { activeTab = it } },
@@ -174,6 +188,11 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                     voiceSettingsEnabled = state == AssistantState.IDLE && approval == null && permission == null,
                     onVoiceSettings = { showVoiceSettings = true },
                     onIdleTimeoutChange = viewModel::setIdleTimeoutMs,
+                    toolPolicies = toolPolicies,
+                    onToolPolicyChange = viewModel::setToolPolicy,
+                    preferredMusicApp = preferredMusicApp,
+                    onPreferredMusicAppChange = viewModel::setPreferredMusicApp,
+                    onOpenMemory = { showMemory = true },
                 )
                 AssistantTab.MODEL -> ModelTabContent(
                     viewModel = viewModel,
@@ -222,6 +241,7 @@ private fun AssistantTopBar(
     internetLookups: InternetLookups,
     modelInstalled: Boolean,
     onInternetLookupsChange: (InternetLookups) -> Unit,
+    onOpenInterpreter: () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(color = colors.background) {
@@ -250,6 +270,7 @@ private fun AssistantTopBar(
                         )
                     }
                 }
+                TextButton(onClick = onOpenInterpreter) { Text("Interpreter", fontSize = 12.sp) }
                 InternetLookupsSetting(setting = internetLookups, onChange = onInternetLookupsChange)
             }
             HorizontalDivider(color = colors.outlineVariant)
@@ -552,14 +573,24 @@ private fun HistoryTabContent(entries: List<HistoryEntry>) {
     ) {
         item {
             Text("Action History", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
-            Text("This session records response types and times.", fontSize = 12.sp, color = colors.onSurfaceVariant)
+            Text("Saved on this phone. No note text, contacts, or queries are stored here.", fontSize = 12.sp, color = colors.onSurfaceVariant)
         }
-        if (entries.isEmpty()) item { Text("No activity this session.", color = colors.onSurfaceVariant) }
+        if (entries.isEmpty()) item { Text("No recorded actions yet.", color = colors.onSurfaceVariant) }
         items(entries) { entry ->
             PrototypeCard {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    OriginBadge(entry.origin)
+                    Text(
+                        entry.opType.replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() },
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                     Text(entry.time.format(timeFormat), fontSize = 11.sp, color = colors.onSurfaceVariant)
+                }
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Surface(color = colors.surfaceVariant, shape = RoundedCornerShape(8.dp)) {
+                        Text(entry.outcome, Modifier.padding(horizontal = 8.dp, vertical = 3.dp), fontSize = 10.sp, fontFamily = PrototypeMono)
+                    }
+                    if (entry.undone) Text("Undone", fontSize = 11.sp, color = colors.onSurfaceVariant)
                 }
             }
         }
@@ -589,9 +620,15 @@ private fun SettingsTabContent(
     voiceSettingsEnabled: Boolean,
     onVoiceSettings: () -> Unit,
     onIdleTimeoutChange: (Long) -> Unit,
+    toolPolicies: List<ToolPolicySetting>,
+    onToolPolicyChange: (String, ToolPermission) -> Unit,
+    preferredMusicApp: String = "",
+    onPreferredMusicAppChange: (String) -> Unit = {},
+    onOpenMemory: () -> Unit = {},
 ) {
     var cityDraft by remember(homeCity) { mutableStateOf(homeCity) }
     var rateDraft by remember(speechRate) { mutableStateOf(speechRate) }
+    var musicDraft by remember(preferredMusicApp) { mutableStateOf(preferredMusicApp) }
     val timeoutOptions = listOf(
         "5 min" to 5L * 60_000L,
         "10 min" to 10L * 60_000L,
@@ -626,6 +663,29 @@ private fun SettingsTabContent(
                     }
                 }
 
+                Text("Saved memory", style = MaterialTheme.typography.labelLarge)
+                OutlinedButton(onClick = onOpenMemory, modifier = Modifier.fillMaxWidth()) {
+                    Text("Manage saved memory")
+                }
+
+                Text("Preferred music app (commute / play)", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = musicDraft,
+                        onValueChange = { musicDraft = it.take(60) },
+                        modifier = Modifier.weight(1f),
+                        placeholder = { Text("e.g. Spotify") },
+                        singleLine = true,
+                    )
+                    Button(enabled = musicDraft.trim() != preferredMusicApp, onClick = { onPreferredMusicAppChange(musicDraft) }) {
+                        Text("Save")
+                    }
+                }
+
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("TTS Speech Rate", style = MaterialTheme.typography.labelLarge)
                     Text(String.format(java.util.Locale.ROOT, "%.1fx", rateDraft), fontFamily = PrototypeMono, fontSize = 12.sp)
@@ -651,18 +711,27 @@ private fun SettingsTabContent(
         }
         PrototypeCard {
             Text("TOOL POLICIES", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            listOf(
-                "Timer" to "AUTO RUN",
-                "Phone call" to "ASK FIRST",
-                "SMS" to "ANDROID REVIEW",
-                "Calendar event" to "ASK FIRST",
-                "Web lookup" to "CONSENT REQUIRED",
-            ).forEach { (tool, policy) ->
+            Text("Calls, messages, WhatsApp, and destructive clears always require review or can be disabled.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            toolPolicies.forEach { setting ->
                 HorizontalDivider()
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(tool, fontSize = 13.sp)
-                    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(8.dp)) {
-                        Text(policy, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), fontSize = 10.sp, fontFamily = PrototypeMono)
+                Text(setting.label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ToolPermission.entries.forEach { permission ->
+                        FilterChip(
+                            selected = setting.policy == permission,
+                            onClick = { onToolPolicyChange(setting.name, permission) },
+                            enabled = permission != ToolPermission.AUTO_RUN || !setting.safetyFloor,
+                            label = {
+                                Text(
+                                    when (permission) {
+                                        ToolPermission.AUTO_RUN -> "Auto"
+                                        ToolPermission.ASK_FIRST -> "Ask"
+                                        ToolPermission.DISABLED -> "Off"
+                                    },
+                                    fontSize = 10.sp,
+                                )
+                            },
+                        )
                     }
                 }
             }
@@ -791,6 +860,30 @@ private fun ModelTabContent(
                     if (run.output.isNotBlank()) {
                         HorizontalDivider()
                         Text(run.output, style = MaterialTheme.typography.bodyMedium)
+                    }
+            }
+
+            PrototypeCard {
+                    Text("GATE L — IMAGE INPUT", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Debug probe: does this bundle accept an image? Vision features stay disabled until it passes.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                    val gateL by viewModel.gateL.collectAsState()
+                    val gateLRunning by viewModel.gateLRunning.collectAsState()
+                    Button(
+                        onClick = viewModel::runGateL,
+                        enabled = !gateLRunning && state == AssistantState.IDLE && !permissionActive,
+                    ) { Text(if (gateLRunning) "Probing…" else "Run Gate L (image input)") }
+                    gateL?.let { verdict ->
+                        Text(
+                            verdict.headline,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (verdict.proceedWithVision) colors.secondary else colors.onSurfaceVariant,
+                        )
+                        Text(verdict.detail, style = MaterialTheme.typography.bodySmall)
                     }
             }
         }

@@ -58,16 +58,8 @@
             </intent-filter>
         </activity>
 
-        <service
-            android:name=".service.MediaAccessService"
-            android:exported="false"
-            android:label="@string/app_name"
-            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
-            <intent-filter>
-                <action android:name="android.service.notification.NotificationListenerService" />
-            </intent-filter>
-        </service>
-
+        <!-- Single notification listener: one Notification Access grant covers media sessions
+             (MediaSkill) and on-demand notification reading (NotificationSkill/WhatsAppReplySkill). -->
         <service
             android:name=".service.NotificationAccessService"
             android:exported="false"
@@ -120,7 +112,20 @@
             </intent-filter>
         </receiver>
 
-        <!-- T-056: ShareActivity (ACTION_SEND text/plain) -->
+        <!-- T-056: Share Sheet target for text/plain URLs or text. -->
+        <activity
+            android:name=".ui.ShareActivity"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.MyAssistant">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
         <!-- T-034: AssistantTileService, widget provider -->
     </application>
 </manifest>

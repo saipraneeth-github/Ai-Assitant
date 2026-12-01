@@ -37,6 +37,9 @@ class SettingsStore(private val context: Context) {
     val ttsVoice: Flow<String> = speechPreferences.map { it.voiceId }
     val geminiEnabled: Flow<Boolean> = context.settingsDataStore.data.map { it[GEMINI_ENABLED] ?: true }
 
+    /** Preferred music app for playback/search when no player is named (T-071). Empty = chooser. */
+    val preferredMusicApp: Flow<String> = context.settingsDataStore.data.map { it[PREFERRED_MUSIC_APP] ?: "" }
+
     /** Global LLM idle-unload timeout in ms (D11). Default 10 minutes. */
     val idleTimeoutMs: Flow<Long> = context.settingsDataStore.data.map { it[IDLE_TIMEOUT_MS] ?: DEFAULT_IDLE_TIMEOUT_MS }
 
@@ -53,6 +56,7 @@ class SettingsStore(private val context: Context) {
         }
     }
     suspend fun setGeminiEnabled(enabled: Boolean) = edit { it[GEMINI_ENABLED] = enabled }
+    suspend fun setPreferredMusicApp(app: String) = edit { it[PREFERRED_MUSIC_APP] = app.trim().take(60) }
     suspend fun setIdleTimeoutMs(ms: Long) = edit { it[IDLE_TIMEOUT_MS] = ms }
 
     private suspend fun edit(block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
@@ -70,6 +74,7 @@ class SettingsStore(private val context: Context) {
         private val SPEECH_LANGUAGE = stringPreferencesKey("speech_language")
         private val TTS_VOICE = stringPreferencesKey("tts_voice")
         private val GEMINI_ENABLED = booleanPreferencesKey("gemini_enabled")
+        private val PREFERRED_MUSIC_APP = stringPreferencesKey("preferred_music_app")
         private val IDLE_TIMEOUT_MS = longPreferencesKey("llm_idle_timeout_ms")
     }
 }

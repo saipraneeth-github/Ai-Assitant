@@ -65,6 +65,195 @@
 - UNVERIFIED / owner must check: <list>
 - Next: T-0YY
 
+### 2026-11-28: Wave 4 — Agent G (T-083/T-084/T-062) profile/memory, Gate L, release polish
+
+- Goal: Wave 4 / Agent G of `master_prompt_pending_tasks.md`, the final solo wave, stacked on Wave 3 (`3364db2`).
+- **T-083 (memory manager):** `PersonalMemoryStore` gains `all()` (file order), `replaceAt(index,text)`,
+  `deleteAt(index)` — all atomic temp-file moves, index-stable, newline-sanitized. New `ui/MemoryScreen.kt`
+  (view/add/edit/individual delete/confirmed clear-all), opened from Settings → "Manage saved memory";
+  ViewModel exposes `memoryEntries`/`memoryMessage` + add/edit/delete/clear/refresh. `personalMemoryStore`
+  made public in AppContainer. Encrypted-at-rest evaluation in `docs/STORAGE_SECURITY.md`:
+  EncryptedSharedPreferences deprecated → Keystore AES-GCM (file) or DataStore + Tink (structured);
+  no migration ships in v1 (app-private + allowBackup=false already). 7 unit tests.
+- **T-084 (Gate L + smart-home gate):** debug-only `llm/MultimodalGate.kt` probes image input via the
+  verified LiteRT-LM multimodal API (`Content.ImageFile` + `Contents.of`, `visionBackend`), builds a valid
+  test PNG with Android-safe Deflater+CRC32, classifies into `GateLOutcome`; pure `llm/GateL.kt` maps
+  outcome→verdict (only ACCEPTED enables vision). Model-tab "Run Gate L" button (debug only).
+  `data/SmartHomeGate.kt` validates a Home Assistant URL + long-lived token (local-host classification,
+  rejects non-local plain HTTP / short tokens), no AccessibilityService. Feasibility + verified HA REST API
+  in `docs/GATE_L_MULTIMODAL.md`. 11 unit tests. No vision or smart-home feature ships.
+- **T-062 (release polish):** README refreshed (Waves 1-3 features, keys incl. SEARCH_ENGINE_ID/BRAVE_API_KEY,
+  adb-push model, build/test/lint, privacy incl. RAM-only interpreter + memory manager). NOTICE audited to
+  map 100% of `libs.versions.toml` with a coverage checklist; added test-only androidx.test/ext+runner,
+  org.json (Public Domain), coroutines-test; build-time AGP/Kotlin/Room-compiler; side-loaded Gemma model
+  (Gemma Terms of Use, not redistributed). Fonts OFL already bundled.
+- Measured: **384/384 harness tests pass, run twice** (48 classes, 131 compiled files; +18 vs Wave 3).
+  Core boundary clean. Harness stubs extended (BuildConfig, LiteRT-LM Content/Contents/visionBackend/
+  sendMessage) and recompiled.
+- UNVERIFIED / owner must check: Gradle :app:testDebugUnitTest / assembleDebug / lintDebug (no Android SDK
+  here); MemoryScreen/AssistantScreen/AssistantViewModel/AppContainer/MultimodalGate not harness-compiled
+  (Compose/Android-bound) — inspection-only. On phone: memory add/edit/delete/clear persists across restart;
+  Gate L image-input result on the E2B bundle (record in docs/benchmarks.md); NOTICE vs actual dependency
+  tree. Encrypted storage + smart-home integration are owner-approved future slices, not enabled.
+- Next: owner phone acceptance + benchmarks sweep; v2 candidates only after sign-off (vision via Gate L,
+  calendar, encrypted storage, smart-home, wake-word spike).
+
+### 2026-11-28: Wave 3 — Agents D (be7aa0d), E (eac4b57), F (0cfe45d)
+
+- Goal: Wave 3 of `master_prompt_pending_tasks.md`, stacked on Agent C (`91f8474`). D ∥ E ∥ F.
+- **Agent D (T-072/073/077):** `CaptureSkill` (multi-clause note+reminder; deterministic Kotlin split
+  first, Gemma JSON accepted only if verbatim + locally re-parsed, one A.M./P.M. question,
+  preview+Confirm gate), `PersonalSearchSkill` (local Room keyword recall top-5 with source+date,
+  Gemma answer over ≤1500-char excerpts, deterministic fallback), `WriteAssistSkill` (rewrite/draft/
+  cleanup-last-note; cleanup saves a NEW note after Confirm, drafts never sent). SkillRouter isCapture
+  bypass; ToolPolicyStore +3 rows (31). BriefingSkill left unchanged — existing weather approval gate
+  covers the briefing acceptance. 24 unit tests.
+- **Agent E (T-079):** `LocalTranslator` (translation-only prompt preserving names/prices/dates/negation,
+  sanitizes labels/fences/quotes, 25s timeout, ModelMissing before engine load), `InterpreterSession`
+  (strict capture→translate→speak serialization; mic never listens while speaking; Stop cancels
+  STT/LLM/TTS; Retry; Type-instead; missing-offline-voice banner still shows the translation; RAM-only
+  turns discarded on Clear/dispose), Interpreter screen (two 96dp speaker buttons, pair selector,
+  transcript, banners) + top-bar entry; `AndroidSttEngine.listenIn(locale)` / `AndroidTtsEngine.speakIn`.
+  SpeechPreferences deliberately unchanged (InterpreterLanguage carries en-IN/te-IN tags). 16 unit tests.
+- **Agent F (T-074/071/078):** `PlacesStore` (DataStore) + pure `PlacesCodec` (home/work/custom labels,
+  casing preserved); NavigationSkill resolves saved labels ("take me home"), guides save when missing;
+  commute routine with per-step keyPoints (navigation to work + preferred music + ETA draft offer);
+  ETA draft only prepared after the user names a contact, never auto-sent; `SettingsStore.preferredMusicApp`
+  + Settings field, MediaSkill uses it when no player named; shared `TimeFormat`. Feasibility doc
+  `docs/CAR_AND_HANDSFREE.md`: steering-wheel/Bluetooth VOICE_COMMAND routing, ROLE_ASSISTANT
+  (VoiceInteractionService) feasibility, Android 14-16 microphone FGS rules, battery estimate,
+  sherpa-onnx (Apache-2.0, 5.4 MB int8) vs openWakeWord (code Apache-2.0, models CC BY-NC-SA —
+  non-commercial blocker) comparison. Wake word stays opt-in OFF; no native binary added. 17 unit tests.
+- Measured: **366/366 harness tests pass, run twice** (45 classes, 125 compiled files). Core boundary
+  clean (no outward imports). Commits: D `be7aa0d`, E `eac4b57`, F `0cfe45d` (+ this docs commit).
+- UNVERIFIED / owner must check: Gradle :app:testDebugUnitTest / assembleDebug / lintDebug (no Android
+  SDK here); AppContainer/WebSkill/MainActivity/ShareActivity/PrivatePageFetcher/ReadabilityExtractor/
+  InterpreterScreen/InterpreterViewModel not harness-compiled (okhttp/Compose deps); Agent E voice-engine
+  + AppContainer edits inspection-only. On phone: five-turn offline interpreter (names/prices/dates/
+  negation, Stop/Retry/Clear), capture preview+confirm, personal recall, commute partial-failure
+  reporting, ETA draft review, preferred music launch, car steering-wheel routing. Room 2.json hash
+  still UNVERIFIED vs KSP (no schema change in Wave 3). Private-search key choice [HUMAN] still open.
+- Next: owner phone acceptance + benchmarks; then v2 candidates (vision Gate L, calendar, wake-word spike
+  only after owner sign-off).
+
+### 2026-11-28: Agent B (Wave 2) — T-081 Room v2 action log, transactional undo, persisted tool policies
+
+- Goal: Wave 2 / Agent B of `master_prompt_pending_tasks.md`, stacked on Agent A (`733302a`).
+- Done: `AppDatabase` v2 with explicit `MIGRATION_1_2` (no destructive fallback) adding
+  `action_log(id, opType, timestampMs, outcome, targetTable, targetRowId, undone)` — strictly
+  PII-free (op/outcome/table names + row ids only) — and `tool_policies(toolName, policy)`.
+  Note/reminder creation runs in `database.withTransaction`, logging the stable `targetRowId`;
+  reminder scheduling failure rolls the row back. `UndoSkill` ("undo", "undo that",
+  "undo (my) last action") deletes the latest non-undone assistant-owned note/reminder by row id,
+  cancels the reminder's AlarmManager PendingIntent, and marks the log row undone.
+  `ToolPolicyStore` persists AUTO_RUN/ASK_FIRST/DISABLED overrides with an immutable safety floor
+  (`call`, `send_sms_draft`, `create_calendar_event`, `whatsapp`, `whatsapp_reply`, `clear_list`,
+  `clear_memory` — AUTO_RUN clamps to ASK_FIRST). Every skill is wrapped in `PolicyEnforcedSkill`;
+  `LocalToolRegistry`/`LocalIntentFallback`/`CalculatorSkill` consult the same store. History and
+  Tool Policies UI sections now read real Room DAOs (Flow-backed), with Auto disabled on
+  safety-floor rows. `UnitConvertSkill` answers 16 tested phrases offline
+  ("Convert 10 km to miles" → "10 kilometers is 6.21 miles.").
+- Files: `data/{ActionLogEntity,ToolPolicyEntity,AppDatabase}.kt`,
+  `skills/{ToolPolicyStore,PolicyEnforcedSkill,UndoSkill,NotesSkill,ReminderSkill,LocalToolRegistry,LocalIntentFallback,CalculatorSkill}.kt`,
+  `AppContainer.kt`, `ui/{AssistantViewModel,AssistantScreen}.kt`,
+  `app/schemas/com.example.myassistant.data.AppDatabase/2.json`,
+  `app/src/androidTest/.../data/MigrationTest.kt` (raw-SQL v1→v2; no room-testing dependency),
+  tests `data/ActionLogSchemaTest.kt`, `skills/{ToolPolicyStoreTest,UndoSkillTest,UnitConvertSkillTest}.kt`.
+- Gradle/manifest/schema: Room schema v1→v2 (additive CREATE TABLEs only; notes/list_items/reminders
+  untouched); no new dependencies; no manifest change.
+- Measured: harness **295/295 JVM tests pass, twice** (35 classes) at commit `c8c3f36`.
+  v2 schema identityHash computed with the exact Room algorithm (recovered from androidx room3
+  sources; v1 hash reproduced bit-for-bit as a cross-check): `9a4b1c5b1b2294751a8f2834a45235e3`.
+- Decisions: instrumented migration test uses `openOrCreateDatabase` + `PRAGMA user_version = 1`
+  + v1 identity-hash insert instead of adding `androidx.room:room-testing` (owner approval rule).
+- UNVERIFIED / owner must check: Gradle build/unit/lint; KSP's own `2.json` hash vs the computed
+  one; on-phone v1→v2 migration preserving data; "Note buy coffee" → "Undo my last action" →
+  "Read my notes"; reminder undo cancelling a live alarm; policy chips persisting across restart.
+- Next: Agent C (T-055/056/057), then Wave 3 (D ∥ E  F).
+
+### 2026-11-28: Agent C (Wave 2) — T-055/056/057 PrivatePipeline, Share target, clipboard summarize
+
+- Goal: Wave 2 / Agent C of `master_prompt_pending_tasks.md`, stacked on Agent B (`c8c3f36`).
+- Done: `web/PrivatePipeline.kt` — `summarizeUrl(url, onStreamTts)`, `summarizeText`,
+  `answer(query)` / `answer(query, hits)`. `preload()` fires immediately on intent match (before
+  fetch); a 3,000 ms watchdog speaks "Working on it." via TtsEngine and is cancelled on first
+  token/error/completion; fetch has an 8 s timeout (`PrivatePageFetcher`: Proxy.NO_PROXY +
+  public-DNS filter, no redirects, ReadabilityExtractor); TextRank ranks sentences within
+  `maxPromptTokens` (default 800, ~4 chars/token estimate) in original order; PROMPTS §2 prompt →
+  `ModelManager.llm.generateStream` → `speakStream` + `SummaryStreamParser`; returns
+  `AssistantResponse(spoken="", display=summary, keyPoints, sources)`. Empty summary → one format
+  retry → speak/display top-2 TextRank sentences; engine exceptions take the same fallback;
+  missing model → install hint (direct summarize) or snippet cards (web answer). Zero
+  GeminiGroundedSearch references (structural: the pipeline only receives the private search
+  chain + page fetcher). `WebSkill` gains `privateSynthesis`: after the user approves a private
+  provider query, hits + installed model → local synthesis with sources; otherwise the existing
+  snippet cards; Wikipedia/Gemini paths untouched. `ui/ShareActivity.kt` + manifest
+  `ACTION_SEND`/`text/plain` filter summarizes shared URLs/text with streaming speech and a
+  scrollable result card. `ClipboardSummarizeSkill` ("summarize (the) clipboard" /
+  "summarize what I copied", both spellings) reads ClipboardManager only while MainActivity has
+  window focus (`onWindowFocusChanged`/`onPause` → `AppContainer.setClipboardFocused`), rejects
+  indirect utterances, and handles an empty clipboard.
+- Files: `web/{PrivatePipeline,PrivatePageFetcher,Article}.kt` (Article moved out of
+  `ReadabilityExtractor.kt`), `skills/{ClipboardSummarizeSkill,WebSkill}.kt`, `ui/ShareActivity.kt`,
+  `ui/MainActivity.kt`, `AppContainer.kt`, `AndroidManifest.xml`,
+  tests `web/PrivatePipelineTest.kt` (8) + `skills/ClipboardSummarizeSkillTest.kt` (6).
+- Gradle/manifest/schema: one new exported `<activity>` with the SEND filter; no new dependencies;
+  no Room change; no SpeechSession/WhatsAppSkill change.
+- Measured: harness **309/309 JVM tests pass, twice** (37 classes, 107 files). New FakeLlmEngine
+  tests cover preload-before-fetch ordering, watchdog fires at 3 s on a slow fetch and stays
+  silent on a fast first token, retry-then-success, retry-then-TextRank fallback, engine-throw
+  fallback, model-missing paths, and single-search synthesis (no second provider call).
+- Decisions: retry uses a stricter format reminder (LlmEngine has no temperature knob);
+  `privateSynthesis` runs inside WebSkill's existing approval block so consent still gates the
+  network; clipboard reads are foreground-focus-gated per Android 12+ restrictions.
+- UNVERIFIED / owner must check: Gradle build/unit/lint (ShareActivity/AppContainer/MainActivity
+  are Compose/okhttp-bound, outside the JVM harness); Share Sheet from Chrome on the iQOO 12 —
+  first spoken sentence before generation completes (<20 s target); clipboard summarize with
+  focus/empty cases; private-provider synthesis with a real key; watchdog audibility vs TTS queue.
+- Next: Wave 3 — Agent D (T-072/073/077) ∥ Agent E (T-079) ∥ Agent F (T-074/071/078).
+
+### 2026-11-28: Agent A — voice/WhatsApp reliability + architecture hygiene (Arena sandbox)
+
+- Goal: finish Wave 1 / Agent A of `master_prompt_pending_tasks.md` on top of `origin/main`
+  (`073b607`). Synced the branch to main first (`git reset --hard origin/main`); the earlier
+  uncommitted review-handoff note was discarded by that sync.
+- Done (hygiene): removed the `core → nlu` boundary violation. `core/SkillRouter.kt` no longer
+  imports `nlu.WhatsAppParser`; it takes an injected `isCombinedSearch: (String) -> Boolean`
+  (default `{ false }`), wired in `AppContainer.kt` as `WhatsAppParser::isCombinedSearch`.
+  Merged the duplicate `NotificationListenerService`: deleted `service/MediaAccessService.kt`,
+  repointed `skills/MediaSkill.kt` to `NotificationAccessService`, and removed the second manifest
+  `<service>` block. Android Settings now shows a single Notification Access entry.
+- Done (WhatsApp reliability): added `localNumberToE164(raw, countryIso)` fallback used when
+  `PhoneNumberUtils.formatNumberToE164` returns null — handles a leading `+`, the `00` prefix, a
+  single trunk `0`, spaces/dashes/parentheses, and a 40-country calling-code map (e.g. `+91` for a
+  bare 10-digit Indian number). `openWhatsApp` now tries `whatsapp://send?phone=…&text=…`, then
+  `https://api.whatsapp.com/send?…`, then `https://wa.me/…`, each across `com.whatsapp` and
+  `com.whatsapp.w4b`, returning on the first that launches. `<queries>` already declared both
+  packages upstream.
+- Verified, not rewritten (already shipped via T-087x): speech silence constants (3500/2500 ms),
+  inter-segment joining wait (3000 ms), 60 s normal-turn cap, `SttEngine.finishListening()` →
+  `SpeechSession.finishNow()` → Send button, and the TTS `setLanguage` offline-voice fallback.
+  Note: upstream `SpeechSessionTest` deliberately treats a partial-only outer timeout as
+  `TIMEOUT` (no auto-submit of unfinished speech); the captured transcript is submitted via the
+  explicit Send/`finishNow()` control instead. Kept that merged behavior to preserve those tests.
+- Files: `core/SkillRouter.kt`, `AppContainer.kt`, `service/MediaAccessService.kt` (deleted),
+  `service/NotificationAccessService.kt`, `skills/MediaSkill.kt`, `skills/WhatsAppSkill.kt`,
+  `AndroidManifest.xml`, `skills/PersonalCommandsTest.kt`, and new `skills/WhatsAppNumberTest.kt`.
+- Gradle/manifest/schema: no new dependencies; no Room schema change (`AppDatabase` stays v1);
+  manifest lost one duplicate listener `<service>` (no permission changes).
+- Measured: standalone Kotlin 2.4.21 harness — **287/287 JVM tests pass, twice** (31 classes),
+  including the new `WhatsAppNumberTest` (E.164 fallback + launch-chain order/failure) and the
+  existing `SpeechSessionTest`, `OrchestratorTest`, `PersonalCommandsTest`, `WhatsAppReplyTest`.
+  `core` boundary grep clean; exactly one `NotificationListenerService` in the manifest.
+- Decisions: respected the owner's merged speech-timeout semantics rather than the older plan
+  prose; scoped strictly to Agent A owned files (no Room, no PrivatePipeline, no new tabs).
+- UNVERIFIED / owner must check: real `:app:assembleDebug` / `:app:testDebugUnitTest` /
+  `:app:lintDebug` (no Android SDK/Gradle in this sandbox); 2.5 s mid-sentence pause without
+  cut-off; tap Send mid-dictation; a WhatsApp draft to an Indian 10-digit contact via each launch
+  scheme on FuntouchOS; single Notification Access grant covering media + notification reading.
+- Next: Wave 2 — Agent B (`T-081` Room v2 + undo + policies) ∥ Agent C (`T-055/056/057`
+  PrivatePipeline + Share + clipboard).
+
 ### 2026-12-01: T-087b Voice, WhatsApp, and features patch review
 
 - Integrated the local `myassistant-voice-whatsapp-and-features.patch`. Speech stitches through a

@@ -12,9 +12,6 @@ import okhttp3.Request
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 
-/** A fetched and extracted article (T-053). [text] is plain text with no HTML markup. */
-data class Article(val url: String, val title: String, val text: String)
-
 /**
  * Fetches a page and extracts the article body (T-053):
  * OkHttp (browser UA, 8 s connect/read timeouts, 2 MB cap, follows redirects)

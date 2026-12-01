@@ -15,7 +15,9 @@ import com.example.myassistant.nlu.NavigationParser
  * Opens turn-by-turn navigation (T-027). Tries the Google Maps navigation URI first, then falls
  * back to a generic geo: search that any maps app can handle.
  */
-class NavigationSkill : Skill {
+class NavigationSkill(
+    private val resolvePlace: suspend (String) -> String? = { null },
+) : Skill {
     override val id = "navigate"
 
     override fun match(utterance: Utterance): Match? {
@@ -24,7 +26,15 @@ class NavigationSkill : Skill {
     }
 
     override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match): AssistantResponse {
-        val destination = match.slots.getValue("destination")
+        val requested = match.slots.getValue("destination")
+        val label = requested.lowercase().trim()
+        // Saved destinations (T-074): "take me home" / "navigate to work" / custom labels.
+        val destination = resolvePlace(label) ?: requested
+        if (label in setOf("home", "work") && destination == requested) {
+            return AssistantResponse(
+                "Save your $label address first: say \"save my $label address as …\", then ask again.",
+            )
+        }
         val encoded = Uri.encode(destination)
         val flags = Intent.FLAG_ACTIVITY_NEW_TASK
 

@@ -13,17 +13,26 @@ import com.example.myassistant.core.LlmException
 import com.example.myassistant.core.Source
 import com.example.myassistant.core.SpeechPreferences
 import com.example.myassistant.data.SettingsStore
+import com.example.myassistant.skills.ToolPermission
+import com.example.myassistant.skills.ToolPolicyCatalog
+import com.example.myassistant.skills.ToolPolicyStore
+import com.example.myassistant.llm.GateL
+import com.example.myassistant.llm.GateLVerdict
 import com.example.myassistant.llm.ModelCatalog
 import com.example.myassistant.llm.ModelInfo
+import com.example.myassistant.llm.MultimodalGate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.Instant
 import java.time.LocalTime
+import java.time.ZoneId
 import kotlin.time.TimeSource
 
 /** One line in the debug model-status list (T-051): "Model installed: yes/no". */
@@ -50,7 +59,17 @@ data class TranscriptEntry(
     enum class Kind { HEARD, RESPONDED }
 }
 
-data class HistoryEntry(val origin: AnswerOrigin, val time: LocalTime)
+data class HistoryEntry(val opType: String, val time: LocalTime, val outcome: String, val undone: Boolean)
+
+/** One saved memory in the manager UI (T-083). [index] is the stable file-order id. */
+data class MemoryEntry(val index: Int, val text: String)
+
+data class ToolPolicySetting(
+    val name: String,
+    val label: String,
+    val policy: ToolPermission,
+    val safetyFloor: Boolean,
+)
 
 class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
@@ -72,11 +91,138 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
     val idleTimeoutMs: StateFlow<Long> = container.settings.idleTimeoutMs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SettingsStore.DEFAULT_IDLE_TIMEOUT_MS)
+    val preferredMusicApp: StateFlow<String> = container.settings.preferredMusicApp
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+
+    fun setPreferredMusicApp(app: String) {
+        viewModelScope.launch { container.settings.setPreferredMusicApp(app) }
+    }
+
+    // --- Saved-memory manager (T-083) ---------------------------------------------------------
+    private val _memoryEntries = MutableStateFlow<List<MemoryEntry>>(emptyList())
+    val memoryEntries: StateFlow<List<MemoryEntry>> = _memoryEntries
+    private val _memoryMessage = MutableStateFlow<String?>(null)
+    val memoryMessage: StateFlow<String?> = _memoryMessage
+
+    fun refreshMemory() {
+        viewModelScope.launch {
+            _memoryEntries.value = try {
+                container.personalMemoryStore.all().mapIndexed { index, text -> MemoryEntry(index, text) }
+            } catch (_: Exception) {
+                _memoryMessage.value = "I couldn't read your saved memory."
+                emptyList()
+            }
+        }
+    }
+
+    fun addMemory(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                container.personalMemoryStore.remember(clean)
+                refreshMemory()
+            } catch (_: Exception) {
+                _memoryMessage.value = "I couldn't save that memory."
+            }
+        }
+    }
+
+    fun editMemory(index: Int, text: String) {
+        viewModelScope.launch {
+            val ok = try {
+                container.personalMemoryStore.replaceAt(index, text)
+            } catch (_: Exception) {
+                false
+            }
+            if (!ok) _memoryMessage.value = "I couldn't update that memory."
+            refreshMemory()
+        }
+    }
+
+    fun deleteMemory(index: Int) {
+        viewModelScope.launch {
+            try {
+                container.personalMemoryStore.deleteAt(index)
+            } catch (_: Exception) {
+                _memoryMessage.value = "I couldn't delete that memory."
+            }
+            refreshMemory()
+        }
+    }
+
+    fun clearMemory() {
+        viewModelScope.launch {
+            try {
+                container.personalMemoryStore.clear()
+            } catch (_: Exception) {
+                _memoryMessage.value = "I couldn't clear your saved memory."
+            }
+            refreshMemory()
+        }
+    }
+
+    fun dismissMemoryMessage() { _memoryMessage.value = null }
+
+    // --- Gate L multimodal feasibility probe (T-084, debug-only) ------------------------------
+    private val _gateL = MutableStateFlow<GateLVerdict?>(null)
+    val gateL: StateFlow<GateLVerdict?> = _gateL
+    private val _gateLRunning = MutableStateFlow(false)
+    val gateLRunning: StateFlow<Boolean> = _gateLRunning
+    val gateLAvailable: Boolean get() = MultimodalGate.isAvailable()
+
+    fun runGateL() {
+        if (!gateLAvailable || _gateLRunning.value) return
+        viewModelScope.launch {
+            _gateLRunning.value = true
+            try {
+                val manager = container.modelManager
+                val outcome = MultimodalGate.probe(
+                    manager.modelFile(manager.active),
+                    getApplication<Application>().cacheDir,
+                )
+                _gateL.value = GateL.interpret(outcome)
+            } catch (_: Exception) {
+                _gateL.value = GateL.interpret(com.example.myassistant.llm.GateLOutcome.MODEL_ERROR)
+            } finally {
+                _gateLRunning.value = false
+            }
+        }
+    }
 
     private val _transcript = MutableStateFlow<List<TranscriptEntry>>(emptyList())
     val transcript: StateFlow<List<TranscriptEntry>> = _transcript
-    private val _history = MutableStateFlow<List<HistoryEntry>>(emptyList())
-    val history: StateFlow<List<HistoryEntry>> = _history
+
+    /** PII-free action history persisted in Room (T-081), not an in-memory response list. */
+    val history: StateFlow<List<HistoryEntry>> = container.database.actionLogDao().observeLatest(50)
+        .map { rows ->
+            rows.map { row ->
+                HistoryEntry(
+                    opType = row.opType,
+                    time = LocalTime.ofInstant(Instant.ofEpochMilli(row.timestampMs), ZoneId.systemDefault()),
+                    outcome = row.outcome,
+                    undone = row.undone,
+                )
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val toolPolicies: StateFlow<List<ToolPolicySetting>> = container.toolPolicyStore.observeAll()
+        .map { overrides ->
+            val byName = overrides.associateBy { it.toolName }
+            ToolPolicyCatalog.all.map { definition ->
+                val saved = byName[definition.name]?.policy?.let(ToolPolicyStore::parse)
+                val policy = ToolPolicyStore.clamp(definition.name, saved ?: definition.default)
+                ToolPolicySetting(definition.name, definition.label, policy, definition.name in ToolPolicyStore.SAFETY_FLOOR)
+            }
+        }
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            ToolPolicyCatalog.all.map {
+                ToolPolicySetting(it.name, it.label, it.default, it.name in ToolPolicyStore.SAFETY_FLOOR)
+            },
+        )
 
     /** Non-null while the UI should request this permission (T-013). */
     private val _permissionRequest = MutableStateFlow<String?>(null)
@@ -169,9 +315,6 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
                                 origin = response.origin,
                             ),
                         )
-                        if (response.pending == null && response.needsPermission == null) {
-                            _history.value = (listOf(HistoryEntry(response.origin, LocalTime.now())) + _history.value).take(50)
-                        }
                     }
                     is AssistantEvent.PermissionNeeded ->
                         _permissionRequest.value = event.permission
@@ -202,6 +345,10 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setIdleTimeoutMs(timeoutMs: Long) {
         viewModelScope.launch { container.settings.setIdleTimeoutMs(timeoutMs) }
+    }
+
+    fun setToolPolicy(name: String, policy: ToolPermission) {
+        viewModelScope.launch { container.toolPolicyStore.set(name, policy) }
     }
 
     /** Forward the result to the turn that requested the permission. */

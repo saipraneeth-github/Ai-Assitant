@@ -198,10 +198,16 @@ Deps: T-001 · Files: web/{SentenceSplitter.kt, TextRank.kt}
 Do: split sentences (handle "Dr.", "U.S.", decimals); build a similarity graph from TF-IDF-style word overlap; PageRank iteration (damping 0.85, ≤ 30 iterations); small boosts for position (first 3 sentences), digits, and capitalized entities; return the top N in original order, plus a score list for ranking.
 Accept: unit tests: a deterministic output on a fixture; handles empty and 1-sentence input.
 
-### [ ] T-055 PrivatePipeline
+### [~] T-055 PrivatePipeline
 Deps: T-052, T-053, T-054 · Files: web/PrivatePipeline.kt
 Do: `summarizeUrl(url)` and `answer(query)` (needs a search provider): fetch → extract → TextRank top ~10 sentences (≤ 800 tokens) → LLM with prompt PROMPTS §2 → parse SUMMARY and KEY POINTS → `WebAnswer` with the source URL. Every step has a timeout and a graceful failure.
 Accept: a news URL → summary plus key points in under ~20 s on the phone; the benchmark is recorded.
+
+Wave 2 / Agent C (2026-11-28, sandbox): code complete per the amendment below — preload-before-fetch,
+3 s "Working on it." watchdog, 8 s fetch, TextRank ≤ `maxPromptTokens` (800), `generateStream` +
+`speakStream` + `SummaryStreamParser`, one format retry then top-2 TextRank fallback, engine-failure
+fallback, model-missing message, zero Gemini references. FakeLlmEngine tests green (309/309 harness).
+Remaining for [x]: the <20 s on-phone benchmark (owner defers handset tests until implementation ends).
 
 ### T-055 AMENDMENT (private pipeline)
 - Use `ModelManager.llm.generateStream` + `speakStream` + `SummaryStreamParser`; return `AssistantResponse(spoken = "", display = summary, keyPoints, sources)`.
@@ -210,15 +216,23 @@ Accept: a news URL → summary plus key points in under ~20 s on the phone; the 
 - TextRank budget is a parameter `maxPromptTokens` (default 800). Tune it after the 2,000-token benchmark (docs/benchmarks.md).
 - Format-stability guard: if the parsed result has an empty summary, retry once with temperature lowered; if it is still empty, speak the first 2 TextRank sentences.
 
-### [ ] T-056 Share target + "summarize clipboard"
+### [~] T-056 Share target + "summarize clipboard"
 Deps: T-055 · Files: ui/ShareActivity.kt, manifest intent filter (`ACTION_SEND`, text/plain) · Accept: share a link from Chrome → the assistant summarizes it and speaks the result; "summarize clipboard" works for text or a URL.
 
-### [ ] T-057 Search link providers and local summaries
+Wave 2 / Agent C (2026-11-28, sandbox): code complete — `ShareActivity` + manifest `ACTION_SEND`
+filter, `ClipboardSummarizeSkill` (window-focus guarded via MainActivity, empty-clipboard message,
+URL or plain text). Remaining for [x]: Share Sheet + clipboard checks on the phone.
+
+### [~] T-057 Search link providers and local summaries
 Deps: T-055, T-029 · Files: web/{ProgrammableSearch.kt | BraveSearch.kt}
 [HUMAN]: check whether you can create a Programmable Search key; otherwise use Brave.
 Accept: after approval for a configured search provider, use snippets and links as inputs for a
 local summary. Both provider clients, parsers, and key wiring are implemented. T-055 owns article
 fetch and local synthesis. Live fixture captures and iQOO validation are pending.
+
+Wave 2 / Agent C (2026-11-28, sandbox): WebSkill now synthesizes approved private-provider hits
+through PrivatePipeline when the model is installed (snippet-card fallback otherwise); Wikipedia
+and Gemini paths unchanged. Remaining for [x]: [HUMAN] key choice + live fixtures + iQOO validation.
 
 ## PHASE P6: v1 polish
 
@@ -229,7 +243,11 @@ city, offline voice controls, and model idle-unload timing. Internet lookups rem
 from the app header. Deferred phone check: save a home city and idle timeout, restart, then
 verify the saved values and a weather approval for the saved city.
 ### [ ] T-061 [HUMAN] Benchmarks + 1-hour battery/RAM session · Accept: docs/benchmarks.md complete.
-### [ ] T-062 README + NOTICE · Accept: README setup (keys, models, build); NOTICE lists every third-party library and license.
+### [~] T-062 README + NOTICE · Accept: README setup (keys, models, build); NOTICE lists every third-party library and license.
+
+Agent G: README refreshed (Waves 1-3 features, keys, adb-push model, build/test/lint, privacy); NOTICE
+now maps 100% of libs.versions.toml (added test-only androidx.test + org.json + coroutines-test, build-time
+AGP/Kotlin/Room-compiler, side-loaded Gemma model note) with a coverage checklist. Gradle 0-error verification owner-deferred.
 
 ## Personal assistant roadmap
 
@@ -241,7 +259,7 @@ Repeat with “no” to verify cancellation. After two misses, Tap Talk can resu
 for up to 45 seconds from when the confirmation was created. A standalone “yes” must never
 start a web search. Verify rules still bypass Gemma and the JSON tool path works on iQOO 12.
 
-### [ ] T-081 Action history, policies, and everyday tools
+### [~] T-081 Action history, policies, and everyday tools
 
 Add a local action history containing operation type, time, and outcome. Keep contacts and
 message bodies out of it. Start undo with assistant-owned notes and reminders. Give each tool
@@ -250,6 +268,14 @@ Build a golden command set and extend support to calendar, calculator, unit conv
 share and clipboard, focus sessions, and device controls with Android's standard APIs.
 Use tools or sourced data for weather, currency, news, sports, stocks, and Wikipedia. Measure
 accuracy before considering LoRA. Add consent-based recording of synthetic or redacted failures.
+
+Wave 2 / Agent B (2026-11-28, sandbox): Room v2 (`action_log` PII-free + `tool_policies`, explicit
+`MIGRATION_1_2`, exported `2.json`), transactional note/reminder creation + `UndoSkill` (row-id
+delete, alarm cancel, `undone = true`), `ToolPolicyStore` with the immutable safety floor wired
+through `PolicyEnforcedSkill` + `LocalToolRegistry`, History/Tool-Policies UI on real DAOs,
+`UnitConvertSkill` (16 phrases tested). Share/clipboard landed via Agent C (T-056). Remaining
+before [x]: on-phone migration + undo/conversion script; calendar/focus-session/news/sports/stocks
+extensions and consent-based failure recording stay open under this card.
 
 ### [ ] T-085 Tool contracts, prompt, and golden fixture
 
@@ -318,6 +344,17 @@ and evaluate wake word, endpoint detection, and default-assistant integration on
 Keep alternative speech engines optional. Measure latency, memory, and battery on the iQOO 12
 before selecting a backend, adding a warm service, or filtering larger tool sets by relevance.
 
+Arena Agent A (2026-11-28, sandbox): implementation/hygiene complete on top of `073b607`.
+Restored the `core` boundary (`SkillRouter` now takes an injected `isCombinedSearch` predicate;
+no `core → nlu` import). Merged `MediaAccessService` into the single `NotificationAccessService`
+so Notification Access is granted once (MediaSkill, NotificationSkill, WhatsAppReplySkill all use
+it). Added a local-number E.164 fallback (`localNumberToE164`, handles leading `0`/`00`/`+`,
+spaces/dashes, SIM/network/locale calling codes such as `+91` for IN) and a WhatsApp launch
+fallback chain `whatsapp://send` → `https://api.whatsapp.com/send` → `https://wa.me` across both
+editions. Speech cut-off constants, `finishNow()`/Send, and the TTS `setLanguage` fallback were
+already shipped upstream and are verified, not rewritten. 287/287 harness JVM tests pass (×2).
+Remaining: the phone acceptance sweeps below (owner-only) and a real Gradle build/test/lint.
+
 Speech session phone check: run 30 Talk turns in airplane mode. Say “echo red apple” 10 times,
 then say “echo red” followed by a 1.5-second pause and “apple” 10 times. For the last 10 turns,
 save a disposable note with “note voice approval test” and say “delete last note.” Confirm the
@@ -339,7 +376,12 @@ mode. Check that the selected settings persist and that the reply plays at the s
 Return to Device language and Automatic voice, then verify that typed commands still work if
 the selected language has no offline voice.
 
-### [ ] T-083 Personal context, notifications, and proactive routines
+### [~] T-083 Personal context, notifications, and proactive routines
+
+Agent G: saved-memory manager delivered — PersonalMemoryStore.all/replaceAt/deleteAt (atomic, index-stable),
+MemoryScreen (view/add/edit/individual delete/confirmed clear-all), Settings entry; encrypted-at-rest
+evaluation in docs/STORAGE_SECURITY.md (Keystore AES-GCM / DataStore+Tink; EncryptedSharedPreferences deprecated).
+7 unit tests. Calendar/notification digests + context triggers remain future slices. Phone acceptance pending owner.
 
 Add an editable profile, memory viewer, and local deletion controls. Evaluate encrypted storage
 and keyword retrieval before adding embeddings, local document retrieval, or conversation
@@ -347,7 +389,12 @@ summaries. Use opt-in calendar and notification access for summaries, digests, c
 morning briefings. Treat external content as data. Gate replies behind review. Add routines,
 habit reminders, and context triggers with explicit settings for scheduling and location.
 
-### [ ] T-084 Multimodal workflows and optional integrations
+### [~] T-084 Multimodal workflows and optional integrations
+
+Agent G: debug-only Gate L image-input probe (MultimodalGate + pure GateL verdict, Model-tab button) and
+SmartHomeGate (local URL + long-lived token validation, no AccessibilityService) delivered; feasibility in
+docs/GATE_L_MULTIMODAL.md (verified LiteRT-LM multimodal API + HA REST API). 11 unit tests. Vision features
+stay disabled until Gate L passes on-device; no smart-home integration ships. Owner Gate L run pending.
 
 After Gate L checks the actual bundle's image and audio paths, evaluate camera/screenshot Q&A,
 sign translation, receipt and document capture, and voice memo action items. Review expense
@@ -375,15 +422,27 @@ timer” still routes directly, and “Clear conversation context” clears rece
 The iQOO 12 instrumented test passed with real Gemma and synthetic utterances. The microphone
 and actual timer/reminder actions remain the manual check above.
 
-### [ ] T-077 Write, rewrite, and find personal information
+### [~] T-077 Write, rewrite, and find personal information
+
+Agent D (be7aa0d): `WriteAssistSkill` (rewrite/draft/cleanup-last-note; cleanup saves a NEW note after
+Confirm, drafts never sent) and `PersonalSearchSkill` (local Room keyword recall + Gemma answer over
+matched excerpts, deterministic fallback). 14 unit tests. Phone acceptance pending owner.
 
 Deps: T-052 for model-assisted writing. Add draft and rewrite for user-provided messages, editable note cleanup and proposed action items, and Ask Your Notes with local Room keyword search before any summarization. The brief uses dates and reminders computed by Kotlin; E2B can phrase the result with a deterministic fallback. Drafts remain reviewable before any external handoff. Ask Your Notes should be useful with the model unavailable.
 
-### [ ] T-078 Optional hands-free and device integrations
+### [~] T-078 Optional hands-free and device integrations
+
+Feasibility note delivered (0cfe45d, docs/CAR_AND_HANDSFREE.md): Android 14-16 microphone FGS rules,
+battery estimate, sherpa-onnx vs openWakeWord license/size/CPU comparison. Wake word stays opt-in OFF;
+no native binary added. Vision/home control remain owner-scoped.
 
 Evaluate an opt-in wake word locally with an explicit listening indicator and battery test. Enable vision only when Gate L verifies the exact bundle and Android runtime accept images on the target phone. Scope home control after identifying the owner's compatible devices and their supported local interfaces.
 
-### [ ] T-079 Two-person offline interpreter
+### [~] T-079 Two-person offline interpreter
+
+Agent E (eac4b57): `LocalTranslator` (translation-only prompt, sanitize, timeout), `InterpreterSession`
+(serialized capture→translate→speak, Stop/Retry/Type-instead, missing-voice banner, RAM-only turns),
+Interpreter screen + per-locale STT/TTS. 16 unit tests. Five-turn offline phone acceptance pending owner.
 
 Deps: T-052 for the Gemma translation backend. Start with Telugu ↔ English.
 Use a dedicated conversation screen with two big buttons, one per speaker. Each press starts one
@@ -408,19 +467,35 @@ transcript. Record end-of-speech to translated-audio latency and any unavailable
 Implementation in place. Play, pause, next and previous target an active external Android media session. Song search delegates to a compatible Android music app.
 Accept: with the car parked, enable MyAssistant under Android notification access, start music through the paired car, open MyAssistant and use Talk or the foreground headset trigger. Try “change the song,” “pause the music,” “resume,” and “play Take On Me on Spotify” (or name another installed compatible player). Record which apps actually begin playback and how the car/headset button is routed. Revoke notification access and verify the spoken fallback. Also test an unsupported app and an offline track.
 
-### [ ] T-071 Car voice activation and safe preferences
+### [~] T-071 Car voice activation and safe preferences
+
+preferredMusicApp setting + MediaSkill/commute wiring (0cfe45d). Steering-wheel/Bluetooth
+VOICE_COMMAND routing and ROLE_ASSISTANT feasibility documented (docs/CAR_AND_HANDSFREE.md);
+VOICE_COMMAND alias deferred to owner car test. Locked-phone trigger behavior UNVERIFIED.
 
 Verify the actual car's steering-wheel/voice-button routing, phone-lock behavior, and Bluetooth microphone separately from playback. Investigate the Android default-assistant path if the hardware delegates to it. Add a saved preferred music app after testing compatible players. Accept: an explicitly triggered turn can skip or request a song with the phone locked on the target hardware, or document the device's supported trigger and limitations.
 
-### [ ] T-072 Capture and follow up with Gemma
+### [~] T-072 Capture and follow up with Gemma
+
+Agent D (be7aa0d): `CaptureSkill` — deterministic Kotlin split first, Gemma JSON accepted only if
+verbatim + locally re-parsed, one A.M./P.M. clarifying question, preview+Confirm before note/reminder
+writes. 10 unit tests. Phone acceptance pending owner.
 
 Deps: T-052. Ahead of T-055, use Gemma-4-E2B-it to propose a structured note and reminder from natural speech. Validate the draft and relative date locally, ask one question if the time is ambiguous, and use the existing note and reminder components after confirmation. Accept: “The bike service is Friday at ten. Remind me Thursday evening to check the warranty” becomes a reviewed note and scheduled reminder. Explicit timer, navigation and media requests continue through rules.
 
-### [ ] T-073 Recall and daily briefing
+### [~] T-073 Recall and daily briefing
+
+`BriefingSkill` (Wave 1) reads due/overdue reminders, notes and lists with weather behind the existing
+approval gate; `PersonalSearchSkill` (be7aa0d) provides source-attributed recall; commute step added
+in 0cfe45d. Phone acceptance pending owner.
 
 Deps: T-072. Retrieve relevant saved notes and reminders locally, show the source, and let the user correct or forget entries. Read due and overdue commitments on demand. Accept: the next day, “What did I say about the bike?” retrieves the original note, and “What needs my attention?” includes the reminder.
 
-### [ ] T-074 Personal routines and app handoffs
+### [~] T-074 Personal routines and app handoffs
+
+Agent F (0cfe45d): `PlacesStore`/`PlacesCodec` (home/work/custom), NavigationSkill saved-label
+resolution, commute routine with per-step keyPoints and an ETA draft gated on a named contact
+(never auto-sent). 17 unit tests. Phone acceptance pending owner.
 
 Start with saved destinations, “take me home,” and a commute routine that launches navigation and requests a saved playlist. Add an ETA message draft, share-to-action for links or pasted text, and opt-in calendar context as separate slices. Give each step its own result and require review for external messages. Accept: a commute request performs the supported steps once and tells the user which step needs help.
 

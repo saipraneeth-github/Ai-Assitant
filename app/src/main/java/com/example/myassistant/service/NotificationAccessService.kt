@@ -6,7 +6,12 @@ import android.content.Context
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 
-/** Active notifications are requested on demand and are never stored by the service. */
+/**
+ * The single opt-in notification listener for the whole app (T-082 hygiene). Granting Notification
+ * Access once authorizes both media-session control ([MediaSkill] passes this component to
+ * `MediaSessionManager.getActiveSessions`) and on-demand notification reading. Active notifications
+ * are requested on demand and are never stored by the service.
+ */
 class NotificationAccessService : NotificationListenerService() {
     override fun onListenerConnected() {
         connected = this
