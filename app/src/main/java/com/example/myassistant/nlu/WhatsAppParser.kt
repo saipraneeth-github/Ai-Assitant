@@ -9,12 +9,12 @@ internal object WhatsAppParser {
         RegexOption.IGNORE_CASE,
     )
     private val send = listOf(
-        """^(?:send\s+(?:a\s+)?$APP\s+(?:message|text|msg)|(?:message|text)\s+(?:on\s+)?$APP)(?:\s+(?:to\s+)?(.+))?$""",
-        """^(?:send\s+(?:a\s+)?(?:message|text)\s+to\s+|(?:message|text)\s+)(.+?)\s+(?:on|in|via)\s+$APP(.*)$""",
-        """^send\s+(.+?)\s+(?:a\s+)?$APP\s+(?:message|text)(.*)$""",
-        """^$APP\s+(.+)$""",
+        """^(?:send\s+(?:a\s+)?$APP(?:\s+(?:message|text|msg))?|(?:message|text)\s+(?:on\s+)?$APP|$APP\s+(?:message|text|msg))(?:\s+(?:to\s+)?(.+))?$""",
+        """^(?:send\s+(?:a\s+)?(?:message|text|msg)\s+to\s+|(?:message|text)\s+)(.+?)\s+(?:on|in|via)\s+$APP(.*)$""",
+        """^send\s+(.+?)\s+(?:a\s+)?$APP\s+(?:message|text|msg)(.*)$""",
+        """^$APP\s+(?:to\s+)?(.+)$""",
     ).map { Regex(it, RegexOption.IGNORE_CASE) }
-    private val bodySeparator = Regex("""\s+(?:saying|that says|with the message)\s+|:\s*""", RegexOption.IGNORE_CASE)
+    private val bodySeparator = Regex("""\s+(?:saying|that says|with the message|with message)\s+|:\s*""", RegexOption.IGNORE_CASE)
     private val combinedSearch = Regex("""^open\s+$APP\s+and\s+then\s+search\b""", RegexOption.IGNORE_CASE)
     private val then = Regex("""\b(?:and then|then)\b""", RegexOption.IGNORE_CASE)
 
@@ -28,7 +28,9 @@ internal object WhatsAppParser {
             val match = pattern.matchEntire(text) ?: continue
             val payload = match.groupValues.drop(1).joinToString("")
             val parts = bodySeparator.split(payload, limit = 2)
-            return WhatsAppCommand(parts.first().trim().trimEnd('.', '?', '!'), true, parts.getOrElse(1) { "" }.trim())
+            val recipient = parts.first().trim().trimEnd('.', '?', '!')
+            return WhatsAppCommand(recipient.takeUnless { it.equals("to", ignoreCase = true) }.orEmpty(),
+                true, parts.getOrElse(1) { "" }.trim())
         }
         return null
     }

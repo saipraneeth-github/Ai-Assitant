@@ -37,6 +37,7 @@ class AndroidSttEngine(
 ) : SttEngine {
     private val mutex = Mutex()
     private val active = AtomicReference<Job?>()
+    private val activeSession = AtomicReference<SpeechSession?>()
     private var nextSegment = 0L
 
     override suspend fun listen(): SttResult = listen {}
@@ -51,11 +52,18 @@ class AndroidSttEngine(
             active.set(job)
             try {
                 val locale = speechLocale()
-                SpeechSession { confirm -> recognize(confirm, locale) }.listen(confirmation, onPartial)
+                val session = SpeechSession { confirm -> recognize(confirm, locale) }
+                activeSession.set(session)
+                session.listen(confirmation, onPartial)
             } finally {
+                activeSession.set(null)
                 active.compareAndSet(job, null)
             }
         }
+    }
+
+    override fun finishListening() {
+        activeSession.get()?.finishNow()
     }
 
     override fun cancel() {
@@ -166,8 +174,8 @@ class AndroidSttEngine(
         putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
         putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, !confirmation)
         if (!confirmation) {
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2_000L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1_500L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3_500L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2_500L)
         } else if (Build.VERSION.SDK_INT >= 33) {
             putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, arrayListOf("yes", "no", "cancel", "confirm"))
         }

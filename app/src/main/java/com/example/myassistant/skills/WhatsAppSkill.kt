@@ -23,13 +23,7 @@ import kotlinx.coroutines.withContext
 
 internal class WhatsAppSkill(
     private val resolve: (String) -> List<ScoredContact>,
-    private val internationalNumber: (SkillContext, String) -> String? = { ctx, number ->
-        val context = ctx.appContext
-        val telephony = context.getSystemService(TelephonyManager::class.java)
-        val simCountry = runCatching { telephony?.simCountryIso }.getOrNull().orEmpty()
-            .ifBlank { Locale.getDefault().country }
-        PhoneNumberUtils.formatNumberToE164(number, simCountry.uppercase(Locale.ROOT))
-    },
+    private val internationalNumber: (SkillContext, String) -> String? = ::formatWhatsAppE164,
     private val open: (SkillContext, String, String) -> Boolean = { ctx, number, body ->
         openWhatsApp(ctx.appContext, number, body)
     },
@@ -66,23 +60,42 @@ internal class WhatsAppSkill(
         val best = contacts.firstOrNull() ?: return AssistantResponse("I couldn't find $name in your phone contacts. Try their full name or international number.")
         val tied = contacts.takeWhile { it.score == best.score }
         if (tied.size == 1 && (best.score == 1f || contacts.size == 1)) return prepare(ctx, best.contact, draft, body)
-        val names = contacts.joinToString(" or ") { it.contact.name }
+        val names = contacts.mapIndexed { index, entry -> "${index + 1}, ${entry.contact.name}" }.joinToString(" or ")
         return AssistantResponse("Which WhatsApp contact did you mean, $names?", pending = object : PendingAction {
             override suspend fun onReply(reply: Utterance): AssistantResponse {
                 if (YesNo.isNo(reply.text)) return AssistantResponse(Spoken.CANCELLED)
-                val pick = contacts.singleOrNull { it.contact.name.equals(reply.raw.trim().trimEnd('.'), ignoreCase = true) }
-                    ?: return AssistantResponse("I couldn't identify the contact. Try their full name or international number.")
+                val pick = pickContact(contacts, reply.raw)
+                    ?: return AssistantResponse("I couldn't identify the contact. Try their full name or say first or second.")
                 return prepare(ctx, pick.contact, draft, body)
             }
         })
     }
 
     private fun prepare(ctx: SkillContext, contact: Contact, draft: Boolean, body: String): AssistantResponse {
-        val preferred = contact.numbers.filter { it.type == "mobile" }.ifEmpty { contact.numbers }
+        val preferred = contact.numbers.sortedBy { it.type != "mobile" }
             .distinctBy { internationalNumber(ctx, it.number) ?: it.number }
-        if (preferred.size > 1) return AssistantResponse("${contact.name} has more than one possible WhatsApp number. Try again using the international number.")
-        val number = preferred.singleOrNull() ?: return AssistantResponse("${contact.name} has no phone number.")
-        return prepare(ctx, contact.name, number.number, draft, body)
+        if (preferred.isEmpty()) return AssistantResponse("${contact.name} has no phone number.")
+        if (preferred.size > 1) {
+            if (preferred.size > 3) return AssistantResponse("${contact.name} has more than three numbers. Give me the full international number.")
+            val options = preferred
+            val prompt = options.mapIndexed { idx, num ->
+                val last4 = num.number.filter(Char::isDigit).takeLast(4)
+                "${idx + 1}: ${num.type} ending in $last4"
+            }.joinToString(", or ")
+            return AssistantResponse(
+                spoken = "${contact.name} has multiple numbers: $prompt. Which one should I use?",
+                pending = object : PendingAction {
+                    override suspend fun onReply(reply: Utterance): AssistantResponse {
+                        if (YesNo.isNo(reply.text)) return AssistantResponse(Spoken.CANCELLED)
+                        val picked = pickNumber(options, reply.text)
+                            ?: return AssistantResponse("I didn't catch which number. Try again or say the last four digits.")
+                        val ending = picked.number.filter(Char::isDigit).takeLast(4)
+                        return prepare(ctx, "${contact.name}, number ending in $ending", picked.number, draft, body)
+                    }
+                },
+            )
+        }
+        return prepare(ctx, contact.name, preferred.single().number, draft, body)
     }
 
     private fun prepare(ctx: SkillContext, name: String, rawNumber: String, draft: Boolean, body: String): AssistantResponse {
@@ -113,8 +126,39 @@ internal class WhatsAppSkill(
         else -> AssistantResponse("Opening the WhatsApp draft. Tap Send in WhatsApp when you're ready.")
     }
 
+    private fun pickContact(contacts: List<ScoredContact>, rawReply: String): ScoredContact? {
+        val cleaned = ContactMatcher.normalize(rawReply)
+        if (cleaned.isEmpty()) return null
+        ordinalIndex(cleaned)?.let { idx -> return contacts.getOrNull(idx) }
+        return contacts.singleOrNull { ContactMatcher.normalize(it.contact.name) == cleaned }
+    }
+
+    private fun pickNumber(numbers: List<ContactNumber>, normalizedReply: String): ContactNumber? {
+        ordinalIndex(normalizedReply)?.let { idx -> return numbers.getOrNull(idx) }
+        val digits = numberEnding.matchEntire(normalizedReply)?.groupValues?.get(1) ?: return null
+        return numbers.singleOrNull { it.number.filter(Char::isDigit).endsWith(digits) }
+    }
+
+    private fun ordinalIndex(text: String): Int? = when {
+        text in setOf("1", "one", "first", "the first", "first one") -> 0
+        text in setOf("2", "two", "second", "the second", "second one") -> 1
+        text in setOf("3", "three", "third", "the third", "third one") -> 2
+        else -> null
+    }
+
     private companion object {
         val phoneInput = Regex("""\+?[\d ()-]{7,24}""")
+        val numberEnding = Regex("""(?:ending in )?([0-9]{4})""")
+
+        fun formatWhatsAppE164(ctx: SkillContext, raw: String): String? {
+            val context = ctx.appContext
+            val telephony = context.getSystemService(TelephonyManager::class.java)
+            val simCountry = runCatching { telephony?.simCountryIso }.getOrNull().orEmpty()
+                .ifBlank { runCatching { telephony?.networkCountryIso }.getOrNull().orEmpty() }
+                .ifBlank { Locale.getDefault().country }
+                .uppercase(Locale.ROOT)
+            return PhoneNumberUtils.formatNumberToE164(raw, simCountry)
+        }
 
         fun openWhatsApp(context: Context, number: String, body: String): Boolean {
             val uri = Uri.Builder().scheme("https").authority("wa.me").appendPath(number.removePrefix("+"))

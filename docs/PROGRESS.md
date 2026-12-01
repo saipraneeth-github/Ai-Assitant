@@ -7,7 +7,7 @@
   interruption, and the voice settings are implemented. The owner asked to defer handset testing
   until implementation is complete.
 - Debug APK builds on Windows with a full JDK 17 and Android SDK Platform 37.1. The latest run passed
-  all 332 JVM unit tests and lint reported 0 errors. Gate L and T-052 passed
+  all 338 JVM unit tests and lint reported 0 errors. Gate L and T-052 passed
   on iQOO 12.
 - T-075 implementation is in place for explicit local memory. T-076 timers and reminders passed
   an automated real-Gemma test on iQOO 12. The live voice and scheduling check is pending.
@@ -64,6 +64,23 @@
 - Decisions made: <short>
 - UNVERIFIED / owner must check: <list>
 - Next: T-0YY
+
+### 2026-12-01: T-087b Voice, WhatsApp, and features patch review
+
+- Integrated the local `myassistant-voice-whatsapp-and-features.patch`. Speech stitches through a
+  longer pause and has an explicit Use transcript control. Timeout drops incomplete speech and
+  the TTS language fallback verifies an installed offline voice before speaking.
+- WhatsApp accepts more natural phrases and asks which contact number to use. It validates the
+  international number with Android and uses the documented app-specific chat handoff.
+- Daily briefing reads local data. Requesting weather uses the same city disclosure and approval
+  as the weather skill. Focus and bedtime routines use the existing timer and device parsers and
+  show the outcome of each step. Unit conversions run locally and reject ambiguous decimal input.
+- Files: `SpeechSession.kt`, the speech engines, `WhatsAppSkill.kt`, `WhatsAppParser.kt`,
+  `BriefingSkill.kt`, `RoutineSkill.kt`, `UnitConvertSkill.kt`, `WeatherSkill.kt`, and the app wiring.
+- Debug APK built, all 338 JVM tests passed, and lint reported 0 errors. After the iQOO 12
+  reconnected, the updated APK installed and passed chat checks for conversion, local briefing,
+  invalid focus duration, and review and cancellation of a synthetic WhatsApp draft.
+- UNVERIFIED: spoken microphone capture and Use transcript on the handset, and live WhatsApp delivery.
 
 ### 2026-12-01: T-087a WhatsApp reply confirmation and accelerator verification
 

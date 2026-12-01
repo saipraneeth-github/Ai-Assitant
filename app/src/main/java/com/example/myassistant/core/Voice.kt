@@ -14,6 +14,8 @@ interface SttEngine {
     suspend fun listen(onPartial: (String) -> Unit): SttResult = listen()
     /** Optional short yes/no recognition path. Implementations may use the ordinary listener. */
     suspend fun listenForConfirmation(): SttResult = listen()
+    /** Ends listening early and commits whatever speech has been heard so far. */
+    fun finishListening() = Unit
     fun cancel()
 }
 

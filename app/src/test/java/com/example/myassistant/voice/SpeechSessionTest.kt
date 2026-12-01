@@ -33,7 +33,7 @@ class SpeechSessionTest {
         second.emit(RecognitionEvent.Ready)
         assertFalse(first.emit(RecognitionEvent.Error(SttFailure.BUSY)))
 
-        advanceTimeBy(1_500)
+        advanceTimeBy(2_500)
         second.emit(RecognitionEvent.SpeechStarted)
         second.emit(RecognitionEvent.Partial("for five"))
         advanceTimeBy(2_000)
@@ -46,6 +46,31 @@ class SpeechSessionTest {
         advanceUntilIdle()
         assertEquals(SttResult.Text("set a timer for five minutes"), turn.await())
         assertEquals(3, recognizer.arms.size)
+        assertEquals(0, recognizer.active)
+    }
+
+    @Test
+    fun explicit_finish_uses_the_visible_transcript_and_releases_the_microphone() = runTest {
+        val recognizer = FakeRecognizer()
+        val turn = async { recognizer.session.listen(confirmation = false) }
+        runCurrent()
+        val arm = recognizer.arms.single()
+        arm.emit(RecognitionEvent.Ready)
+        arm.emit(RecognitionEvent.Partial("echo hello"))
+        runCurrent()
+        recognizer.session.finishNow()
+        assertEquals(SttResult.Text("echo hello"), turn.await())
+        assertEquals(0, recognizer.active)
+    }
+
+    @Test
+    fun timeout_does_not_submit_unfinished_speech() = runTest {
+        val recognizer = FakeRecognizer()
+        val turn = async { recognizer.session.listen(confirmation = false) }
+        runCurrent()
+        recognizer.arms.single().emit(RecognitionEvent.Partial("call Asha"))
+        advanceUntilIdle()
+        assertEquals(SttResult.Failure(SttFailure.TIMEOUT), turn.await())
         assertEquals(0, recognizer.active)
     }
 

@@ -36,7 +36,7 @@ class DeviceSkill : Skill {
             DeviceAction.FLASHLIGHT_OFF -> setTorch(context, false)
             DeviceAction.VOLUME_UP -> adjustVolume(context, AudioManager.ADJUST_RAISE, "Volume up.")
             DeviceAction.VOLUME_DOWN -> adjustVolume(context, AudioManager.ADJUST_LOWER, "Volume down.")
-            DeviceAction.VOLUME_MUTE -> adjustVolume(context, AudioManager.ADJUST_MUTE, "Muted.")
+            DeviceAction.VOLUME_MUTE -> adjustVolume(context, AudioManager.ADJUST_MUTE, "Media volume muted.")
             DeviceAction.VOLUME_MAX -> maxVolume(context)
             DeviceAction.OPEN_APP -> openApp(context, match.slots.getValue("appName"))
         }
@@ -57,9 +57,14 @@ class DeviceSkill : Skill {
     }
 
     private fun adjustVolume(context: Context, direction: Int, message: String): AssistantResponse {
-        val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0)
-        return AssistantResponse(message)
+        val audio = context.getSystemService(AudioManager::class.java)
+            ?: return AssistantResponse(Spoken.failed("change the media volume"))
+        return try {
+            audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, direction, 0)
+            AssistantResponse(message)
+        } catch (_: SecurityException) {
+            AssistantResponse(Spoken.failed("change the media volume"))
+        }
     }
 
     private fun maxVolume(context: Context): AssistantResponse {

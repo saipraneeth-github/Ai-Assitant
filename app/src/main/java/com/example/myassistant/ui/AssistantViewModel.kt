@@ -182,6 +182,8 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     fun onTalk() = container.orchestrator.onTalk()
 
+    fun onFinishSpeaking() = container.orchestrator.onFinishSpeaking()
+
     fun onText(text: String) = container.orchestrator.onText(text)
 
     fun onApproval(id: Long, approved: Boolean) = container.orchestrator.onApproval(id, approved)

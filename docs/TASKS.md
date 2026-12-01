@@ -302,6 +302,14 @@ reply through Android only after approval. Reject ambiguous or changed notificat
 uses WhatsApp's documented draft handoff. Benchmark the same installed model on CPU and Adreno
 using LiteRT-LM 0.18.0 and synthetic text. Verify the Qualcomm model list independently of the sample.
 
+### [x] T-087b Review and integrate the voice, WhatsApp, and features patch
+
+Support explicit transcript submission, longer pauses, WhatsApp contact and number choices,
+local daily briefings, focus and bedtime routines, and offline conversions. Cover permission
+and approval boundaries. Phone check: tap Use transcript during dictation and try `convert 5
+kilometers to miles`. With a saved city and Private or Online enabled, `daily briefing with
+weather` shows the city approval card.
+
 ### [~] T-082 Voice controls, performance, and accessibility
 
 Verify built-in offline speech and TTS first, then add barge-in, typed commands, visible

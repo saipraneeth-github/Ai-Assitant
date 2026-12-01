@@ -61,6 +61,26 @@ class PersonalCommandsTest {
         assertEquals("ఆశ", ContactMatcher.normalize("ఆశ"))
     }
 
+    @Test fun whatsapp_selects_the_reviewed_number_without_guessing_from_partial_digits() = runTest {
+        val opened = mutableListOf<Pair<String, String>>()
+        val contacts = listOf(ScoredContact(Contact("Asha", listOf(
+            ContactNumber("+12025550123", "mobile"), ContactNumber("+12025550124", "work"),
+        )), 1f))
+        val router = SkillRouter(listOf(WhatsAppSkill({ contacts }, { _, number -> number }, { _, number, body ->
+            opened.add(number to body)
+        })))
+        val request = Utterance("Send WhatsApp to Asha with message See you!")
+        val first = router.handle(stubContext, request)
+        val unclear = router.handle(stubContext, Utterance("24"), checkNotNull(first.pending))
+        assertNull(unclear.pending)
+        val retry = router.handle(stubContext, request)
+        val review = router.handle(stubContext, Utterance("ending in 0124"), checkNotNull(retry.pending))
+        assertTrue(review.display.contains("number ending in 0124"))
+        assertTrue(opened.isEmpty())
+        router.handle(stubContext, Utterance("yes"), checkNotNull(review.pending))
+        assertEquals(listOf("+12025550124" to "See you!"), opened)
+    }
+
     private fun whatsapp(opened: MutableList<Pair<String, String>>, resolve: (String) -> List<ScoredContact> = {
         if (it == "Asha") listOf(ScoredContact(Contact(it, listOf(ContactNumber("+12025550123", "mobile"))), 1f))
         else emptyList()

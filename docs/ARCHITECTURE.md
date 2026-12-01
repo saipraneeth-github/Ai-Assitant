@@ -26,8 +26,9 @@ Any state ──trigger again or cancel()──► IDLE (stop STT/TTS, drop pend
 ```
 
 Within LISTENING, the on-device recognizer owns one Android recognizer per segment. An ordinary
-turn stitches finalized segments if speech resumes within a 1.7-second window after the new
-recognizer is ready. A short confirmation session accepts only a final result and never stitches.
+turn stitches finalized segments if speech resumes within a three-second window after the new
+recognizer is ready. Use transcript submits the visible text when tapped. A recognition timeout
+never submits a partial. A short confirmation session accepts only a final result and never stitches.
 Recognizer startup and the whole listening turn have time limits. Playback also has limits for
 initialization and missing utterance callbacks. Follow-up listening waits for playback to return.
 The Talk button can interrupt playback and listen for the current reply. Normal speech partials

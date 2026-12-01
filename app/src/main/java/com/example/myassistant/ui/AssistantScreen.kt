@@ -160,6 +160,7 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                     internetLookups = internetLookups,
                     permissionActive = permission != null,
                     onTalk = viewModel::onTalk,
+                    onFinishSpeaking = viewModel::onFinishSpeaking,
                     onText = viewModel::onText,
                     onApproval = viewModel::onApproval,
                 )
@@ -265,6 +266,7 @@ private fun AssistantHomeContent(
     internetLookups: InternetLookups,
     permissionActive: Boolean,
     onTalk: () -> Unit,
+    onFinishSpeaking: () -> Unit,
     onText: (String) -> Unit,
     onApproval: (Long, Boolean) -> Unit,
 ) {
@@ -314,6 +316,11 @@ private fun AssistantHomeContent(
                                     fontSize = 12.sp,
                                     color = colors.onPrimaryContainer,
                                 )
+                                if (state == AssistantState.LISTENING && liveTranscript.isNotBlank()) {
+                                    TextButton(onClick = onFinishSpeaking, enabled = !permissionActive) {
+                                        Text("Use transcript", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
                                 TextButton(onClick = onTalk, enabled = !permissionActive) {
                                     Text(if (talking) "Stop" else "Talk", fontSize = 11.sp)
                                 }

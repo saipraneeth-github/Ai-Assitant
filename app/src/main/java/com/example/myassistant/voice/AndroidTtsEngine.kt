@@ -131,7 +131,11 @@ class AndroidTtsEngine(
         return try {
             val voices = installedVoices(engine, configuration.locale)
             val ordered = voices.sortedBy { it.name != configuration.voiceId }
-            val selected = ordered.firstOrNull { engine.setVoice(it) == TextToSpeech.SUCCESS }
+            val selected = ordered.firstOrNull { engine.setVoice(it) == TextToSpeech.SUCCESS } ?: run {
+                if (engine.setLanguage(configuration.locale) >= TextToSpeech.LANG_AVAILABLE) {
+                    engine.voice?.takeIf { isOfflineVoice(it, configuration.locale) }
+                } else null
+            }
             if (selected == null) {
                 Log.w(TAG, "No usable installed offline TTS voice")
                 false

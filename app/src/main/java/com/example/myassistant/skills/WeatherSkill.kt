@@ -29,6 +29,14 @@ class WeatherSkill(
     override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match): AssistantResponse {
         val cityName = match.slots.getValue("city").ifEmpty { homeCity() }
         val tomorrow = match.slots.getValue("tomorrow").toBoolean()
+        return offerWeather(cityName, tomorrow)
+    }
+
+    internal suspend fun offerWeather(
+        cityName: String,
+        tomorrow: Boolean = false,
+        afterApproval: (AssistantResponse) -> AssistantResponse = { it },
+    ): AssistantResponse {
         if (cityName.isEmpty()) {
             return AssistantResponse(
                 "Tell me a city, or set your home city in settings. For example, weather in London.",
@@ -41,9 +49,10 @@ class WeatherSkill(
             spoken = "Send $cityName to Open-Meteo for the weather?",
             display = "Open-Meteo will receive this city and use its coordinates for the forecast:\n$cityName",
             pending = Confirm(onYes = {
-                if (!lookupsEnabled()) {
+                val result = if (!lookupsEnabled()) {
                     AssistantResponse("Internet lookups are off.")
                 } else fetch(cityName, tomorrow)
+                afterApproval(result)
             }),
         )
     }

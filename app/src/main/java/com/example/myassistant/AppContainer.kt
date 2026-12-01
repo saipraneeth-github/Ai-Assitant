@@ -13,6 +13,9 @@ import com.example.myassistant.data.SettingsStore
 import com.example.myassistant.llm.ModelManager
 import com.example.myassistant.llm.LiteRtLlmEngine
 import com.example.myassistant.skills.AlarmSkill
+import com.example.myassistant.skills.BriefingSkill
+import com.example.myassistant.skills.RoutineSkill
+import com.example.myassistant.skills.UnitConvertSkill
 import com.example.myassistant.skills.CallSkill
 import com.example.myassistant.skills.CalculatorSkill
 import com.example.myassistant.skills.ContactResolver
@@ -111,6 +114,8 @@ class AppContainer(application: Context) {
     private val searchCache = SearchCache()
     private val notesSkill = NotesSkill(database.noteDao())
     private val smsSkill = SmsSkill(contactResolver)
+    private val deviceSkill = DeviceSkill()
+    private val weatherSkill = WeatherSkill(weatherClient, ::lookupsEnabled) { settings.homeCity.first() }
 
     private val searchLookups = buildList {
         if (Secrets.hasProgrammableSearch) add(searchLookup("Google Programmable Search", ProgrammableSearch(httpClient)))
@@ -153,12 +158,15 @@ class AppContainer(application: Context) {
         notesSkill,
         PersonalMemorySkill(PersonalMemoryStore(appContext.filesDir)),
         ListsSkill(database.listItemDao()),
-        WeatherSkill(weatherClient, ::lookupsEnabled) { settings.homeCity.first() },
+        weatherSkill,
         NavigationSkill(),
         WhatsAppSkill(contactResolver::resolve),
         WhatsAppReplySkill(),
         NotificationSkill(),
-        DeviceSkill(),
+        deviceSkill,
+        BriefingSkill(database.reminderDao(), database.noteDao(), database.listItemDao(), weatherSkill) { settings.homeCity.first() },
+        RoutineSkill(timerSkill, deviceSkill, database.reminderDao()),
+        UnitConvertSkill(),
         CallSkill(contactResolver),
         smsSkill,
         MediaSkill(),

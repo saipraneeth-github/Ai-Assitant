@@ -86,6 +86,11 @@ class Orchestrator(
         }
     }
 
+    /** Ends listening early and submits whatever speech was captured so far. */
+    fun onFinishSpeaking() {
+        if (_state.value == AssistantState.LISTENING) stt.finishListening()
+    }
+
     fun cancel() {
         job?.cancel()
         stt.cancel()
