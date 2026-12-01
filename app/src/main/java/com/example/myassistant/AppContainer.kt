@@ -5,7 +5,6 @@ import com.example.myassistant.core.Orchestrator
 import com.example.myassistant.core.Skill
 import com.example.myassistant.core.SkillContext
 import com.example.myassistant.core.SkillRouter
-import com.example.myassistant.core.SttEngine
 import com.example.myassistant.core.TtsEngine
 import com.example.myassistant.data.AppDatabase
 import com.example.myassistant.data.PersonalMemoryStore
@@ -94,7 +93,7 @@ class AppContainer(application: Context) {
     internal val toolPolicyStore: ToolPolicyStore = ToolPolicyStore(database.toolPolicyDao())
     private fun guarded(skill: Skill): Skill = PolicyEnforcedSkill(skill, toolPolicyStore)
     val settings: SettingsStore = SettingsStore(appContext)
-    val stt: SttEngine = AndroidSttEngine(appContext) { settings.speechPreferences.first().locale() }
+    val stt: AndroidSttEngine = AndroidSttEngine(appContext) { settings.speechPreferences.first().locale() }
     internal val voicePlayback = AndroidTtsEngine(appContext) { settings.speechPreferences.first() }
     val tts: TtsEngine = voicePlayback
 

@@ -63,9 +63,18 @@ class AndroidTtsEngine(
     }
 
     override suspend fun speak(text: String) {
-        if (text.isBlank()) return
         val preferences = speechPreferences().normalized()
-        val configuration = Configuration(preferences.locale(), preferences.voiceId, preferences.rate)
+        speakWith(text, Configuration(preferences.locale(), preferences.voiceId, preferences.rate))
+    }
+
+    /** Interpreter playback (T-079): speaks in an explicit locale with any installed offline voice. */
+    suspend fun speakIn(text: String, locale: Locale) {
+        val preferences = speechPreferences().normalized()
+        speakWith(text, Configuration(locale, voiceId = "", rate = preferences.rate))
+    }
+
+    private suspend fun speakWith(text: String, configuration: Configuration) {
+        if (text.isBlank()) return
         withContext(Dispatchers.Main.immediate) {
             mutex.withLock {
                 val engine = ensureReady() ?: return@withLock

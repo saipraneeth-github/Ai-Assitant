@@ -120,8 +120,13 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
 
     var activeTab by rememberSaveable { mutableStateOf(AssistantTab.HOME) }
     var showVoiceSettings by rememberSaveable { mutableStateOf(false) }
+    var showInterpreter by rememberSaveable { mutableStateOf(false) }
     if (showVoiceSettings) {
         VoiceSettingsScreen(viewModel) { showVoiceSettings = false }
+        return
+    }
+    if (showInterpreter) {
+        InterpreterScreen(onBack = { showInterpreter = false })
         return
     }
 
@@ -142,6 +147,7 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                 internetLookups = internetLookups,
                 modelInstalled = anyModelInstalled,
                 onInternetLookupsChange = viewModel::setInternetLookups,
+                onOpenInterpreter = { showInterpreter = true },
             )
         },
         bottomBar = { PrototypeNavigation(activeTab) { activeTab = it } },
@@ -226,6 +232,7 @@ private fun AssistantTopBar(
     internetLookups: InternetLookups,
     modelInstalled: Boolean,
     onInternetLookupsChange: (InternetLookups) -> Unit,
+    onOpenInterpreter: () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(color = colors.background) {
@@ -254,6 +261,7 @@ private fun AssistantTopBar(
                         )
                     }
                 }
+                TextButton(onClick = onOpenInterpreter) { Text("Interpreter", fontSize = 12.sp) }
                 InternetLookupsSetting(setting = internetLookups, onChange = onInternetLookupsChange)
             }
             HorizontalDivider(color = colors.outlineVariant)

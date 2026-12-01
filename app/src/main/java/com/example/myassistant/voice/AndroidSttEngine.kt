@@ -46,12 +46,20 @@ class AndroidSttEngine(
 
     override suspend fun listenForConfirmation(): SttResult = listen(confirmation = true)
 
-    private suspend fun listen(confirmation: Boolean, onPartial: (String) -> Unit = {}): SttResult = withContext(Dispatchers.Main) {
+    /** Interpreter capture (T-079): listens in an explicit locale instead of the assistant preference. */
+    suspend fun listenIn(locale: Locale, onPartial: (String) -> Unit = {}): SttResult =
+        listen(confirmation = false, localeOverride = locale, onPartial = onPartial)
+
+    private suspend fun listen(
+        confirmation: Boolean,
+        localeOverride: Locale? = null,
+        onPartial: (String) -> Unit = {},
+    ): SttResult = withContext(Dispatchers.Main) {
         mutex.withLock {
             val job = currentCoroutineContext().job
             active.set(job)
             try {
-                val locale = speechLocale()
+                val locale = localeOverride ?: speechLocale()
                 val session = SpeechSession { confirm -> recognize(confirm, locale) }
                 activeSession.set(session)
                 session.listen(confirmation, onPartial)
