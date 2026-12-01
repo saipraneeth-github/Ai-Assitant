@@ -2,15 +2,20 @@ MyAssistant
 Copyright 2026 the MyAssistant owner.
 
 This product includes third-party software. Versions are tracked in gradle/libs.versions.toml.
-Licenses below were verified against each project's repository/README on 2026-11-28; re-check when bumping.
+Licenses below were verified against each project's repository/README on 2026-11-28; re-check when
+bumping. The coverage checklist at the bottom maps EVERY catalog entry to a license section.
 
 ================================================================================
-Apache License 2.0
+Apache License 2.0  (shipped in the app)
 ================================================================================
-- AndroidX / Jetpack libraries (core-ktx, lifecycle, activity, compose, room, datastore, browser, work)
+- AndroidX / Jetpack libraries
   Copyright The Android Open Source Project. Licensed under Apache-2.0.
   https://source.android.com / https://developer.android.com/jetpack
-- Kotlin standard library and kotlinx.coroutines
+  Covers: core-ktx; lifecycle-runtime-ktx; lifecycle-viewmodel-compose; activity-compose;
+  Compose (compose-bom, ui, material3, ui-tooling-preview; ui-tooling is debug-only);
+  Room (room-runtime, room-ktx; room-compiler is build-time); datastore-preferences;
+  browser; work-runtime-ktx.
+- Kotlin standard library and kotlinx.coroutines (kotlinx-coroutines-android)
   Copyright JetBrains s.r.o. Licensed under Apache-2.0.
   https://github.com/JetBrains/kotlin , https://github.com/Kotlin/kotlinx.coroutines
 - OkHttp
@@ -20,31 +25,58 @@ Apache License 2.0
   Copyright dankito. Kotlin port of Mozilla Readability.js. Licensed under Apache-2.0.
   https://github.com/dankito/Readability4J
   (Mozilla Readability.js is Apache-2.0.)
-- KSP (Kotlin Symbol Processing)
-  Copyright Google LLC. Licensed under Apache-2.0.
-  https://github.com/google/ksp
-- LiteRT-LM Android
+- LiteRT-LM Android (com.google.ai.edge.litertlm:litertlm-android)
   Copyright Google LLC. Licensed under Apache-2.0.
   https://github.com/google-ai-edge/LiteRT-LM/blob/v0.18.0/LICENSE
 
 ================================================================================
-MIT License
+MIT License  (shipped in the app)
 ================================================================================
 - Jsoup
   Copyright (c) Jonathan Hedley. Licensed under the MIT License.
   https://jsoup.org/license
 
 ================================================================================
-Eclipse Public License 1.0 (test-only)
+Build-time only  (not shipped in the APK)
 ================================================================================
-- JUnit 4 (used only in unit tests, not shipped in the app).
+- Android Gradle Plugin (com.android.application) — Apache-2.0. https://developer.android.com/build
+- Kotlin Gradle / Compose compiler plugin (org.jetbrains.kotlin.plugin.compose) — Apache-2.0.
+  https://github.com/JetBrains/kotlin
+- KSP (com.google.devtools.ksp, Kotlin Symbol Processing) — Apache-2.0.
+  Copyright Google LLC. https://github.com/google/ksp
+- Room compiler (androidx.room:room-compiler) — Apache-2.0 (annotation processor, build-time).
+
+================================================================================
+Test-only  (NOT shipped in the app)
+================================================================================
+- JUnit 4 (junit:junit) — Eclipse Public License 1.0. https://www.eclipse.org/legal/epl-v10.html
+- AndroidX Test (androidx.test.ext:junit, androidx.test:runner) — Apache-2.0.
+  https://developer.android.com/training/testing
+- kotlinx.coroutines (kotlinx-coroutines-test) — Apache-2.0.
+- org.json (org.json:json) — Public Domain / JSON License. Used only for JVM parser tests because
+  Android's bundled org.json is stubbed in unit tests. https://github.com/stleary/JSON-java
+  Alternative considered: Robolectric (Apache-2.0). Not shipped.
+
+================================================================================
+Fonts  (bundled in app/src/main/assets/licenses)
+================================================================================
+- Inter — SIL Open Font License 1.1. Copyright The Inter Project Authors.
+  Full text: app/src/main/assets/licenses/inter-ofl.txt
+- JetBrains Mono — SIL Open Font License 1.1. Copyright JetBrains s.r.o.
+  Full text: app/src/main/assets/licenses/jetbrains-mono-ofl.txt
+
+================================================================================
+Side-loaded model  (NOT redistributed by this app)
+================================================================================
+- gemma-4-E2B-it.litertlm is downloaded and `adb push`ed by the owner; it is NOT bundled in the APK
+  or this repository. It is governed by the Gemma Terms of Use, not the app's license. The owner is
+  responsible for accepting those terms. https://ai.google.dev/gemma/terms
+  LiteRT-LM community model releases: https://huggingface.co/litert-community
 
 --------------------------------------------------------------------------------
 Full license texts: Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0),
-MIT (https://opensource.org/licenses/MIT), EPL-1.0 (https://www.eclipse.org/legal/epl-v10.html).
-
-Inter and JetBrains Mono are distributed under the SIL Open Font License 1.1. Their
-copyright and license texts are bundled in app/src/main/assets/licenses.
+MIT (https://opensource.org/licenses/MIT), EPL-1.0 (https://www.eclipse.org/legal/epl-v10.html),
+SIL OFL 1.1 (https://opensource.org/licenses/OFL-1.1).
 
 Wikipedia extracts are retrieved via Wikimedia's public API, attributed to the linked articles,
 and may be shortened for display. Wikipedia text is available under CC BY-SA 4.0.
@@ -52,3 +84,35 @@ https://en.wikipedia.org/wiki/Wikipedia:Copyrights
 
 Note: GPL-licensed reference projects (e.g. Stypox/dicio-android) were studied for architecture
 ideas only; no GPL code is copied into this app.
+
+================================================================================
+Coverage checklist — every gradle/libs.versions.toml [libraries] entry
+================================================================================
+litert-lm ............................ Apache-2.0 (shipped)
+androidx-core-ktx .................... Apache-2.0 (shipped)
+androidx-lifecycle-runtime ........... Apache-2.0 (shipped)
+androidx-lifecycle-viewmodel-compose . Apache-2.0 (shipped)
+androidx-activity-compose ............ Apache-2.0 (shipped)
+compose-bom .......................... Apache-2.0 (shipped)
+compose-ui ........................... Apache-2.0 (shipped)
+compose-material3 .................... Apache-2.0 (shipped)
+compose-ui-tooling-preview ........... Apache-2.0 (shipped)
+compose-ui-tooling ................... Apache-2.0 (debug-only)
+kotlinx-coroutines-android ........... Apache-2.0 (shipped)
+kotlinx-coroutines-test .............. Apache-2.0 (test-only)
+room-runtime ......................... Apache-2.0 (shipped)
+room-ktx ............................. Apache-2.0 (shipped)
+room-compiler ........................ Apache-2.0 (build-time)
+datastore-preferences ................ Apache-2.0 (shipped)
+okhttp ............................... Apache-2.0 (shipped)
+jsoup ................................ MIT (shipped)
+readability4j ........................ Apache-2.0 (shipped)
+androidx-browser ..................... Apache-2.0 (shipped)
+androidx-work-runtime ................ Apache-2.0 (shipped)
+junit ................................ EPL-1.0 (test-only)
+androidx-test-ext-junit .............. Apache-2.0 (test-only)
+androidx-test-runner ................. Apache-2.0 (test-only)
+org-json ............................. Public Domain / JSON (test-only)
+[plugins] android-application ........ Apache-2.0 (build-time)
+[plugins] kotlin-compose ............. Apache-2.0 (build-time)
+[plugins] ksp ........................ Apache-2.0 (build-time)

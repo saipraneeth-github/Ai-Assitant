@@ -16,8 +16,11 @@ import com.example.myassistant.data.SettingsStore
 import com.example.myassistant.skills.ToolPermission
 import com.example.myassistant.skills.ToolPolicyCatalog
 import com.example.myassistant.skills.ToolPolicyStore
+import com.example.myassistant.llm.GateL
+import com.example.myassistant.llm.GateLVerdict
 import com.example.myassistant.llm.ModelCatalog
 import com.example.myassistant.llm.ModelInfo
+import com.example.myassistant.llm.MultimodalGate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -58,6 +61,9 @@ data class TranscriptEntry(
 
 data class HistoryEntry(val opType: String, val time: LocalTime, val outcome: String, val undone: Boolean)
 
+/** One saved memory in the manager UI (T-083). [index] is the stable file-order id. */
+data class MemoryEntry(val index: Int, val text: String)
+
 data class ToolPolicySetting(
     val name: String,
     val label: String,
@@ -90,6 +96,98 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setPreferredMusicApp(app: String) {
         viewModelScope.launch { container.settings.setPreferredMusicApp(app) }
+    }
+
+    // --- Saved-memory manager (T-083) ---------------------------------------------------------
+    private val _memoryEntries = MutableStateFlow<List<MemoryEntry>>(emptyList())
+    val memoryEntries: StateFlow<List<MemoryEntry>> = _memoryEntries
+    private val _memoryMessage = MutableStateFlow<String?>(null)
+    val memoryMessage: StateFlow<String?> = _memoryMessage
+
+    fun refreshMemory() {
+        viewModelScope.launch {
+            _memoryEntries.value = try {
+                container.personalMemoryStore.all().mapIndexed { index, text -> MemoryEntry(index, text) }
+            } catch (_: Exception) {
+                _memoryMessage.value = "I couldn't read your saved memory."
+                emptyList()
+            }
+        }
+    }
+
+    fun addMemory(text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                container.personalMemoryStore.remember(clean)
+                refreshMemory()
+            } catch (_: Exception) {
+                _memoryMessage.value = "I couldn't save that memory."
+            }
+        }
+    }
+
+    fun editMemory(index: Int, text: String) {
+        viewModelScope.launch {
+            val ok = try {
+                container.personalMemoryStore.replaceAt(index, text)
+            } catch (_: Exception) {
+                false
+            }
+            if (!ok) _memoryMessage.value = "I couldn't update that memory."
+            refreshMemory()
+        }
+    }
+
+    fun deleteMemory(index: Int) {
+        viewModelScope.launch {
+            try {
+                container.personalMemoryStore.deleteAt(index)
+            } catch (_: Exception) {
+                _memoryMessage.value = "I couldn't delete that memory."
+            }
+            refreshMemory()
+        }
+    }
+
+    fun clearMemory() {
+        viewModelScope.launch {
+            try {
+                container.personalMemoryStore.clear()
+            } catch (_: Exception) {
+                _memoryMessage.value = "I couldn't clear your saved memory."
+            }
+            refreshMemory()
+        }
+    }
+
+    fun dismissMemoryMessage() { _memoryMessage.value = null }
+
+    // --- Gate L multimodal feasibility probe (T-084, debug-only) ------------------------------
+    private val _gateL = MutableStateFlow<GateLVerdict?>(null)
+    val gateL: StateFlow<GateLVerdict?> = _gateL
+    private val _gateLRunning = MutableStateFlow(false)
+    val gateLRunning: StateFlow<Boolean> = _gateLRunning
+    val gateLAvailable: Boolean get() = MultimodalGate.isAvailable()
+
+    fun runGateL() {
+        if (!gateLAvailable || _gateLRunning.value) return
+        viewModelScope.launch {
+            _gateLRunning.value = true
+            try {
+                val manager = container.modelManager
+                val outcome = MultimodalGate.probe(
+                    manager.modelFile(manager.active),
+                    getApplication<Application>().cacheDir,
+                )
+                _gateL.value = GateL.interpret(outcome)
+            } catch (_: Exception) {
+                _gateL.value = GateL.interpret(com.example.myassistant.llm.GateLOutcome.MODEL_ERROR)
+            } finally {
+                _gateLRunning.value = false
+            }
+        }
     }
 
     private val _transcript = MutableStateFlow<List<TranscriptEntry>>(emptyList())

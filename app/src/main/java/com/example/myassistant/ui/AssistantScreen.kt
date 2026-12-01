@@ -122,12 +122,17 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     var activeTab by rememberSaveable { mutableStateOf(AssistantTab.HOME) }
     var showVoiceSettings by rememberSaveable { mutableStateOf(false) }
     var showInterpreter by rememberSaveable { mutableStateOf(false) }
+    var showMemory by rememberSaveable { mutableStateOf(false) }
     if (showVoiceSettings) {
         VoiceSettingsScreen(viewModel) { showVoiceSettings = false }
         return
     }
     if (showInterpreter) {
         InterpreterScreen(onBack = { showInterpreter = false })
+        return
+    }
+    if (showMemory) {
+        MemoryScreen(viewModel) { showMemory = false }
         return
     }
 
@@ -187,6 +192,7 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                     onToolPolicyChange = viewModel::setToolPolicy,
                     preferredMusicApp = preferredMusicApp,
                     onPreferredMusicAppChange = viewModel::setPreferredMusicApp,
+                    onOpenMemory = { showMemory = true },
                 )
                 AssistantTab.MODEL -> ModelTabContent(
                     viewModel = viewModel,
@@ -618,6 +624,7 @@ private fun SettingsTabContent(
     onToolPolicyChange: (String, ToolPermission) -> Unit,
     preferredMusicApp: String = "",
     onPreferredMusicAppChange: (String) -> Unit = {},
+    onOpenMemory: () -> Unit = {},
 ) {
     var cityDraft by remember(homeCity) { mutableStateOf(homeCity) }
     var rateDraft by remember(speechRate) { mutableStateOf(speechRate) }
@@ -654,6 +661,11 @@ private fun SettingsTabContent(
                     Button(enabled = cityDraft.trim() != homeCity, onClick = { onSaveHomeCity(cityDraft) }) {
                         Text("Save")
                     }
+                }
+
+                Text("Saved memory", style = MaterialTheme.typography.labelLarge)
+                OutlinedButton(onClick = onOpenMemory, modifier = Modifier.fillMaxWidth()) {
+                    Text("Manage saved memory")
                 }
 
                 Text("Preferred music app (commute / play)", style = MaterialTheme.typography.labelLarge)
@@ -848,6 +860,30 @@ private fun ModelTabContent(
                     if (run.output.isNotBlank()) {
                         HorizontalDivider()
                         Text(run.output, style = MaterialTheme.typography.bodyMedium)
+                    }
+            }
+
+            PrototypeCard {
+                    Text("GATE L — IMAGE INPUT", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Debug probe: does this bundle accept an image? Vision features stay disabled until it passes.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                    val gateL by viewModel.gateL.collectAsState()
+                    val gateLRunning by viewModel.gateLRunning.collectAsState()
+                    Button(
+                        onClick = viewModel::runGateL,
+                        enabled = !gateLRunning && state == AssistantState.IDLE && !permissionActive,
+                    ) { Text(if (gateLRunning) "Probing…" else "Run Gate L (image input)") }
+                    gateL?.let { verdict ->
+                        Text(
+                            verdict.headline,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (verdict.proceedWithVision) colors.secondary else colors.onSurfaceVariant,
+                        )
+                        Text(verdict.detail, style = MaterialTheme.typography.bodySmall)
                     }
             }
         }

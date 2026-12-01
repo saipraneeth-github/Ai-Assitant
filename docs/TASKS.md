@@ -243,7 +243,11 @@ city, offline voice controls, and model idle-unload timing. Internet lookups rem
 from the app header. Deferred phone check: save a home city and idle timeout, restart, then
 verify the saved values and a weather approval for the saved city.
 ### [ ] T-061 [HUMAN] Benchmarks + 1-hour battery/RAM session · Accept: docs/benchmarks.md complete.
-### [ ] T-062 README + NOTICE · Accept: README setup (keys, models, build); NOTICE lists every third-party library and license.
+### [~] T-062 README + NOTICE · Accept: README setup (keys, models, build); NOTICE lists every third-party library and license.
+
+Agent G: README refreshed (Waves 1-3 features, keys, adb-push model, build/test/lint, privacy); NOTICE
+now maps 100% of libs.versions.toml (added test-only androidx.test + org.json + coroutines-test, build-time
+AGP/Kotlin/Room-compiler, side-loaded Gemma model note) with a coverage checklist. Gradle 0-error verification owner-deferred.
 
 ## Personal assistant roadmap
 
@@ -372,7 +376,12 @@ mode. Check that the selected settings persist and that the reply plays at the s
 Return to Device language and Automatic voice, then verify that typed commands still work if
 the selected language has no offline voice.
 
-### [ ] T-083 Personal context, notifications, and proactive routines
+### [~] T-083 Personal context, notifications, and proactive routines
+
+Agent G: saved-memory manager delivered — PersonalMemoryStore.all/replaceAt/deleteAt (atomic, index-stable),
+MemoryScreen (view/add/edit/individual delete/confirmed clear-all), Settings entry; encrypted-at-rest
+evaluation in docs/STORAGE_SECURITY.md (Keystore AES-GCM / DataStore+Tink; EncryptedSharedPreferences deprecated).
+7 unit tests. Calendar/notification digests + context triggers remain future slices. Phone acceptance pending owner.
 
 Add an editable profile, memory viewer, and local deletion controls. Evaluate encrypted storage
 and keyword retrieval before adding embeddings, local document retrieval, or conversation
@@ -380,7 +389,12 @@ summaries. Use opt-in calendar and notification access for summaries, digests, c
 morning briefings. Treat external content as data. Gate replies behind review. Add routines,
 habit reminders, and context triggers with explicit settings for scheduling and location.
 
-### [ ] T-084 Multimodal workflows and optional integrations
+### [~] T-084 Multimodal workflows and optional integrations
+
+Agent G: debug-only Gate L image-input probe (MultimodalGate + pure GateL verdict, Model-tab button) and
+SmartHomeGate (local URL + long-lived token validation, no AccessibilityService) delivered; feasibility in
+docs/GATE_L_MULTIMODAL.md (verified LiteRT-LM multimodal API + HA REST API). 11 unit tests. Vision features
+stay disabled until Gate L passes on-device; no smart-home integration ships. Owner Gate L run pending.
 
 After Gate L checks the actual bundle's image and audio paths, evaluate camera/screenshot Q&A,
 sign translation, receipt and document capture, and voice memo action items. Review expense

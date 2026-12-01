@@ -65,6 +65,39 @@
 - UNVERIFIED / owner must check: <list>
 - Next: T-0YY
 
+### 2026-11-28: Wave 4 — Agent G (T-083/T-084/T-062) profile/memory, Gate L, release polish
+
+- Goal: Wave 4 / Agent G of `master_prompt_pending_tasks.md`, the final solo wave, stacked on Wave 3 (`3364db2`).
+- **T-083 (memory manager):** `PersonalMemoryStore` gains `all()` (file order), `replaceAt(index,text)`,
+  `deleteAt(index)` — all atomic temp-file moves, index-stable, newline-sanitized. New `ui/MemoryScreen.kt`
+  (view/add/edit/individual delete/confirmed clear-all), opened from Settings → "Manage saved memory";
+  ViewModel exposes `memoryEntries`/`memoryMessage` + add/edit/delete/clear/refresh. `personalMemoryStore`
+  made public in AppContainer. Encrypted-at-rest evaluation in `docs/STORAGE_SECURITY.md`:
+  EncryptedSharedPreferences deprecated → Keystore AES-GCM (file) or DataStore + Tink (structured);
+  no migration ships in v1 (app-private + allowBackup=false already). 7 unit tests.
+- **T-084 (Gate L + smart-home gate):** debug-only `llm/MultimodalGate.kt` probes image input via the
+  verified LiteRT-LM multimodal API (`Content.ImageFile` + `Contents.of`, `visionBackend`), builds a valid
+  test PNG with Android-safe Deflater+CRC32, classifies into `GateLOutcome`; pure `llm/GateL.kt` maps
+  outcome→verdict (only ACCEPTED enables vision). Model-tab "Run Gate L" button (debug only).
+  `data/SmartHomeGate.kt` validates a Home Assistant URL + long-lived token (local-host classification,
+  rejects non-local plain HTTP / short tokens), no AccessibilityService. Feasibility + verified HA REST API
+  in `docs/GATE_L_MULTIMODAL.md`. 11 unit tests. No vision or smart-home feature ships.
+- **T-062 (release polish):** README refreshed (Waves 1-3 features, keys incl. SEARCH_ENGINE_ID/BRAVE_API_KEY,
+  adb-push model, build/test/lint, privacy incl. RAM-only interpreter + memory manager). NOTICE audited to
+  map 100% of `libs.versions.toml` with a coverage checklist; added test-only androidx.test/ext+runner,
+  org.json (Public Domain), coroutines-test; build-time AGP/Kotlin/Room-compiler; side-loaded Gemma model
+  (Gemma Terms of Use, not redistributed). Fonts OFL already bundled.
+- Measured: **384/384 harness tests pass, run twice** (48 classes, 131 compiled files; +18 vs Wave 3).
+  Core boundary clean. Harness stubs extended (BuildConfig, LiteRT-LM Content/Contents/visionBackend/
+  sendMessage) and recompiled.
+- UNVERIFIED / owner must check: Gradle :app:testDebugUnitTest / assembleDebug / lintDebug (no Android SDK
+  here); MemoryScreen/AssistantScreen/AssistantViewModel/AppContainer/MultimodalGate not harness-compiled
+  (Compose/Android-bound) — inspection-only. On phone: memory add/edit/delete/clear persists across restart;
+  Gate L image-input result on the E2B bundle (record in docs/benchmarks.md); NOTICE vs actual dependency
+  tree. Encrypted storage + smart-home integration are owner-approved future slices, not enabled.
+- Next: owner phone acceptance + benchmarks sweep; v2 candidates only after sign-off (vision via Gate L,
+  calendar, encrypted storage, smart-home, wake-word spike).
+
 ### 2026-11-28: Wave 3 — Agents D (be7aa0d), E (eac4b57), F (0cfe45d)
 
 - Goal: Wave 3 of `master_prompt_pending_tasks.md`, stacked on Agent C (`91f8474`). D ∥ E ∥ F.

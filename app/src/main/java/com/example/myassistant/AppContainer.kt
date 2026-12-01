@@ -203,7 +203,7 @@ class AppContainer(application: Context) {
         )
     }
 
-    private val personalMemoryStore = PersonalMemoryStore(appContext.filesDir)
+    val personalMemoryStore = PersonalMemoryStore(appContext.filesDir)
     private val modelInstalled = { modelManager.isInstalled(modelManager.active) }
     private val captureSkill = CaptureSkill(modelManager.llm, guardedNotes, guardedReminder, modelInstalled)
     private val personalSearchSkill = PersonalSearchSkill(

@@ -1,20 +1,31 @@
 # MyAssistant
 
 A personal, **on-device** Android voice assistant. Push-to-talk voice loop, everyday utilities
-(timers, alarms, reminders, notes, lists), calls/SMS drafts, weather, navigation, and web Q&A with
-spoken summaries and ranked key points. Speech, intent parsing, and (later) a local LLM run on the
-phone; the network is used only for grounded web search, weather, and fetching public pages.
+(timers, alarms, reminders, notes, lists), calls/SMS drafts, weather, navigation, web Q&A with
+spoken summaries and ranked key points, local Gemma workflows (capture, recall, writing help), an
+offline Telugu ↔ English interpreter, and personal routines. Speech, intent parsing, and a local
+Gemma LLM run on the phone; the network is used only for grounded web search, weather, and fetching
+public pages.
 
-> **Status:** early development. P0–P4 are implemented: voice I/O; daily utilities (Timer, Alarm,
-> Reminders, Notes, Lists, Weather, Navigation, Device control); calls/SMS drafts, Bluetooth headset
-> routing, and Quick Settings / widget / headset-button triggers; and online web Q&A with grounded
-> Gemini search, spoken summaries, numbered key points, and tappable sources. See
-> [`docs/TASKS.md`](docs/TASKS.md) for the roadmap and [`docs/PROGRESS.md`](docs/PROGRESS.md) for the
-> latest handoff. **Read [`AGENTS.md`](AGENTS.md) first** — it is the source of truth for rules.
+> **Status:** active development. Implemented: voice I/O with natural-pause handling and a Send
+> button; daily utilities (Timer, Alarm, Reminders, Notes, Lists, Weather, Navigation, Device
+> control); calls/SMS drafts, Bluetooth headset routing, and Quick Settings / widget / headset-button
+> triggers; online web Q&A (grounded Gemini search) **and** private/local article summaries with a
+> Share-to-summarize target and "summarize clipboard"; a PII-free action history with transactional
+> undo and per-tool policies; local Gemma capture (note + reminder), personal-data search, and
+> write/rewrite drafts; an offline two-speaker interpreter; saved places + a commute routine; and a
+> saved-memory manager (view/edit/delete/clear). See [`docs/TASKS.md`](docs/TASKS.md) for the roadmap
+> and [`docs/PROGRESS.md`](docs/PROGRESS.md) for the latest handoff. **Read [`AGENTS.md`](AGENTS.md)
+> first** — it is the source of truth for rules.
 >
 > Wikipedia reference lookups and public article highlights work without an API key. Configure a
 > search provider in `local.properties` for broader in-chat web results. For time-sensitive web
 > questions without a configured provider, MyAssistant can offer an approved browser search.
+>
+> The local Gemma model is **side-loaded** (`adb push`, below); it is not bundled. Wake-word listening
+> is **off by default** and not shipped — see [`docs/CAR_AND_HANDSFREE.md`](docs/CAR_AND_HANDSFREE.md).
+> Vision/smart-home features are gated feasibility work, not enabled — see
+> [`docs/GATE_L_MULTIMODAL.md`](docs/GATE_L_MULTIMODAL.md).
 
 ## Requirements
 - Android Studio (latest stable) with **Android SDK Platform 37.1**.
@@ -25,11 +36,16 @@ phone; the network is used only for grounded web search, weather, and fetching p
 ```bash
 # 1. Configure secrets (optional for now) — copy the template and edit:
 cp local.properties.example local.properties
-#    Android Studio usually sets sdk.dir for you. Add GEMINI_API_KEY / SEARCH_API_KEY later.
+#    Android Studio usually sets sdk.dir for you. Optional keys (see local.properties.example):
+#      GEMINI_API_KEY                       — grounded online search
+#      SEARCH_API_KEY + SEARCH_ENGINE_ID    — Google Programmable Search (private web results)
+#      BRAVE_API_KEY                        — Brave Search (alternative private provider)
+#    Without a provider, Wikipedia + public article highlights still work offline-of-keys.
 
-# 2. Build, test, install (phone connected over adb):
+# 2. Build, test, lint, install (phone connected over adb):
 ./gradlew :app:assembleDebug
 ./gradlew :app:testDebugUnitTest
+./gradlew :app:lintDebug
 ./gradlew :app:installDebug
 ```
 Then open **MyAssistant**, tap **Talk**, and try things like:
@@ -43,6 +59,14 @@ Then open **MyAssistant**, tap **Talk**, and try things like:
 - `open WhatsApp and search for Asha` · `send a WhatsApp message to Asha saying See you at 7!`
 - `show notifications` · `read WhatsApp notifications`
 - `change the song` · `pause the music` · `resume` · `play Take On Me on Spotify`
+- `the bike service is Friday at ten. Remind me Thursday evening to check the warranty` (capture → preview → confirm)
+- `what did I say about the bike?` · `search my notes for warranty` (local recall, works without the model)
+- `rewrite this politely: ...` · `draft a short reply saying ...` · `clean up my last note` (drafts stay reviewable)
+- `save my home address as 12 MG Road` · `take me home` · `start my commute` · `focus mode for 25 minutes` · `good night`
+- `remember that my passport is in the drawer` · `what do you remember?` (manage in Settings → Manage saved memory)
+
+Tap **Interpreter** in the top bar for the offline Telugu ↔ English conversation screen (two speaker
+buttons, Retry, Type instead; turns stay in RAM and are discarded on Clear/exit).
 
 To test media commands, start playback and enable MyAssistant under Android **Notification access**.
 Playback controls use this access to find the active player. Named-song search depends on whether the
@@ -83,13 +107,17 @@ app/src/main/java/com/example/myassistant/
   voice/     AndroidSttEngine, AndroidTtsEngine
   nlu/       pure parsers: Time, Note, List, Reminder, Weather, Navigation, Device, Call, Sms, WebQuery
   skills/    Timer, Alarm, Reminder, Notes, Lists, Weather, Navigation, Device, Call, Sms, Web,
-             ContactResolver, Echo (temporary)
-  data/      Room (AppDatabase + Note/ListItem/Reminder entities & DAOs), SettingsStore (DataStore), Secrets
-  service/   ReminderScheduler, ReminderReceiver, BootReceiver, AssistantTileService
-  voice/     AndroidSttEngine, AndroidTtsEngine, AudioSessionManager (Bluetooth), HeadsetTrigger
-  web/       OpenMeteoClient, GeminiGroundedSearch (+SearchProvider), ConnectivityChecker, SearchCache, GoogleHandoff
-  ui/        Compose screen, ViewModel, permission helper, AssistantWidget, ResultsPanel
-  llm/       (local LLM arrives in P5)
+             Capture, PersonalSearch, WriteAssist, Briefing, Routine, Media, Notification, WhatsApp,
+             Undo, UnitConvert, Calculator, ClipboardSummarize, PersonalMemory, ContactResolver
+  data/      Room v2 (AppDatabase + Note/ListItem/Reminder/ActionLog/ToolPolicy entities & DAOs),
+             SettingsStore + PlacesStore (DataStore), PersonalMemoryStore, SmartHomeGate, Secrets
+  service/   ReminderScheduler, ReminderReceiver, BootReceiver, AssistantTileService, NotificationAccessService
+  voice/     AndroidSttEngine, AndroidTtsEngine, SpeechSession, AudioSessionManager (Bluetooth), HeadsetTrigger
+  web/       OpenMeteoClient, GeminiGroundedSearch, PrivatePipeline + PrivateSearch (Programmable/Brave),
+             ReadabilityExtractor, TextRank, ConnectivityChecker, SearchCache, GoogleHandoff
+  ui/        Compose screen, ViewModel, Interpreter + Memory + VoiceSettings screens, ShareActivity,
+             permission helper, AssistantWidget, ResultsPanel
+  llm/       ModelManager, LiteRtLlmEngine (LiteRT-LM 0.18.0), LocalTranslator, GateL + MultimodalGate (debug)
 ```
 
 ## Documentation
@@ -100,12 +128,20 @@ app/src/main/java/com/example/myassistant/
 - [`docs/SPEC_INTENTS.md`](docs/SPEC_INTENTS.md) — phrases → skills → slots.
 - [`docs/CONVENTIONS.md`](docs/CONVENTIONS.md) — code style, privacy, tests.
 - [`docs/PROGRESS.md`](docs/PROGRESS.md) — handoff log + verified API/version facts.
+- [`docs/CAR_AND_HANDSFREE.md`](docs/CAR_AND_HANDSFREE.md) — car/steering-wheel + wake-word feasibility.
+- [`docs/GATE_L_MULTIMODAL.md`](docs/GATE_L_MULTIMODAL.md) — Gate L image-input probe + smart-home gate.
+- [`docs/STORAGE_SECURITY.md`](docs/STORAGE_SECURITY.md) — encrypted-at-rest storage evaluation.
 
 ## Privacy
-No transcript/contact/message logging. Notes and reminders stay on the phone (`allowBackup=false`).
-API keys live only in `local.properties` → `BuildConfig`. Private and Online lookups show the
-destination and exact query or URL for approval. Offline disables new lookups. Article highlights
-and notification previews are processed on the phone.
+No transcript/contact/message logging; the action history is PII-free (operation type + outcome only).
+Notes, reminders, lists and saved memory stay on the phone (`allowBackup=false`). API keys live only
+in `local.properties` → `BuildConfig`. Private and Online lookups show the destination and exact query
+or URL for approval; Offline disables new lookups. Article highlights and notification previews are
+processed on the phone. Interpreter turns live in RAM only and are discarded on Clear/exit. Drafts
+(SMS/WhatsApp/ETA/writing) are always reviewed before any handoff — nothing is auto-sent. The
+microphone is push-to-talk; there is no always-on listening. Saved memory can be viewed, edited,
+individually deleted, or wiped in **Settings → Manage saved memory**. Encrypted-at-rest storage is
+evaluated but not yet enabled — see [`docs/STORAGE_SECURITY.md`](docs/STORAGE_SECURITY.md).
 
 ## License
 See [`NOTICE`](NOTICE) for third-party libraries and their licenses.
