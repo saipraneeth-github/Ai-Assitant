@@ -408,15 +408,27 @@ timer” still routes directly, and “Clear conversation context” clears rece
 The iQOO 12 instrumented test passed with real Gemma and synthetic utterances. The microphone
 and actual timer/reminder actions remain the manual check above.
 
-### [ ] T-077 Write, rewrite, and find personal information
+### [~] T-077 Write, rewrite, and find personal information
+
+Agent D (be7aa0d): `WriteAssistSkill` (rewrite/draft/cleanup-last-note; cleanup saves a NEW note after
+Confirm, drafts never sent) and `PersonalSearchSkill` (local Room keyword recall + Gemma answer over
+matched excerpts, deterministic fallback). 14 unit tests. Phone acceptance pending owner.
 
 Deps: T-052 for model-assisted writing. Add draft and rewrite for user-provided messages, editable note cleanup and proposed action items, and Ask Your Notes with local Room keyword search before any summarization. The brief uses dates and reminders computed by Kotlin; E2B can phrase the result with a deterministic fallback. Drafts remain reviewable before any external handoff. Ask Your Notes should be useful with the model unavailable.
 
-### [ ] T-078 Optional hands-free and device integrations
+### [~] T-078 Optional hands-free and device integrations
+
+Feasibility note delivered (0cfe45d, docs/CAR_AND_HANDSFREE.md): Android 14-16 microphone FGS rules,
+battery estimate, sherpa-onnx vs openWakeWord license/size/CPU comparison. Wake word stays opt-in OFF;
+no native binary added. Vision/home control remain owner-scoped.
 
 Evaluate an opt-in wake word locally with an explicit listening indicator and battery test. Enable vision only when Gate L verifies the exact bundle and Android runtime accept images on the target phone. Scope home control after identifying the owner's compatible devices and their supported local interfaces.
 
-### [ ] T-079 Two-person offline interpreter
+### [~] T-079 Two-person offline interpreter
+
+Agent E (eac4b57): `LocalTranslator` (translation-only prompt, sanitize, timeout), `InterpreterSession`
+(serialized capture→translate→speak, Stop/Retry/Type-instead, missing-voice banner, RAM-only turns),
+Interpreter screen + per-locale STT/TTS. 16 unit tests. Five-turn offline phone acceptance pending owner.
 
 Deps: T-052 for the Gemma translation backend. Start with Telugu ↔ English.
 Use a dedicated conversation screen with two big buttons, one per speaker. Each press starts one
@@ -441,19 +453,35 @@ transcript. Record end-of-speech to translated-audio latency and any unavailable
 Implementation in place. Play, pause, next and previous target an active external Android media session. Song search delegates to a compatible Android music app.
 Accept: with the car parked, enable MyAssistant under Android notification access, start music through the paired car, open MyAssistant and use Talk or the foreground headset trigger. Try “change the song,” “pause the music,” “resume,” and “play Take On Me on Spotify” (or name another installed compatible player). Record which apps actually begin playback and how the car/headset button is routed. Revoke notification access and verify the spoken fallback. Also test an unsupported app and an offline track.
 
-### [ ] T-071 Car voice activation and safe preferences
+### [~] T-071 Car voice activation and safe preferences
+
+preferredMusicApp setting + MediaSkill/commute wiring (0cfe45d). Steering-wheel/Bluetooth
+VOICE_COMMAND routing and ROLE_ASSISTANT feasibility documented (docs/CAR_AND_HANDSFREE.md);
+VOICE_COMMAND alias deferred to owner car test. Locked-phone trigger behavior UNVERIFIED.
 
 Verify the actual car's steering-wheel/voice-button routing, phone-lock behavior, and Bluetooth microphone separately from playback. Investigate the Android default-assistant path if the hardware delegates to it. Add a saved preferred music app after testing compatible players. Accept: an explicitly triggered turn can skip or request a song with the phone locked on the target hardware, or document the device's supported trigger and limitations.
 
-### [ ] T-072 Capture and follow up with Gemma
+### [~] T-072 Capture and follow up with Gemma
+
+Agent D (be7aa0d): `CaptureSkill` — deterministic Kotlin split first, Gemma JSON accepted only if
+verbatim + locally re-parsed, one A.M./P.M. clarifying question, preview+Confirm before note/reminder
+writes. 10 unit tests. Phone acceptance pending owner.
 
 Deps: T-052. Ahead of T-055, use Gemma-4-E2B-it to propose a structured note and reminder from natural speech. Validate the draft and relative date locally, ask one question if the time is ambiguous, and use the existing note and reminder components after confirmation. Accept: “The bike service is Friday at ten. Remind me Thursday evening to check the warranty” becomes a reviewed note and scheduled reminder. Explicit timer, navigation and media requests continue through rules.
 
-### [ ] T-073 Recall and daily briefing
+### [~] T-073 Recall and daily briefing
+
+`BriefingSkill` (Wave 1) reads due/overdue reminders, notes and lists with weather behind the existing
+approval gate; `PersonalSearchSkill` (be7aa0d) provides source-attributed recall; commute step added
+in 0cfe45d. Phone acceptance pending owner.
 
 Deps: T-072. Retrieve relevant saved notes and reminders locally, show the source, and let the user correct or forget entries. Read due and overdue commitments on demand. Accept: the next day, “What did I say about the bike?” retrieves the original note, and “What needs my attention?” includes the reminder.
 
-### [ ] T-074 Personal routines and app handoffs
+### [~] T-074 Personal routines and app handoffs
+
+Agent F (0cfe45d): `PlacesStore`/`PlacesCodec` (home/work/custom), NavigationSkill saved-label
+resolution, commute routine with per-step keyPoints and an ETA draft gated on a named contact
+(never auto-sent). 17 unit tests. Phone acceptance pending owner.
 
 Start with saved destinations, “take me home,” and a commute routine that launches navigation and requests a saved playlist. Add an ETA message draft, share-to-action for links or pasted text, and opt-in calendar context as separate slices. Give each step its own result and require review for external messages. Accept: a commute request performs the supported steps once and tells the user which step needs help.
 

@@ -65,6 +65,44 @@
 - UNVERIFIED / owner must check: <list>
 - Next: T-0YY
 
+### 2026-11-28: Wave 3 — Agents D (be7aa0d), E (eac4b57), F (0cfe45d)
+
+- Goal: Wave 3 of `master_prompt_pending_tasks.md`, stacked on Agent C (`91f8474`). D ∥ E ∥ F.
+- **Agent D (T-072/073/077):** `CaptureSkill` (multi-clause note+reminder; deterministic Kotlin split
+  first, Gemma JSON accepted only if verbatim + locally re-parsed, one A.M./P.M. question,
+  preview+Confirm gate), `PersonalSearchSkill` (local Room keyword recall top-5 with source+date,
+  Gemma answer over ≤1500-char excerpts, deterministic fallback), `WriteAssistSkill` (rewrite/draft/
+  cleanup-last-note; cleanup saves a NEW note after Confirm, drafts never sent). SkillRouter isCapture
+  bypass; ToolPolicyStore +3 rows (31). BriefingSkill left unchanged — existing weather approval gate
+  covers the briefing acceptance. 24 unit tests.
+- **Agent E (T-079):** `LocalTranslator` (translation-only prompt preserving names/prices/dates/negation,
+  sanitizes labels/fences/quotes, 25s timeout, ModelMissing before engine load), `InterpreterSession`
+  (strict capture→translate→speak serialization; mic never listens while speaking; Stop cancels
+  STT/LLM/TTS; Retry; Type-instead; missing-offline-voice banner still shows the translation; RAM-only
+  turns discarded on Clear/dispose), Interpreter screen (two 96dp speaker buttons, pair selector,
+  transcript, banners) + top-bar entry; `AndroidSttEngine.listenIn(locale)` / `AndroidTtsEngine.speakIn`.
+  SpeechPreferences deliberately unchanged (InterpreterLanguage carries en-IN/te-IN tags). 16 unit tests.
+- **Agent F (T-074/071/078):** `PlacesStore` (DataStore) + pure `PlacesCodec` (home/work/custom labels,
+  casing preserved); NavigationSkill resolves saved labels ("take me home"), guides save when missing;
+  commute routine with per-step keyPoints (navigation to work + preferred music + ETA draft offer);
+  ETA draft only prepared after the user names a contact, never auto-sent; `SettingsStore.preferredMusicApp`
+  + Settings field, MediaSkill uses it when no player named; shared `TimeFormat`. Feasibility doc
+  `docs/CAR_AND_HANDSFREE.md`: steering-wheel/Bluetooth VOICE_COMMAND routing, ROLE_ASSISTANT
+  (VoiceInteractionService) feasibility, Android 14-16 microphone FGS rules, battery estimate,
+  sherpa-onnx (Apache-2.0, 5.4 MB int8) vs openWakeWord (code Apache-2.0, models CC BY-NC-SA —
+  non-commercial blocker) comparison. Wake word stays opt-in OFF; no native binary added. 17 unit tests.
+- Measured: **366/366 harness tests pass, run twice** (45 classes, 125 compiled files). Core boundary
+  clean (no outward imports). Commits: D `be7aa0d`, E `eac4b57`, F `0cfe45d` (+ this docs commit).
+- UNVERIFIED / owner must check: Gradle :app:testDebugUnitTest / assembleDebug / lintDebug (no Android
+  SDK here); AppContainer/WebSkill/MainActivity/ShareActivity/PrivatePageFetcher/ReadabilityExtractor/
+  InterpreterScreen/InterpreterViewModel not harness-compiled (okhttp/Compose deps); Agent E voice-engine
+  + AppContainer edits inspection-only. On phone: five-turn offline interpreter (names/prices/dates/
+  negation, Stop/Retry/Clear), capture preview+confirm, personal recall, commute partial-failure
+  reporting, ETA draft review, preferred music launch, car steering-wheel routing. Room 2.json hash
+  still UNVERIFIED vs KSP (no schema change in Wave 3). Private-search key choice [HUMAN] still open.
+- Next: owner phone acceptance + benchmarks; then v2 candidates (vision Gate L, calendar, wake-word spike
+  only after owner sign-off).
+
 ### 2026-11-28: Agent B (Wave 2) — T-081 Room v2 action log, transactional undo, persisted tool policies
 
 - Goal: Wave 2 / Agent B of `master_prompt_pending_tasks.md`, stacked on Agent A (`733302a`).
