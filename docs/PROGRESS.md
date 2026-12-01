@@ -65,6 +65,48 @@
 - UNVERIFIED / owner must check: <list>
 - Next: T-0YY
 
+### 2026-11-28: Agent A — voice/WhatsApp reliability + architecture hygiene (Arena sandbox)
+
+- Goal: finish Wave 1 / Agent A of `master_prompt_pending_tasks.md` on top of `origin/main`
+  (`073b607`). Synced the branch to main first (`git reset --hard origin/main`); the earlier
+  uncommitted review-handoff note was discarded by that sync.
+- Done (hygiene): removed the `core → nlu` boundary violation. `core/SkillRouter.kt` no longer
+  imports `nlu.WhatsAppParser`; it takes an injected `isCombinedSearch: (String) -> Boolean`
+  (default `{ false }`), wired in `AppContainer.kt` as `WhatsAppParser::isCombinedSearch`.
+  Merged the duplicate `NotificationListenerService`: deleted `service/MediaAccessService.kt`,
+  repointed `skills/MediaSkill.kt` to `NotificationAccessService`, and removed the second manifest
+  `<service>` block. Android Settings now shows a single Notification Access entry.
+- Done (WhatsApp reliability): added `localNumberToE164(raw, countryIso)` fallback used when
+  `PhoneNumberUtils.formatNumberToE164` returns null — handles a leading `+`, the `00` prefix, a
+  single trunk `0`, spaces/dashes/parentheses, and a 40-country calling-code map (e.g. `+91` for a
+  bare 10-digit Indian number). `openWhatsApp` now tries `whatsapp://send?phone=…&text=…`, then
+  `https://api.whatsapp.com/send?…`, then `https://wa.me/…`, each across `com.whatsapp` and
+  `com.whatsapp.w4b`, returning on the first that launches. `<queries>` already declared both
+  packages upstream.
+- Verified, not rewritten (already shipped via T-087x): speech silence constants (3500/2500 ms),
+  inter-segment joining wait (3000 ms), 60 s normal-turn cap, `SttEngine.finishListening()` →
+  `SpeechSession.finishNow()` → Send button, and the TTS `setLanguage` offline-voice fallback.
+  Note: upstream `SpeechSessionTest` deliberately treats a partial-only outer timeout as
+  `TIMEOUT` (no auto-submit of unfinished speech); the captured transcript is submitted via the
+  explicit Send/`finishNow()` control instead. Kept that merged behavior to preserve those tests.
+- Files: `core/SkillRouter.kt`, `AppContainer.kt`, `service/MediaAccessService.kt` (deleted),
+  `service/NotificationAccessService.kt`, `skills/MediaSkill.kt`, `skills/WhatsAppSkill.kt`,
+  `AndroidManifest.xml`, `skills/PersonalCommandsTest.kt`, and new `skills/WhatsAppNumberTest.kt`.
+- Gradle/manifest/schema: no new dependencies; no Room schema change (`AppDatabase` stays v1);
+  manifest lost one duplicate listener `<service>` (no permission changes).
+- Measured: standalone Kotlin 2.4.21 harness — **287/287 JVM tests pass, twice** (31 classes),
+  including the new `WhatsAppNumberTest` (E.164 fallback + launch-chain order/failure) and the
+  existing `SpeechSessionTest`, `OrchestratorTest`, `PersonalCommandsTest`, `WhatsAppReplyTest`.
+  `core` boundary grep clean; exactly one `NotificationListenerService` in the manifest.
+- Decisions: respected the owner's merged speech-timeout semantics rather than the older plan
+  prose; scoped strictly to Agent A owned files (no Room, no PrivatePipeline, no new tabs).
+- UNVERIFIED / owner must check: real `:app:assembleDebug` / `:app:testDebugUnitTest` /
+  `:app:lintDebug` (no Android SDK/Gradle in this sandbox); 2.5 s mid-sentence pause without
+  cut-off; tap Send mid-dictation; a WhatsApp draft to an Indian 10-digit contact via each launch
+  scheme on FuntouchOS; single Notification Access grant covering media + notification reading.
+- Next: Wave 2 — Agent B (`T-081` Room v2 + undo + policies) ∥ Agent C (`T-055/056/057`
+  PrivatePipeline + Share + clipboard).
+
 ### 2026-12-01: T-087b Voice, WhatsApp, and features patch review
 
 - Integrated the local `myassistant-voice-whatsapp-and-features.patch`. Speech stitches through a

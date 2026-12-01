@@ -1,13 +1,18 @@
 package com.example.myassistant.core
 
 import android.util.Log
-import com.example.myassistant.nlu.WhatsAppParser
 import kotlinx.coroutines.CancellationException
 
 class SkillRouter(
     private val skills: List<Skill>,
     private val localFallback: (suspend (SkillContext, Utterance) -> AssistantResponse?)? = null,
     private val offlineAnswer: (suspend (SkillContext, Utterance) -> AssistantResponse)? = null,
+    /**
+     * Predicate injected from AppContainer (ARCHITECTURE §3: `core` must not import `nlu`).
+     * Returns true for a single combined "search … and …" request that should bypass the
+     * multi-command block. Defaults to false so pure-core tests keep the strict behavior.
+     */
+    private val isCombinedSearch: (String) -> Boolean = { false },
     /** Called when nothing matches. Default offers a web search via the skill with id "web", if registered. */
     private val noMatch: suspend (SkillContext, Utterance) -> AssistantResponse = { ctx, u ->
         skills.firstOrNull { it.id == "web" }
@@ -36,7 +41,7 @@ class SkillRouter(
             return AssistantResponse("There is no action waiting for confirmation.")
         }
         if (promptOverride.containsMatchIn(u.text)) return AssistantResponse("Tell me the action you want in your own words.")
-        if (multipleCommands.containsMatchIn(u.text) && !WhatsAppParser.isCombinedSearch(u.raw)) {
+        if (multipleCommands.containsMatchIn(u.text) && !isCombinedSearch(u.raw)) {
             return AssistantResponse("Please give me one command at a time.")
         }
         val best = skills

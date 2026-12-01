@@ -58,16 +58,8 @@
             </intent-filter>
         </activity>
 
-        <service
-            android:name=".service.MediaAccessService"
-            android:exported="false"
-            android:label="@string/app_name"
-            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
-            <intent-filter>
-                <action android:name="android.service.notification.NotificationListenerService" />
-            </intent-filter>
-        </service>
-
+        <!-- Single notification listener: one Notification Access grant covers media sessions
+             (MediaSkill) and on-demand notification reading (NotificationSkill/WhatsAppReplySkill). -->
         <service
             android:name=".service.NotificationAccessService"
             android:exported="false"

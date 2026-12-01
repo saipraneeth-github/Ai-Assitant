@@ -158,23 +158,71 @@ internal class WhatsAppSkill(
                 .ifBlank { Locale.getDefault().country }
                 .uppercase(Locale.ROOT)
             return PhoneNumberUtils.formatNumberToE164(raw, simCountry)
+                ?: localNumberToE164(raw, simCountry)
         }
 
         fun openWhatsApp(context: Context, number: String, body: String): Boolean {
-            val uri = Uri.Builder().scheme("https").authority("wa.me").appendPath(number.removePrefix("+"))
-                .apply { if (body.isNotEmpty()) appendQueryParameter("text", body) }.build()
-            for (packageName in whatsappPackages) {
-                try {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage(packageName)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    return true
-                } catch (_: ActivityNotFoundException) {
-                    // Try the other edition.
-                } catch (_: SecurityException) {
-                    // The installed app may not allow this intent.
+            val digits = number.removePrefix("+")
+            val text = if (body.isNotEmpty()) "&text=${Uri.encode(body)}" else ""
+            // FuntouchOS / Android 12–16: the custom scheme is most reliable, then the api host, then wa.me.
+            val uris = listOf(
+                Uri.parse("whatsapp://send?phone=$digits$text"),
+                Uri.parse("https://api.whatsapp.com/send?phone=$digits$text"),
+                Uri.Builder().scheme("https").authority("wa.me").appendPath(digits)
+                    .apply { if (body.isNotEmpty()) appendQueryParameter("text", body) }.build(),
+            )
+            for (uri in uris) {
+                for (packageName in whatsappPackages) {
+                    try {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage(packageName)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        return true
+                    } catch (_: ActivityNotFoundException) {
+                        // Try the next edition or launch URL.
+                    } catch (_: SecurityException) {
+                        // The installed app may not allow this intent.
+                    }
                 }
             }
             return false
         }
     }
 }
+
+/**
+ * Best-effort local-number → E.164 fallback for when [PhoneNumberUtils.formatNumberToE164] returns
+ * null (common on FuntouchOS for a bare 10-digit Indian number). Handles a leading `+`, the `00`
+ * international prefix, a single trunk `0`, and spaces/dashes/parentheses, then prepends the SIM /
+ * network / locale country calling code (e.g. `+91` for `IN`). Returns null when the country is
+ * unknown or the digits are implausible, so the caller can ask for a full international number.
+ */
+internal fun localNumberToE164(raw: String, countryIso: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    if (trimmed.startsWith("+")) {
+        val digits = trimmed.filter(Char::isDigit)
+        return if (digits.length in 8..15) "+$digits" else null
+    }
+    val digits = trimmed.filter(Char::isDigit)
+    if (digits.isEmpty()) return null
+    if (digits.startsWith("00")) {
+        val international = digits.drop(2)
+        return if (international.length in 8..15) "+$international" else null
+    }
+    val callingCode = COUNTRY_CALLING_CODES[countryIso.uppercase(Locale.ROOT)] ?: return null
+    val national = digits.removePrefix("0")
+    if (national.length !in 6..12) return null
+    val full = callingCode + national
+    return if (full.length in 8..15) "+$full" else null
+}
+
+/** Calling codes for the countries most likely to appear in a personal contact list. */
+private val COUNTRY_CALLING_CODES: Map<String, String> = mapOf(
+    "IN" to "91", "US" to "1", "CA" to "1", "GB" to "44", "AU" to "61", "DE" to "49",
+    "FR" to "33", "IT" to "39", "ES" to "34", "NL" to "31", "BE" to "32", "CH" to "41",
+    "AE" to "971", "SA" to "966", "QA" to "974", "KW" to "965", "OM" to "968", "BH" to "973",
+    "SG" to "65", "MY" to "60", "PK" to "92", "BD" to "880", "LK" to "94", "NP" to "977",
+    "ZA" to "27", "NG" to "234", "KE" to "254", "BR" to "55", "MX" to "52", "AR" to "54",
+    "JP" to "81", "KR" to "82", "CN" to "86", "RU" to "7", "ID" to "62", "PH" to "63",
+    "TH" to "66", "VN" to "84", "NZ" to "64", "IE" to "353", "SE" to "46", "NO" to "47",
+)

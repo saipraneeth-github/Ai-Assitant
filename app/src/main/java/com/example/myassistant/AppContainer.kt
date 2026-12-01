@@ -12,6 +12,7 @@ import com.example.myassistant.data.PersonalMemoryStore
 import com.example.myassistant.data.SettingsStore
 import com.example.myassistant.llm.ModelManager
 import com.example.myassistant.llm.LiteRtLlmEngine
+import com.example.myassistant.nlu.WhatsAppParser
 import com.example.myassistant.skills.AlarmSkill
 import com.example.myassistant.skills.BriefingSkill
 import com.example.myassistant.skills.RoutineSkill
@@ -179,6 +180,11 @@ class AppContainer(application: Context) {
         additionalTools = additionalAssistantTools(notesSkill, smsSkill),
     )
     private val offlineAnswer = OfflineAnswer(modelManager.llm, ::lookupsEnabled, webSkill::offerLookup)
-    val router = SkillRouter(skills, localFallback = localIntentFallback::handle, offlineAnswer = offlineAnswer::answer)
+    val router = SkillRouter(
+        skills,
+        localFallback = localIntentFallback::handle,
+        offlineAnswer = offlineAnswer::answer,
+        isCombinedSearch = WhatsAppParser::isCombinedSearch,
+    )
     val orchestrator = Orchestrator(stt, tts, router, skillContext, scope, audioSession)
 }

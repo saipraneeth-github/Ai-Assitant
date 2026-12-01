@@ -318,6 +318,17 @@ and evaluate wake word, endpoint detection, and default-assistant integration on
 Keep alternative speech engines optional. Measure latency, memory, and battery on the iQOO 12
 before selecting a backend, adding a warm service, or filtering larger tool sets by relevance.
 
+Arena Agent A (2026-11-28, sandbox): implementation/hygiene complete on top of `073b607`.
+Restored the `core` boundary (`SkillRouter` now takes an injected `isCombinedSearch` predicate;
+no `core → nlu` import). Merged `MediaAccessService` into the single `NotificationAccessService`
+so Notification Access is granted once (MediaSkill, NotificationSkill, WhatsAppReplySkill all use
+it). Added a local-number E.164 fallback (`localNumberToE164`, handles leading `0`/`00`/`+`,
+spaces/dashes, SIM/network/locale calling codes such as `+91` for IN) and a WhatsApp launch
+fallback chain `whatsapp://send` → `https://api.whatsapp.com/send` → `https://wa.me` across both
+editions. Speech cut-off constants, `finishNow()`/Send, and the TTS `setLanguage` fallback were
+already shipped upstream and are verified, not rewritten. 287/287 harness JVM tests pass (×2).
+Remaining: the phone acceptance sweeps below (owner-only) and a real Gradle build/test/lint.
+
 Speech session phone check: run 30 Talk turns in airplane mode. Say “echo red apple” 10 times,
 then say “echo red” followed by a 1.5-second pause and “apple” 10 times. For the last 10 turns,
 save a disposable note with “note voice approval test” and say “delete last note.” Confirm the
