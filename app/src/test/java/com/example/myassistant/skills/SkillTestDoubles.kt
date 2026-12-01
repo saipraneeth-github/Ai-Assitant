@@ -68,3 +68,13 @@ class RecordingSkill(override val id: String, private val reply: String = "Saved
         return AssistantResponse(reply)
     }
 }
+
+/** A routine step double: always matches, records the command text, returns a fixed status. */
+class StepSkill(override val id: String, private val reply: String) : Skill {
+    val calls = mutableListOf<String>()
+    override fun match(utterance: Utterance): Match = Match(1f)
+    override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match): AssistantResponse {
+        calls += utterance.text
+        return AssistantResponse(reply)
+    }
+}

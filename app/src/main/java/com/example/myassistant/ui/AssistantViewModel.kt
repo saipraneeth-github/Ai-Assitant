@@ -85,6 +85,12 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
     val idleTimeoutMs: StateFlow<Long> = container.settings.idleTimeoutMs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SettingsStore.DEFAULT_IDLE_TIMEOUT_MS)
+    val preferredMusicApp: StateFlow<String> = container.settings.preferredMusicApp
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+
+    fun setPreferredMusicApp(app: String) {
+        viewModelScope.launch { container.settings.setPreferredMusicApp(app) }
+    }
 
     private val _transcript = MutableStateFlow<List<TranscriptEntry>>(emptyList())
     val transcript: StateFlow<List<TranscriptEntry>> = _transcript

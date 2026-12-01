@@ -8,6 +8,7 @@ import com.example.myassistant.core.SkillRouter
 import com.example.myassistant.core.TtsEngine
 import com.example.myassistant.data.AppDatabase
 import com.example.myassistant.data.PersonalMemoryStore
+import com.example.myassistant.data.PlacesStore
 import com.example.myassistant.data.SettingsStore
 import com.example.myassistant.llm.ModelManager
 import com.example.myassistant.llm.LiteRtLlmEngine
@@ -210,6 +211,21 @@ class AppContainer(application: Context) {
     )
     private val writeAssistSkill = WriteAssistSkill(modelManager.llm, database.noteDao(), guardedNotes, modelInstalled)
 
+    val placesStore = PlacesStore(appContext)
+    private val navigationSkill = NavigationSkill { label -> placesStore.lookup(label) }
+    private val mediaSkill = MediaSkill { settings.preferredMusicApp.first() }
+    private val routineSkill = RoutineSkill(
+        timerSkill = guardedTimer,
+        deviceSkill = guardedDevice,
+        reminderDao = database.reminderDao(),
+        navigationSkill = navigationSkill,
+        mediaSkill = mediaSkill,
+        smsSkill = guardedSms,
+        lookupPlace = { label -> placesStore.lookup(label) },
+        savePlace = { label, address -> placesStore.save(label, address) },
+        preferredMusicApp = { settings.preferredMusicApp.first() },
+    )
+
     // Order matters: specific skills before the web catch-all (ARCHITECTURE §7).
     // CaptureSkill precedes note/reminder so a statement + reminder sentence routes to it.
     // EchoSkill is debug-only for testing the voice loop.
@@ -224,17 +240,17 @@ class AppContainer(application: Context) {
         guarded(personalSearchSkill),
         guarded(ListsSkill(database.listItemDao())),
         guarded(weatherSkill),
-        guarded(NavigationSkill()),
+        guarded(navigationSkill),
         guarded(WhatsAppSkill(contactResolver::resolve)),
         guarded(WhatsAppReplySkill()),
         guarded(NotificationSkill()),
         guardedDevice,
         guarded(BriefingSkill(database.reminderDao(), database.noteDao(), database.listItemDao(), weatherSkill) { settings.homeCity.first() }),
-        guarded(RoutineSkill(guardedTimer, guardedDevice, database.reminderDao())),
+        guarded(routineSkill),
         guarded(UnitConvertSkill()),
         guarded(CallSkill(contactResolver)),
         guardedSms,
-        guarded(MediaSkill()),
+        guarded(mediaSkill),
         guarded(CalculatorSkill(modelManager.llm, toolPolicyStore)),
         guarded(ClipboardSummarizeSkill(privatePipeline, isFocused = { clipboardFocused })),
         guarded(writeAssistSkill),

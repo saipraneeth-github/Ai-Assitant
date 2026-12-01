@@ -19,7 +19,9 @@ import com.example.myassistant.nlu.MediaAction
 import com.example.myassistant.nlu.MediaParser
 import com.example.myassistant.service.NotificationAccessService
 
-class MediaSkill : Skill {
+class MediaSkill(
+    private val preferredApp: suspend () -> String = { "" },
+) : Skill {
     override val id = "media"
 
     override fun match(utterance: Utterance): Match? {
@@ -34,7 +36,8 @@ class MediaSkill : Skill {
         val context = ctx.appContext
         val action = MediaAction.valueOf(match.slots.getValue("action"))
         return if (action == MediaAction.SEARCH) {
-            playSearch(context, match.slots.getValue("query"), match.slots.getValue("app"))
+            val named = match.slots.getValue("app")
+            playSearch(context, match.slots.getValue("query"), named.ifBlank { preferredApp() })
         } else {
             controlPlayback(context, action)
         }

@@ -10,9 +10,6 @@ import com.example.myassistant.data.ListItemDao
 import com.example.myassistant.data.NoteDao
 import com.example.myassistant.data.ReminderDao
 import com.example.myassistant.service.NotificationAccessService
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 
 /**
  * Daily Briefing skill: combines local reminders, open shopping list count, recent note count,
@@ -113,7 +110,4 @@ private fun visibleBriefingNotifications(ctx: SkillContext): Int {
     }
 }
 
-private val briefingTimeFormat = DateTimeFormatter.ofPattern("EEE, MMM d 'at' h:mm a")
 
-internal fun briefingTime(epochMillis: Long): String = Instant.ofEpochMilli(epochMillis)
-    .atZone(ZoneId.systemDefault()).format(briefingTimeFormat)

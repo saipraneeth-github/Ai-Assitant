@@ -117,6 +117,7 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     val modelStatus by viewModel.modelStatus.collectAsState()
     val homeCity by viewModel.homeCity.collectAsState()
     val idleTimeoutMs by viewModel.idleTimeoutMs.collectAsState()
+    val preferredMusicApp by viewModel.preferredMusicApp.collectAsState()
 
     var activeTab by rememberSaveable { mutableStateOf(AssistantTab.HOME) }
     var showVoiceSettings by rememberSaveable { mutableStateOf(false) }
@@ -184,6 +185,8 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                     onIdleTimeoutChange = viewModel::setIdleTimeoutMs,
                     toolPolicies = toolPolicies,
                     onToolPolicyChange = viewModel::setToolPolicy,
+                    preferredMusicApp = preferredMusicApp,
+                    onPreferredMusicAppChange = viewModel::setPreferredMusicApp,
                 )
                 AssistantTab.MODEL -> ModelTabContent(
                     viewModel = viewModel,
@@ -613,9 +616,12 @@ private fun SettingsTabContent(
     onIdleTimeoutChange: (Long) -> Unit,
     toolPolicies: List<ToolPolicySetting>,
     onToolPolicyChange: (String, ToolPermission) -> Unit,
+    preferredMusicApp: String = "",
+    onPreferredMusicAppChange: (String) -> Unit = {},
 ) {
     var cityDraft by remember(homeCity) { mutableStateOf(homeCity) }
     var rateDraft by remember(speechRate) { mutableStateOf(speechRate) }
+    var musicDraft by remember(preferredMusicApp) { mutableStateOf(preferredMusicApp) }
     val timeoutOptions = listOf(
         "5 min" to 5L * 60_000L,
         "10 min" to 10L * 60_000L,
@@ -646,6 +652,24 @@ private fun SettingsTabContent(
                         singleLine = true,
                     )
                     Button(enabled = cityDraft.trim() != homeCity, onClick = { onSaveHomeCity(cityDraft) }) {
+                        Text("Save")
+                    }
+                }
+
+                Text("Preferred music app (commute / play)", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedTextField(
+                        value = musicDraft,
+                        onValueChange = { musicDraft = it.take(60) },
+                        modifier = Modifier.weight(1f),
+                        placeholder = { Text("e.g. Spotify") },
+                        singleLine = true,
+                    )
+                    Button(enabled = musicDraft.trim() != preferredMusicApp, onClick = { onPreferredMusicAppChange(musicDraft) }) {
                         Text("Save")
                     }
                 }

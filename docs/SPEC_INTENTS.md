@@ -79,6 +79,13 @@ Every row below becomes a unit-test case. Add rows before implementing a skill.
 | rewrite this politely: send the report | write_assist | op=rewrite, style=politely | reviewable draft, nothing sent |
 | draft a short reply saying i will be late | write_assist | op=draft | reviewable draft, nothing sent |
 | clean up my last note | write_assist | op=cleanup | cleaned draft → confirm → saved as a NEW note |
+| save my home address as 12 mg road hyderabad | routine | kind=save_place, label=home | "Saved home." (address casing preserved) |
+| save place gym as anytime fitness kukatpally | routine | kind=save_place, label=gym | "Saved gym." |
+| take me home | navigate | destination=home → saved address | navigation to saved home; unsaved → save hint |
+| start my commute | routine | kind=commute | per-step keyPoints: navigation + music + ETA draft offer |
+| (commute ETA reply) priya | routine pending | contact name | SMS draft prepared for review — nothing sent |
+| focus mode for 25 minutes | routine | kind=focus, seconds=1500 | mute + timer, per-step status |
+| good night | routine | kind=bedtime | mute + torch off + next reminder |
 
 ## Negative / conflict cases (must NOT mis-route)
 | Utterance | Expected | Why |
