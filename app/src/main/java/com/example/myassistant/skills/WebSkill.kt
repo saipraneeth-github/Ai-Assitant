@@ -30,6 +30,7 @@ internal class WebSkill(
     private val cache: SearchCache,
     private val wikipedia: LookupProvider? = null,
     private val readPage: (suspend (HttpUrl) -> SearchResult?)? = null,
+    private val privateSynthesis: (suspend (String, SearchResult) -> AssistantResponse?)? = null,
     private val openBrowser: (SkillContext, String) -> Unit = { ctx, query ->
         GoogleHandoff.openInGoogle(ctx.appContext, query)
     },
@@ -74,7 +75,8 @@ internal class WebSkill(
             val result = provider.search(query)
             if (result != null) {
                 cache.put(query, result)
-                toResponse(result)
+                if (!wikiOnly) privateSynthesis?.invoke(query, result) ?: toResponse(result)
+                else toResponse(result)
             } else if (wikiOnly) {
                 AssistantResponse("Wikipedia didn't return a readable result. Try the topic's full name.")
             } else {

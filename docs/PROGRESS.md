@@ -65,6 +65,82 @@
 - UNVERIFIED / owner must check: <list>
 - Next: T-0YY
 
+### 2026-11-28: Agent B (Wave 2) — T-081 Room v2 action log, transactional undo, persisted tool policies
+
+- Goal: Wave 2 / Agent B of `master_prompt_pending_tasks.md`, stacked on Agent A (`733302a`).
+- Done: `AppDatabase` v2 with explicit `MIGRATION_1_2` (no destructive fallback) adding
+  `action_log(id, opType, timestampMs, outcome, targetTable, targetRowId, undone)` — strictly
+  PII-free (op/outcome/table names + row ids only) — and `tool_policies(toolName, policy)`.
+  Note/reminder creation runs in `database.withTransaction`, logging the stable `targetRowId`;
+  reminder scheduling failure rolls the row back. `UndoSkill` ("undo", "undo that",
+  "undo (my) last action") deletes the latest non-undone assistant-owned note/reminder by row id,
+  cancels the reminder's AlarmManager PendingIntent, and marks the log row undone.
+  `ToolPolicyStore` persists AUTO_RUN/ASK_FIRST/DISABLED overrides with an immutable safety floor
+  (`call`, `send_sms_draft`, `create_calendar_event`, `whatsapp`, `whatsapp_reply`, `clear_list`,
+  `clear_memory` — AUTO_RUN clamps to ASK_FIRST). Every skill is wrapped in `PolicyEnforcedSkill`;
+  `LocalToolRegistry`/`LocalIntentFallback`/`CalculatorSkill` consult the same store. History and
+  Tool Policies UI sections now read real Room DAOs (Flow-backed), with Auto disabled on
+  safety-floor rows. `UnitConvertSkill` answers 16 tested phrases offline
+  ("Convert 10 km to miles" → "10 kilometers is 6.21 miles.").
+- Files: `data/{ActionLogEntity,ToolPolicyEntity,AppDatabase}.kt`,
+  `skills/{ToolPolicyStore,PolicyEnforcedSkill,UndoSkill,NotesSkill,ReminderSkill,LocalToolRegistry,LocalIntentFallback,CalculatorSkill}.kt`,
+  `AppContainer.kt`, `ui/{AssistantViewModel,AssistantScreen}.kt`,
+  `app/schemas/com.example.myassistant.data.AppDatabase/2.json`,
+  `app/src/androidTest/.../data/MigrationTest.kt` (raw-SQL v1→v2; no room-testing dependency),
+  tests `data/ActionLogSchemaTest.kt`, `skills/{ToolPolicyStoreTest,UndoSkillTest,UnitConvertSkillTest}.kt`.
+- Gradle/manifest/schema: Room schema v1→v2 (additive CREATE TABLEs only; notes/list_items/reminders
+  untouched); no new dependencies; no manifest change.
+- Measured: harness **295/295 JVM tests pass, twice** (35 classes) at commit `c8c3f36`.
+  v2 schema identityHash computed with the exact Room algorithm (recovered from androidx room3
+  sources; v1 hash reproduced bit-for-bit as a cross-check): `9a4b1c5b1b2294751a8f2834a45235e3`.
+- Decisions: instrumented migration test uses `openOrCreateDatabase` + `PRAGMA user_version = 1`
+  + v1 identity-hash insert instead of adding `androidx.room:room-testing` (owner approval rule).
+- UNVERIFIED / owner must check: Gradle build/unit/lint; KSP's own `2.json` hash vs the computed
+  one; on-phone v1→v2 migration preserving data; "Note buy coffee" → "Undo my last action" →
+  "Read my notes"; reminder undo cancelling a live alarm; policy chips persisting across restart.
+- Next: Agent C (T-055/056/057), then Wave 3 (D ∥ E  F).
+
+### 2026-11-28: Agent C (Wave 2) — T-055/056/057 PrivatePipeline, Share target, clipboard summarize
+
+- Goal: Wave 2 / Agent C of `master_prompt_pending_tasks.md`, stacked on Agent B (`c8c3f36`).
+- Done: `web/PrivatePipeline.kt` — `summarizeUrl(url, onStreamTts)`, `summarizeText`,
+  `answer(query)` / `answer(query, hits)`. `preload()` fires immediately on intent match (before
+  fetch); a 3,000 ms watchdog speaks "Working on it." via TtsEngine and is cancelled on first
+  token/error/completion; fetch has an 8 s timeout (`PrivatePageFetcher`: Proxy.NO_PROXY +
+  public-DNS filter, no redirects, ReadabilityExtractor); TextRank ranks sentences within
+  `maxPromptTokens` (default 800, ~4 chars/token estimate) in original order; PROMPTS §2 prompt →
+  `ModelManager.llm.generateStream` → `speakStream` + `SummaryStreamParser`; returns
+  `AssistantResponse(spoken="", display=summary, keyPoints, sources)`. Empty summary → one format
+  retry → speak/display top-2 TextRank sentences; engine exceptions take the same fallback;
+  missing model → install hint (direct summarize) or snippet cards (web answer). Zero
+  GeminiGroundedSearch references (structural: the pipeline only receives the private search
+  chain + page fetcher). `WebSkill` gains `privateSynthesis`: after the user approves a private
+  provider query, hits + installed model → local synthesis with sources; otherwise the existing
+  snippet cards; Wikipedia/Gemini paths untouched. `ui/ShareActivity.kt` + manifest
+  `ACTION_SEND`/`text/plain` filter summarizes shared URLs/text with streaming speech and a
+  scrollable result card. `ClipboardSummarizeSkill` ("summarize (the) clipboard" /
+  "summarize what I copied", both spellings) reads ClipboardManager only while MainActivity has
+  window focus (`onWindowFocusChanged`/`onPause` → `AppContainer.setClipboardFocused`), rejects
+  indirect utterances, and handles an empty clipboard.
+- Files: `web/{PrivatePipeline,PrivatePageFetcher,Article}.kt` (Article moved out of
+  `ReadabilityExtractor.kt`), `skills/{ClipboardSummarizeSkill,WebSkill}.kt`, `ui/ShareActivity.kt`,
+  `ui/MainActivity.kt`, `AppContainer.kt`, `AndroidManifest.xml`,
+  tests `web/PrivatePipelineTest.kt` (8) + `skills/ClipboardSummarizeSkillTest.kt` (6).
+- Gradle/manifest/schema: one new exported `<activity>` with the SEND filter; no new dependencies;
+  no Room change; no SpeechSession/WhatsAppSkill change.
+- Measured: harness **309/309 JVM tests pass, twice** (37 classes, 107 files). New FakeLlmEngine
+  tests cover preload-before-fetch ordering, watchdog fires at 3 s on a slow fetch and stays
+  silent on a fast first token, retry-then-success, retry-then-TextRank fallback, engine-throw
+  fallback, model-missing paths, and single-search synthesis (no second provider call).
+- Decisions: retry uses a stricter format reminder (LlmEngine has no temperature knob);
+  `privateSynthesis` runs inside WebSkill's existing approval block so consent still gates the
+  network; clipboard reads are foreground-focus-gated per Android 12+ restrictions.
+- UNVERIFIED / owner must check: Gradle build/unit/lint (ShareActivity/AppContainer/MainActivity
+  are Compose/okhttp-bound, outside the JVM harness); Share Sheet from Chrome on the iQOO 12 —
+  first spoken sentence before generation completes (<20 s target); clipboard summarize with
+  focus/empty cases; private-provider synthesis with a real key; watchdog audibility vs TTS queue.
+- Next: Wave 3 — Agent D (T-072/073/077) ∥ Agent E (T-079) ∥ Agent F (T-074/071/078).
+
 ### 2026-11-28: Agent A — voice/WhatsApp reliability + architecture hygiene (Arena sandbox)
 
 - Goal: finish Wave 1 / Agent A of `master_prompt_pending_tasks.md` on top of `origin/main`

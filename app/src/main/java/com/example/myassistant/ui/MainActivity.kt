@@ -5,6 +5,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
+import com.example.myassistant.MyAssistantApp
 import com.example.myassistant.voice.HeadsetTrigger
 
 /**
@@ -51,9 +52,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        (application as MyAssistantApp).container.setClipboardFocused(hasFocus)
+    }
+
     override fun onPause() {
         super.onPause()
         headsetTrigger.stop()
+        (application as MyAssistantApp).container.setClipboardFocused(false)
     }
 
     override fun onDestroy() {

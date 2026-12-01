@@ -19,6 +19,7 @@ import com.example.myassistant.skills.RoutineSkill
 import com.example.myassistant.skills.UnitConvertSkill
 import com.example.myassistant.skills.CallSkill
 import com.example.myassistant.skills.CalculatorSkill
+import com.example.myassistant.skills.ClipboardSummarizeSkill
 import com.example.myassistant.skills.ContactResolver
 import com.example.myassistant.skills.DeviceSkill
 import com.example.myassistant.skills.EchoSkill
@@ -51,8 +52,12 @@ import com.example.myassistant.web.GeminiGroundedSearch
 import com.example.myassistant.web.PublicPageReader
 import com.example.myassistant.web.WikipediaSearch
 import com.example.myassistant.web.OpenMeteoClient
+import com.example.myassistant.web.PrivatePageFetcher
+import com.example.myassistant.web.PrivatePipeline
+import com.example.myassistant.web.PrivateSearchChain
 import com.example.myassistant.web.PrivateSearchProvider
 import com.example.myassistant.web.ProgrammableSearch
+import com.example.myassistant.web.WebHit
 import com.example.myassistant.web.SearchCache
 import com.example.myassistant.web.SearchResult
 import com.example.myassistant.core.InternetLookups
@@ -128,10 +133,34 @@ class AppContainer(application: Context) {
     private val guardedSms = guarded(smsSkill)
     private val guardedDevice = guarded(deviceSkill)
 
-    private val searchLookups = buildList {
-        if (Secrets.hasProgrammableSearch) add(searchLookup("Google Programmable Search", ProgrammableSearch(httpClient)))
-        if (Secrets.hasBraveKey) add(searchLookup("Brave Search", BraveSearch(httpClient)))
+    private val privateSearchProviders = buildList<PrivateSearchProvider> {
+        if (Secrets.hasProgrammableSearch) add(ProgrammableSearch(httpClient))
+        if (Secrets.hasBraveKey) add(BraveSearch(httpClient))
     }
+    private val searchLookups = privateSearchProviders.map { provider ->
+        val name = if (provider is ProgrammableSearch) "Google Programmable Search" else "Brave Search"
+        searchLookup(name, provider)
+    }
+    private val privateSearch = PrivateSearchChain(privateSearchProviders)
+    private val privatePageFetcher = PrivatePageFetcher(httpClient)
+    internal val privatePipeline = PrivatePipeline(
+        llm = modelManager.llm,
+        preload = modelManager::preload,
+        tts = tts,
+        isModelInstalled = { modelManager.isInstalled(modelManager.active) },
+        fetchArticle = privatePageFetcher::fetch,
+        search = privateSearch::search,
+        parseUrl = { raw -> PublicPageReader.parseUrl(raw)?.toString() },
+    )
+
+    @Volatile
+    private var clipboardFocused = false
+
+    /** MainActivity updates this so clipboard reads only happen while the UI has window focus. */
+    fun setClipboardFocused(focused: Boolean) {
+        clipboardFocused = focused
+    }
+
     private val webSkill = WebSkill(
         lookupsEnabled = ::lookupsEnabled,
         isOnline = connectivity::isOnline,
@@ -144,6 +173,16 @@ class AppContainer(application: Context) {
         cache = searchCache,
         wikipedia = LookupProvider("Wikipedia", search = WikipediaSearch(httpClient)::search),
         readPage = PublicPageReader(httpClient)::read,
+        privateSynthesis = { query, result ->
+            if (searchLookups.isNotEmpty() && modelManager.isInstalled(modelManager.active)) {
+                val hits = result.sources.mapIndexed { index, source ->
+                    WebHit(source.title, source.url, result.keyPoints.getOrNull(index)?.substringAfter('\n', "").orEmpty())
+                }
+                privatePipeline.answer(query, hits)
+            } else {
+                null
+            }
+        },
     )
 
     private suspend fun lookupsEnabled() = settings.internetLookups.first().enabled
@@ -183,6 +222,7 @@ class AppContainer(application: Context) {
         guardedSms,
         guarded(MediaSkill()),
         guarded(CalculatorSkill(modelManager.llm, toolPolicyStore)),
+        guarded(ClipboardSummarizeSkill(privatePipeline, isFocused = { clipboardFocused })),
         webSkill,
     ) + if (BuildConfig.DEBUG) listOf(guarded(EchoSkill())) else emptyList()
 

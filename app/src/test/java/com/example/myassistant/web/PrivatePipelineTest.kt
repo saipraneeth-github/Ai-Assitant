@@ -1,0 +1,163 @@
+package com.example.myassistant.web
+
+import com.example.myassistant.core.FakeLlmEngine
+import com.example.myassistant.core.FakeTts
+import com.example.myassistant.core.LlmEngine
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PrivatePipelineTest {
+    private val article = Article(
+        "https://example.org/story",
+        "Story",
+        "The transit authority opened a new railway station on Monday. It connects two suburbs and expands service.",
+    )
+
+    @Test fun preload_runs_before_fetch_and_slow_fetch_speaks_working_on_it() = runTest {
+        val events = mutableListOf<String>()
+        val tts = FakeTts()
+        val pipeline = pipeline(
+            tts = tts,
+            events = events,
+            fetchDelayMs = 4_000,
+            llm = FakeLlmEngine(listOf("SUMMARY: A new railway station opened. \nKEY POINTS:\n- It connects two suburbs.")),
+        )
+        val job = async { pipeline.summarizeUrl("https://example.org/story") }
+        advanceTimeBy(3_100)
+        assertTrue(tts.spoken.contains("Working on it."))
+        advanceUntilIdle()
+        val result = job.await()
+        assertEquals(listOf("preload", "fetch"), events.take(2))
+        assertTrue(result.display.contains("railway station"))
+        assertEquals("", result.spoken)
+    }
+
+    @Test fun fast_first_token_cancels_the_watchdog() = runTest {
+        val events = mutableListOf<String>()
+        val tts = FakeTts()
+        val pipeline = pipeline(
+            tts = tts,
+            events = events,
+            fetchDelayMs = 100,
+            llm = FakeLlmEngine(listOf("SUMMARY: A new railway station opened. \nKEY POINTS:\n- It connects two suburbs.")),
+        )
+        val result = pipeline.summarizeUrl("https://example.org/story")
+        advanceUntilIdle()
+        assertFalse(tts.spoken.contains("Working on it."))
+        assertEquals(listOf("preload", "fetch"), events.take(2))
+        assertTrue(result.display.contains("railway station"))
+    }
+
+    @Test fun empty_summary_retries_once_then_succeeds() = runTest {
+        val llm = ScriptedLlm(listOf("KEY POINTS:\n- only", "SUMMARY: Valid summary sentence here.\nKEY POINTS:\n- point"))
+        val pipeline = pipeline(llm = llm)
+        val result = pipeline.summarizeUrl("https://example.org/story")
+        assertEquals(2, llm.calls)
+        assertEquals("Valid summary sentence here.", result.display)
+    }
+
+    @Test fun empty_summary_after_retry_falls_back_to_top_textrank_sentences() = runTest {
+        val tts = FakeTts()
+        val llm = ScriptedLlm(listOf("KEY POINTS:\n- a", "KEY POINTS:\n- b"))
+        val pipeline = pipeline(tts = tts, llm = llm)
+        val result = pipeline.summarizeUrl("https://example.org/story")
+        assertEquals(2, llm.calls)
+        assertTrue(result.display.contains("railway station"))
+        assertTrue(result.display.contains("connects two suburbs"))
+        assertTrue(tts.spoken.any { it.contains("railway station") })
+        assertEquals("", result.spoken)
+    }
+
+    @Test fun answer_synthesizes_private_hits_without_a_second_search() = runTest {
+        val events = mutableListOf<String>()
+        val pipeline = pipeline(
+            events = events,
+            searchHits = listOf(WebHit("Story", "https://example.org/story", "Snippet")),
+        )
+        val result = pipeline.answer("railway station")
+        assertEquals(listOf("preload", "search", "fetch"), events)
+        assertEquals("https://example.org/story", result.sources.single().url)
+        assertTrue(result.display.contains("railway station"))
+    }
+
+    @Test fun missing_model_returns_snippet_cards_without_fetching() = runTest {
+        val pipeline = pipeline(
+            installed = false,
+            fetch = { error("must not fetch when the model is missing") },
+            searchHits = listOf(WebHit("Story", "https://example.org/story", "Snippet")),
+        )
+        val result = pipeline.answer("railway station")
+        assertTrue(result.spoken.contains("1 sources"))
+        assertEquals("https://example.org/story", result.sources.single().url)
+    }
+
+    @Test fun summarizeUrl_without_model_asks_to_install_and_never_fetches() = runTest {
+        val pipeline = pipeline(installed = false, fetch = { error("must not fetch") })
+        val result = pipeline.summarizeUrl("https://example.org/story")
+        assertTrue(result.spoken.contains("isn't installed"))
+    }
+
+    @Test fun engine_failure_falls_back_to_textrank_after_one_retry() = runTest {
+        val tts = FakeTts()
+        val llm = ThrowingLlm()
+        val pipeline = pipeline(tts = tts, llm = llm)
+        val result = pipeline.summarizeUrl("https://example.org/story")
+        assertEquals(2, llm.calls)
+        assertTrue(result.display.contains("railway station"))
+        assertTrue(tts.spoken.any { it.contains("railway station") })
+    }
+
+    private fun pipeline(
+        tts: FakeTts = FakeTts(),
+        events: MutableList<String> = mutableListOf(),
+        fetchDelayMs: Long = 0,
+        llm: LlmEngine = FakeLlmEngine(listOf("SUMMARY: A new railway station opened.\nKEY POINTS:\n- point")),
+        installed: Boolean = true,
+        searchHits: List<WebHit> = emptyList(),
+        fetch: suspend (String) -> Article? = {
+            events += "fetch"
+            if (fetchDelayMs > 0) delay(fetchDelayMs)
+            article
+        },
+    ): PrivatePipeline = PrivatePipeline(
+        llm = llm,
+        preload = { events += "preload" },
+        tts = tts,
+        isModelInstalled = { installed },
+        fetchArticle = fetch,
+        search = { events += "search"; searchHits },
+        parseUrl = { it.takeIf { url -> url.startsWith("https://") } },
+    )
+
+    private class ScriptedLlm(private val outputs: List<String>) : LlmEngine {
+        var calls = 0
+        override val isLoaded: Boolean = true
+        override suspend fun load() = Unit
+        override fun generateStream(prompt: String, maxTokens: Int): Flow<String> = flow {
+            val output = outputs.getOrElse(calls) { "" }
+            calls++
+            emit(output)
+        }
+        override fun unload() = Unit
+    }
+
+    private class ThrowingLlm : LlmEngine {
+        var calls = 0
+        override val isLoaded: Boolean = false
+        override suspend fun load() = Unit
+        override fun generateStream(prompt: String, maxTokens: Int): Flow<String> = flow {
+            calls++
+            throw IllegalStateException("model file missing")
+        }
+        override fun unload() = Unit
+    }
+}

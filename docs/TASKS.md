@@ -198,10 +198,16 @@ Deps: T-001 · Files: web/{SentenceSplitter.kt, TextRank.kt}
 Do: split sentences (handle "Dr.", "U.S.", decimals); build a similarity graph from TF-IDF-style word overlap; PageRank iteration (damping 0.85, ≤ 30 iterations); small boosts for position (first 3 sentences), digits, and capitalized entities; return the top N in original order, plus a score list for ranking.
 Accept: unit tests: a deterministic output on a fixture; handles empty and 1-sentence input.
 
-### [ ] T-055 PrivatePipeline
+### [~] T-055 PrivatePipeline
 Deps: T-052, T-053, T-054 · Files: web/PrivatePipeline.kt
 Do: `summarizeUrl(url)` and `answer(query)` (needs a search provider): fetch → extract → TextRank top ~10 sentences (≤ 800 tokens) → LLM with prompt PROMPTS §2 → parse SUMMARY and KEY POINTS → `WebAnswer` with the source URL. Every step has a timeout and a graceful failure.
 Accept: a news URL → summary plus key points in under ~20 s on the phone; the benchmark is recorded.
+
+Wave 2 / Agent C (2026-11-28, sandbox): code complete per the amendment below — preload-before-fetch,
+3 s "Working on it." watchdog, 8 s fetch, TextRank ≤ `maxPromptTokens` (800), `generateStream` +
+`speakStream` + `SummaryStreamParser`, one format retry then top-2 TextRank fallback, engine-failure
+fallback, model-missing message, zero Gemini references. FakeLlmEngine tests green (309/309 harness).
+Remaining for [x]: the <20 s on-phone benchmark (owner defers handset tests until implementation ends).
 
 ### T-055 AMENDMENT (private pipeline)
 - Use `ModelManager.llm.generateStream` + `speakStream` + `SummaryStreamParser`; return `AssistantResponse(spoken = "", display = summary, keyPoints, sources)`.
@@ -210,15 +216,23 @@ Accept: a news URL → summary plus key points in under ~20 s on the phone; the 
 - TextRank budget is a parameter `maxPromptTokens` (default 800). Tune it after the 2,000-token benchmark (docs/benchmarks.md).
 - Format-stability guard: if the parsed result has an empty summary, retry once with temperature lowered; if it is still empty, speak the first 2 TextRank sentences.
 
-### [ ] T-056 Share target + "summarize clipboard"
+### [~] T-056 Share target + "summarize clipboard"
 Deps: T-055 · Files: ui/ShareActivity.kt, manifest intent filter (`ACTION_SEND`, text/plain) · Accept: share a link from Chrome → the assistant summarizes it and speaks the result; "summarize clipboard" works for text or a URL.
 
-### [ ] T-057 Search link providers and local summaries
+Wave 2 / Agent C (2026-11-28, sandbox): code complete — `ShareActivity` + manifest `ACTION_SEND`
+filter, `ClipboardSummarizeSkill` (window-focus guarded via MainActivity, empty-clipboard message,
+URL or plain text). Remaining for [x]: Share Sheet + clipboard checks on the phone.
+
+### [~] T-057 Search link providers and local summaries
 Deps: T-055, T-029 · Files: web/{ProgrammableSearch.kt | BraveSearch.kt}
 [HUMAN]: check whether you can create a Programmable Search key; otherwise use Brave.
 Accept: after approval for a configured search provider, use snippets and links as inputs for a
 local summary. Both provider clients, parsers, and key wiring are implemented. T-055 owns article
 fetch and local synthesis. Live fixture captures and iQOO validation are pending.
+
+Wave 2 / Agent C (2026-11-28, sandbox): WebSkill now synthesizes approved private-provider hits
+through PrivatePipeline when the model is installed (snippet-card fallback otherwise); Wikipedia
+and Gemini paths unchanged. Remaining for [x]: [HUMAN] key choice + live fixtures + iQOO validation.
 
 ## PHASE P6: v1 polish
 
@@ -241,7 +255,7 @@ Repeat with “no” to verify cancellation. After two misses, Tap Talk can resu
 for up to 45 seconds from when the confirmation was created. A standalone “yes” must never
 start a web search. Verify rules still bypass Gemma and the JSON tool path works on iQOO 12.
 
-### [ ] T-081 Action history, policies, and everyday tools
+### [~] T-081 Action history, policies, and everyday tools
 
 Add a local action history containing operation type, time, and outcome. Keep contacts and
 message bodies out of it. Start undo with assistant-owned notes and reminders. Give each tool
@@ -250,6 +264,14 @@ Build a golden command set and extend support to calendar, calculator, unit conv
 share and clipboard, focus sessions, and device controls with Android's standard APIs.
 Use tools or sourced data for weather, currency, news, sports, stocks, and Wikipedia. Measure
 accuracy before considering LoRA. Add consent-based recording of synthetic or redacted failures.
+
+Wave 2 / Agent B (2026-11-28, sandbox): Room v2 (`action_log` PII-free + `tool_policies`, explicit
+`MIGRATION_1_2`, exported `2.json`), transactional note/reminder creation + `UndoSkill` (row-id
+delete, alarm cancel, `undone = true`), `ToolPolicyStore` with the immutable safety floor wired
+through `PolicyEnforcedSkill` + `LocalToolRegistry`, History/Tool-Policies UI on real DAOs,
+`UnitConvertSkill` (16 phrases tested). Share/clipboard landed via Agent C (T-056). Remaining
+before [x]: on-phone migration + undo/conversion script; calendar/focus-session/news/sports/stocks
+extensions and consent-based failure recording stay open under this card.
 
 ### [ ] T-085 Tool contracts, prompt, and golden fixture
 
