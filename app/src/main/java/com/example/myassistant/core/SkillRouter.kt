@@ -1,6 +1,7 @@
 package com.example.myassistant.core
 
 import android.util.Log
+import com.example.myassistant.nlu.WhatsAppParser
 import kotlinx.coroutines.CancellationException
 
 class SkillRouter(
@@ -9,13 +10,9 @@ class SkillRouter(
     private val offlineAnswer: (suspend (SkillContext, Utterance) -> AssistantResponse)? = null,
     /** Called when nothing matches. Default offers a web search via the skill with id "web", if registered. */
     private val noMatch: suspend (SkillContext, Utterance) -> AssistantResponse = { ctx, u ->
-        val web = skills.firstOrNull { it.id == "web" }
-        AssistantResponse(
-            spoken = Spoken.OFFER_SEARCH,
-            pending = if (web == null) null else Confirm(onYes = {
-                web.run(ctx, u, Match(0.3f, mapOf("query" to u.text)))
-            }),
-        )
+        skills.firstOrNull { it.id == "web" }
+            ?.run(ctx, u, Match(0.3f, mapOf("query" to u.raw)))
+            ?: AssistantResponse(Spoken.OFFER_SEARCH)
     },
 ) {
     suspend fun handle(ctx: SkillContext, u: Utterance, pending: PendingAction? = null): AssistantResponse =
@@ -39,19 +36,15 @@ class SkillRouter(
             return AssistantResponse("There is no action waiting for confirmation.")
         }
         if (promptOverride.containsMatchIn(u.text)) return AssistantResponse("Tell me the action you want in your own words.")
-        if (multipleCommands.containsMatchIn(u.text)) return AssistantResponse("Please give me one command at a time.")
+        if (multipleCommands.containsMatchIn(u.text) && !WhatsAppParser.isCombinedSearch(u.raw)) {
+            return AssistantResponse("Please give me one command at a time.")
+        }
         val best = skills
             .mapNotNull { s -> s.match(u)?.let { s to it } }
             .maxByOrNull { it.second.score }          // ties: first registered wins
             ?: return localFallback?.invoke(ctx, u) ?: offlineAnswer?.invoke(ctx, u) ?: noMatch(ctx, u)
-        if (best.first.id == "web") {
-            if (best.second.score < 0.7f) {
-                return offlineAnswer?.invoke(ctx, u) ?: localFallback?.invoke(ctx, u) ?: noMatch(ctx, u)
-            }
-            val query = best.second.slots.getValue("query")
-            return AssistantResponse("Allow an online search for $query?", pending = Confirm(onYes = {
-                best.first.run(ctx, u, best.second)
-            }))
+        if (best.first.id == "web" && best.second.score < 0.7f) {
+            return offlineAnswer?.invoke(ctx, u) ?: localFallback?.invoke(ctx, u) ?: noMatch(ctx, u)
         }
         return best.first.run(ctx, u, best.second)
     }

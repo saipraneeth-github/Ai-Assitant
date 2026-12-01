@@ -213,19 +213,21 @@ Accept: a news URL → summary plus key points in under ~20 s on the phone; the 
 ### [ ] T-056 Share target + "summarize clipboard"
 Deps: T-055 · Files: ui/ShareActivity.kt, manifest intent filter (`ACTION_SEND`, text/plain) · Accept: share a link from Chrome → the assistant summarizes it and speaks the result; "summarize clipboard" works for text or a URL.
 
-### [ ] T-057 Private search provider + mode toggle
-Deps: T-055, T-029 · Files: web/{ProgrammableSearch.kt | BraveSearch.kt}, ui/ModeToggle.kt
+### [ ] T-057 Search link providers and local summaries
+Deps: T-055, T-029 · Files: web/{ProgrammableSearch.kt | BraveSearch.kt}
 [HUMAN]: check whether you can create a Programmable Search key; otherwise use Brave.
-Accept: PRIVATE mode answers a web question using search snippets/links → fetch → local LLM; the UI shows the mode and the Gemini path is never called in PRIVATE mode.
-Progress (Session 11): DONE — both providers (Programmable Search + Brave, chained; APIs verified against
-Google's discovery doc and Brave's official docs), parsers + 18 unit tests, ModeToggle chips on the main
-screen, keys wired (SEARCH_API_KEY + SEARCH_ENGINE_ID / BRAVE_API_KEY), container.privateSearch ready for
-T-055. WebSkill already routes PRIVATE away from Gemini. REMAINING — the end-to-end acceptance above needs
-T-055 + T-052 (Gate L); [HUMAN] key creation + real fixture captures still open. Tick when PRIVATE answers live.
+Accept: after approval for a configured search provider, use snippets and links as inputs for a
+local summary. Both provider clients, parsers, and key wiring are implemented. T-055 owns article
+fetch and local synthesis. Live fixture captures and iQOO validation are pending.
 
 ## PHASE P6: v1 polish
 
-### [ ] T-060 Settings UI + mode indicator · Accept: change the mode, home city, voice speed; the persistent mode chip shows on the main screen.
+### [~] T-060 Settings UI
+
+The Material 3 navigation separates Assistant, Settings, and Model. Settings includes home
+city, offline voice controls, and model idle-unload timing. Internet lookups remains accessible
+from the app header. Deferred phone check: save a home city and idle timeout, restart, then
+verify the saved values and a weather approval for the saved city.
 ### [ ] T-061 [HUMAN] Benchmarks + 1-hour battery/RAM session · Accept: docs/benchmarks.md complete.
 ### [ ] T-062 README + NOTICE · Accept: README setup (keys, models, build); NOTICE lists every third-party library and license.
 
@@ -255,23 +257,79 @@ Accept: package boundaries documented, model tools have typed schemas and confir
 rules skip Gemma, external content cannot execute or confirm an action, and the 20-case golden
 fixture runs with unit tests. Verify representative prompts with the installed Gemma model.
 On the phone, type “Jot down Buy batteries” and check “Read my notes.” Try an exact calendar
-draft and choose “no.” Confirm no calendar app opens. For live web, choose a network mode and
+draft and choose “no.” Confirm no calendar app opens. For live web, select Private or Online and
 approve the exact query. T-081 owns persisted policies, the audit log and undo.
 
 ### [ ] T-086 Offline answers and calculator
 
 Accept: “What is 1+1?” answers two without the model or web. “Why does the sky look blue?” gets
 an offline Gemma explanation. “What is the current exchange rate?” identifies the need for fresh
-data. A web lookup requires an enabled web mode and explicit approval. Plain model answers have
+data. A web lookup requires Private or Online and explicit approval. Plain model answers have
 no action channel. Test rule precedence, arithmetic errors, uncertainty, and fresh-data routing.
 
-### [ ] T-082 Voice controls, performance, and accessibility
+### [x] T-086a Calculator routing regression
+
+Accept: all seven chain-multiplication variants return 5,760 without Gemma or web lookup.
+Arithmetic word problems use only the calculate schema and Kotlin evaluates the expression.
+Prose, bare model results and invalid tool replies produce a local error.
+Phone check: speak “multiply 24 into 15 into 16” and type “24x15x16” in airplane mode. Both
+should show 5,760, with the voice reply reading back the expression.
+
+### [x] T-086b Automatic web routing and destination approval
+
+Accept: clearly live questions bypass Gemma, ordinary questions stay local, and medium or
+hedged local answers can show Check online. Every lookup names one destination and the exact
+query, and Offline blocks approval of a pending lookup. Test migration, denied requests, and
+exact approved queries with a fake HTTP client. Phone check: search with connected Private or
+Online, verify the query on the card, and confirm the approved destination. With no configured
+provider, a reference search can use Wikipedia and a time-sensitive search can offer the browser
+handoff. Weather discloses the city and Open-Meteo.
+
+### [x] T-087 Direct WhatsApp, active notifications, and in-chat web reading
+
+Open an installed app by its launcher name. Resolve a saved WhatsApp contact or international
+number, open the chat, and hand off reviewed drafts for the user to send. Use a separate opt-in
+for on-demand active notifications and offer a per-app filter. For Web Q&A, support key-free
+Wikipedia reference results and locally extracted highlights from one approved public HTTPS page.
+Continue to support broader in-chat web search with configured providers. Hardware check: identify
+the connected SoC and document model and runtime requirements for NPU acceleration.
+
+### [x] T-087a Voice-confirmed WhatsApp replies and Adreno benchmark
+
+Say `Reply to Asha on WhatsApp saying I will be there at 7` while that conversation has a replyable
+notification and notification access is enabled. Read back the recipient and message, then send the
+reply through Android only after approval. Reject ambiguous or changed notifications. A new message
+uses WhatsApp's documented draft handoff. Benchmark the same installed model on CPU and Adreno
+using LiteRT-LM 0.18.0 and synthetic text. Verify the Qualcomm model list independently of the sample.
+
+### [~] T-082 Voice controls, performance, and accessibility
 
 Verify built-in offline speech and TTS first, then add barge-in, typed commands, visible
 confirmation controls, and voice/language settings. Reuse the existing push-to-talk surfaces
 and evaluate wake word, endpoint detection, and default-assistant integration on the phone.
 Keep alternative speech engines optional. Measure latency, memory, and battery on the iQOO 12
 before selecting a backend, adding a warm service, or filtering larger tool sets by relevance.
+
+Speech session phone check: run 30 Talk turns in airplane mode. Say “echo red apple” 10 times,
+then say “echo red” followed by a 1.5-second pause and “apple” 10 times. For the last 10 turns,
+save a disposable note with “note voice approval test” and say “delete last note.” Confirm the
+preview shows the disposable note, then alternate yes and no. Yes should delete the test note
+and no should report cancellation. Recreate the note after each deletion. Use
+`adb logcat -s AndroidSttEngine AndroidTtsEngine` to compare the preceding TTS
+`completedAtMs` against the next STT `readyAtMs` in confirmation turns.
+Targets: at least 90% full pause capture, at least 95% confirmation recognition, re-arm p95 at
+most 800 ms, and no stuck states.
+
+Approval UI phone check: use the disposable note above. Tap Cancel, repeat the request, and tap
+Approve. The first tap should cancel, and the second should delete the test note. Repeat with
+a spoken request and tap Talk while the prompt plays. Verify that playback stops and the mic
+accepts a reply to the same card. Check the screen with TalkBack and large text.
+
+Voice settings phone check after implementation is complete: select English (India), an installed
+offline voice, and 80% speech speed. Save, restart the app, and try “echo red apple” in airplane
+mode. Check that the selected settings persist and that the reply plays at the selected speed.
+Return to Device language and Automatic voice, then verify that typed commands still work if
+the selected language has no offline voice.
 
 ### [ ] T-083 Personal context, notifications, and proactive routines
 

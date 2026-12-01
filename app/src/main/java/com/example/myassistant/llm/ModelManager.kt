@@ -179,7 +179,7 @@ class ModelManager(
     /** (Re)starts the idle-unload countdown. No-op while busy or when nothing is loaded. */
     private fun scheduleIdleUnload() {
         idleJob?.cancel()
-        if (busy > 0 || !engine.isLoaded) return
+        if (busy > 0 || !engine.isLoaded || idleTimeoutMs == Long.MAX_VALUE) return
         idleJob = scope.launch {
             delay(idleTimeoutMs)
             synchronized(lock) {

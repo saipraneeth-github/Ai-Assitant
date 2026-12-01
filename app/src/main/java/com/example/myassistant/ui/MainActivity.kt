@@ -5,7 +5,6 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
-import androidx.compose.material3.MaterialTheme
 import com.example.myassistant.voice.HeadsetTrigger
 
 /**
@@ -26,7 +25,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         headsetTrigger = HeadsetTrigger(this) { viewModel.onTalk() }
         setContent {
-            MaterialTheme {
+            MyAssistantTheme {
                 AssistantScreen(viewModel)
             }
         }

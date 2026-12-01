@@ -12,7 +12,7 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import org.json.JSONObject
 
-internal fun additionalAssistantTools(notes: Skill, sms: Skill, web: Skill): List<LocalTool<*>> = listOf(
+internal fun additionalAssistantTools(notes: Skill, sms: Skill): List<LocalTool<*>> = listOf(
     LocalTool(
         name = "create_calendar_event",
         description = "Open a calendar draft with two explicit local ISO timestamps.",
@@ -22,7 +22,7 @@ internal fun additionalAssistantTools(notes: Skill, sms: Skill, web: Skill): Lis
         decode = ::calendarDraft,
         permission = ToolPermission.ASK_FIRST,
         verify = { utterance, draft -> draft.endMs > draft.beginMs &&
-            calendarCommand.matchEntire(utterance.raw.trim())?.groupValues?.drop(1) ==
+            calendarCommand.matchEntire(commandBody(utterance.raw))?.groupValues?.drop(1) ==
             listOf(draft.title, draft.start, draft.end) },
         preview = { "Open the calendar draft for ${it.title}, ${it.start} to ${it.end}?" },
         handler = { ctx, _, _, draft -> openCalendar(ctx, draft) },
@@ -39,7 +39,7 @@ internal fun additionalAssistantTools(notes: Skill, sms: Skill, web: Skill): Lis
             if (recipient != null && body != null) SmsDraft(recipient, body) else null
         },
         permission = ToolPermission.ASK_FIRST,
-        verify = { utterance, draft -> smsCommand.matchEntire(utterance.raw.trim())?.groupValues?.drop(1) ==
+        verify = { utterance, draft -> smsCommand.matchEntire(commandBody(utterance.raw))?.groupValues?.drop(1) ==
             listOf(draft.recipient, draft.body) },
         preview = { "Open a draft to ${it.recipient} saying ${it.body}?" },
         handler = { ctx, utterance, _, draft ->
@@ -53,23 +53,9 @@ internal fun additionalAssistantTools(notes: Skill, sms: Skill, web: Skill): Lis
         keywords = setOf("note", "jot", "capture"),
         example = """Jot down Buy batteries → {"intent":"add_note","text":"Buy batteries"}""",
         decode = { it.textSlot("text", 350) },
-        verify = { utterance, note -> noteCommand.matchEntire(utterance.raw.trim())?.groupValues?.get(1) == note },
+        verify = { utterance, note -> noteCommand.matchEntire(commandBody(utterance.raw))?.groupValues?.get(1) == note },
         handler = { ctx, utterance, _, note ->
             notes.run(ctx, utterance, Match(1f, mapOf("op" to "add", "text" to note)))
-        },
-    ),
-    LocalTool(
-        name = "web_search",
-        description = "Search the web after the user confirms sharing the query.",
-        slots = mapOf("query" to false),
-        keywords = setOf("web", "search", "look", "online"),
-        example = """Find online Hyderabad metro timings → {"intent":"web_search","query":"Hyderabad metro timings"}""",
-        decode = { it.textSlot("query", 240) },
-        permission = ToolPermission.ASK_FIRST,
-        verify = { utterance, query -> webCommand.matchEntire(utterance.raw.trim())?.groupValues?.get(1) == query },
-        preview = { "Share this query with the web search provider? $it" },
-        handler = { ctx, utterance, _, query ->
-            web.run(ctx, utterance, Match(1f, mapOf("query" to query)))
         },
     ),
 )
@@ -80,10 +66,12 @@ private data class CalendarDraft(val title: String, val start: String, val end: 
 private fun JSONObject.textSlot(key: String, limit: Int): String? =
     (opt(key) as? String)?.trim()?.takeIf { it.length in 1..limit && it.none(Char::isISOControl) }
 
-private val calendarCommand = Regex("""(?:create |add )?(?:a )?calendar event (.+?) from (\S+) to (\S+)""", RegexOption.IGNORE_CASE)
+private fun commandBody(raw: String): String = raw.trim().replace(requestLead, "")
+
+private val requestLead = Regex("""^(?:(?:please|can you|could you|help me)\s+)+""", RegexOption.IGNORE_CASE)
+private val calendarCommand = Regex("""(?:create |add |schedule )?(?:a )?calendar event (.+?) from (\S+) to (\S+)""", RegexOption.IGNORE_CASE)
 private val smsCommand = Regex("""draft (?:an? )?(?:sms|text|message) to (.+?) (?:saying|that says) (.+)""", RegexOption.IGNORE_CASE)
 private val noteCommand = Regex("""(?:jot down|capture a note saying) (.+)""", RegexOption.IGNORE_CASE)
-private val webCommand = Regex("""(?:find online|look up|search the web for|search online for) (.+)""", RegexOption.IGNORE_CASE)
 private val exactTime = Regex("""\d{4}-\d{2}-\d{2}T\d{2}:\d{2}""")
 
 private fun calendarDraft(json: JSONObject): CalendarDraft? {

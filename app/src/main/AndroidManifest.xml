@@ -66,6 +66,16 @@
             </intent-filter>
         </service>
 
+        <service
+            android:name=".service.NotificationAccessService"
+            android:exported="false"
+            android:label="@string/notification_access_label"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
         <!-- T-034: Quick Settings tile trigger -->
         <service
             android:name=".service.AssistantTileService"

@@ -12,8 +12,9 @@ phone; the network is used only for grounded web search, weather, and fetching p
 > [`docs/TASKS.md`](docs/TASKS.md) for the roadmap and [`docs/PROGRESS.md`](docs/PROGRESS.md) for the
 > latest handoff. **Read [`AGENTS.md`](AGENTS.md) first** — it is the source of truth for rules.
 >
-> Web Q&A needs a `GEMINI_API_KEY` in `local.properties` (see `local.properties.example`). Without it,
-> online search returns nothing and the assistant offers to open Google instead.
+> Wikipedia reference lookups and public article highlights work without an API key. Configure a
+> search provider in `local.properties` for broader in-chat web results. For time-sensitive web
+> questions without a configured provider, MyAssistant can offer an approved browser search.
 
 ## Requirements
 - Android Studio (latest stable) with **Android SDK Platform 37.1**.
@@ -38,13 +39,22 @@ Then open **MyAssistant**, tap **Talk**, and try things like:
 - `what's the weather` · `will it rain tomorrow in London`
 - `navigate to the airport` · `turn on the flashlight` · `volume up` · `open Spotify`
 - `call mom` (asks to confirm) · `text mom saying i'm running late` (opens a draft)
-- `search for latest news on electric cars` · `who is the prime minister of canada` (needs a Gemini key)
+- `search Wikipedia for Mars` · `summarize https://example.org/` (both show results in chat after approval)
+- `open WhatsApp and search for Asha` · `send a WhatsApp message to Asha saying See you at 7!`
+- `show notifications` · `read WhatsApp notifications`
 - `change the song` · `pause the music` · `resume` · `play Take On Me on Spotify`
 
 To test media commands, start playback and enable MyAssistant under Android **Notification access**.
 Playback controls use this access to find the active player. Named-song search depends on whether the
 music app supports Android's search-and-play intent. For a car test, pair Bluetooth and try the
 commands while parked with MyAssistant on screen.
+
+WhatsApp opens the saved contact's chat or an international number directly. After approving a draft
+in MyAssistant, review it and tap **Send** in WhatsApp. To read notifications, grant **MyAssistant
+notification reading** in Android settings. MyAssistant shows the five latest readable active
+notifications on request and speaks them only for the voice command **read notifications**.
+If a one-to-one WhatsApp notification has a **Reply** action, say **Reply to Asha on WhatsApp saying
+See you at 7**. MyAssistant asks whether to send the exact reply and hands it to WhatsApp after yes.
 
 For the local model smoke test, download
 [`gemma-4-E2B-it.litertlm`](https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/blob/6e5c4f1e395deb959c494953478fa5cec4b8008f/gemma-4-E2B-it.litertlm).
@@ -93,8 +103,9 @@ app/src/main/java/com/example/myassistant/
 
 ## Privacy
 No transcript/contact/message logging. Notes and reminders stay on the phone (`allowBackup=false`).
-API keys live only in `local.properties` → `BuildConfig` and are never committed. Online web Q&A sends
-your query to Google; a private mode (local LLM) is planned for P5.
+API keys live only in `local.properties` → `BuildConfig`. Private and Online lookups show the
+destination and exact query or URL for approval. Offline disables new lookups. Article highlights
+and notification previews are processed on the phone.
 
 ## License
 See [`NOTICE`](NOTICE) for third-party libraries and their licenses.

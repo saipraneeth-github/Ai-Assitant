@@ -67,13 +67,12 @@ Every row below becomes a unit-test case. Add rows before implementing a skill.
 | play Take On Me on Spotify | media | action=search, query=Take On Me, app=Spotify | silent when handed to a compatible app |
 | play Adele in app My Player | media | action=search, query=Adele, app=My Player | same |
 | play | media | action=search, no query | "What would you like to play?" |
-| private mode on | meta | action=private_on | "Private mode on." |
 | stop / cancel | meta | action=stop | silent stop |
 
 ## Negative / conflict cases (must NOT mis-route)
 | Utterance | Expected | Why |
 |---|---|---|
-| "what is a timer" | web (not timer) | the timer skill requires a parseable duration |
+| "what is a timer" | local answer | the timer skill requires a parseable duration |
 | "note that I need to call mom" | note (not call) | note patterns outrank the bare "call" |
 | "remind me to call mom at 5" | reminder (not call) | the reminder pattern outranks "call" |
 | "call" (no name) | call, asks "Who should I call?" | missing slot → PendingAction dictation |

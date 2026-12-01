@@ -201,7 +201,9 @@ interface Skill {
 | D (alt private) | Brave Search API or SearXNG | Cloud/local | Non-Google fallback |
 | E (on-device Google AI) | ML Kit GenAI / Gemini Nano via AICore | On-device | Only on supported devices ⚠ check support for my phone |
 
-**Mode switch:** ONLINE (A) · PRIVATE (B/D + local LLM) · OFFLINE (utilities + cached summaries). Always show the active mode in the UI. If A fails, try B, then C.
+**Internet lookups:** Offline blocks requests, Private uses configured search providers, and Online
+also allows Gemini grounding. The app displays the destination and exact query for approval.
+A browser handoff has its own approval.
 
 **Note:** There is no API for Google's "text reader". Android's `TextToSpeech` already uses Google voices by default on most phones.
 

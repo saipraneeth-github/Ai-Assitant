@@ -2,6 +2,7 @@ package com.example.myassistant.core
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -12,6 +13,10 @@ import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
 enum class AssistantState { IDLE, LISTENING, THINKING, SPEAKING }
+
+data class ApprovalPrompt(val id: Long, val preview: String, private val deadline: TimeMark) {
+    val remainingMs: Long get() = (-deadline.elapsedNow()).inWholeMilliseconds.coerceAtLeast(0)
+}
 
 sealed interface AssistantEvent {
     data class Heard(val text: String) : AssistantEvent
@@ -30,13 +35,20 @@ class Orchestrator(
 ) {
     private val _state = MutableStateFlow(AssistantState.IDLE)
     val state: StateFlow<AssistantState> = _state
+    private val _approval = MutableStateFlow<ApprovalPrompt?>(null)
+    val approval: StateFlow<ApprovalPrompt?> = _approval
+    private val _liveTranscript = MutableStateFlow("")
+    val liveTranscript: StateFlow<String> = _liveTranscript
 
     private val _events = MutableSharedFlow<AssistantEvent>(extraBufferCapacity = 32)
     val events: SharedFlow<AssistantEvent> = _events
 
     private var job: Job? = null
     private var pending: PendingAction? = null
-    private var confirmationStarted: TimeMark? = null
+    private data class Confirmation(val preview: String, val started: TimeMark)
+    private var confirmation: Confirmation? = null
+    private var approvalExpiry: Job? = null
+    private var nextApprovalId = 0L
     private var permissionAction: PermissionAction? = null
 
     private data class PermissionAction(
@@ -59,23 +71,71 @@ class Orchestrator(
         }
     }
 
+    /** The screen's Talk button can interrupt playback and listen for the current reply. */
+    fun onTalk() {
+        val previous = job
+        if (_state.value != AssistantState.SPEAKING || previous?.isActive != true) {
+            onTrigger()
+            return
+        }
+        previous.cancel()
+        tts.stop()
+        job = scope.launch {
+            previous.join()
+            runConversation()
+        }
+    }
+
     fun cancel() {
         job?.cancel()
         stt.cancel()
         tts.stop()
         clearPending()
         permissionAction = null
+        _liveTranscript.value = ""
         _state.value = AssistantState.IDLE
     }
 
     fun onText(text: String) {
+        if (text.isBlank()) return
+        _approval.value?.let {
+            submitConfirmation(it.id, text)
+            return
+        }
         val previous = job
-        if (previous?.isActive == true || text.isBlank()) return
+        if (previous?.isActive == true) return
         permissionAction = null
         job = scope.launch {
             try {
                 previous?.join()
                 respond(text, voice = false)
+            } finally {
+                _state.value = AssistantState.IDLE
+            }
+        }
+    }
+
+    fun onApproval(id: Long, approved: Boolean) = submitConfirmation(id, if (approved) "yes" else "no")
+
+    private fun submitConfirmation(id: Long, reply: String) {
+        if (_approval.value?.id != id || pending !is Confirm) return
+        if (confirmationExpired()) {
+            clearPending()
+            return
+        }
+        // Take the card before cancelling the active audio turn. Only one reply can claim it.
+        hideApproval()
+        val previous = job
+        previous?.cancel()
+        if (previous?.isCompleted == false) {
+            stt.cancel()
+            tts.stop()
+        }
+        job = scope.launch {
+            try {
+                previous?.join()
+                if (confirmationExpired()) clearPending()
+                else respond(reply, voice = false)
             } finally {
                 _state.value = AssistantState.IDLE
             }
@@ -116,7 +176,14 @@ class Orchestrator(
             while (again) {
                 if (confirmationExpired()) clearPending()
                 _state.value = AssistantState.LISTENING
-                when (val result = stt.listen()) {
+                val confirmation = pending is Confirm
+                val result = if (confirmation) stt.listenForConfirmation() else listenWithTranscript()
+                if (confirmation && confirmationExpired()) {
+                    clearPending()
+                    promptConfirmation("That confirmation expired. Ask again to start over.")
+                    break
+                }
+                when (result) {
                     is SttResult.Failure -> {
                         if (pending is Confirm && !confirmationExpired() && result.reason in retryableSpeechFailures) {
                             if (!retriedConfirmation) {
@@ -150,17 +217,29 @@ class Orchestrator(
         }
     }
 
+    private suspend fun listenWithTranscript(): SttResult {
+        var listening = true
+        return try {
+            stt.listen { if (listening) _liveTranscript.value = it }
+        } finally {
+            listening = false
+            _liveTranscript.value = ""
+        }
+    }
+
     private suspend fun respond(text: String, voice: Boolean): Boolean {
-        _events.emit(AssistantEvent.Heard(text))
+        val utterance = Utterance(text)
+        val expired = confirmationExpired()
+        val toResume = pending.takeUnless { expired }
+        val previousConfirmation = confirmation.takeUnless { expired }
+        clearPending()
         _state.value = AssistantState.THINKING
-        if (confirmationExpired()) clearPending()
-        val toResume = pending.also { pending = null }
-        val response = router.handle(ctx, Utterance(text), toResume)
+        _events.emit(AssistantEvent.Heard(text))
+        val response = router.handle(ctx, utterance, toResume)
         pending = response.pending
-        confirmationStarted = when {
-            pending !is Confirm -> null
-            toResume is Confirm -> confirmationStarted
-            else -> clock.markNow()
+        if (pending is Confirm) {
+            val unclear = toResume is Confirm && !YesNo.isYes(utterance.text) && !YesNo.isNo(utterance.text)
+            showApproval(previousConfirmation.takeIf { unclear } ?: Confirmation(response.display, clock.markNow()))
         }
         _events.emit(AssistantEvent.Responded(response))
         response.needsPermission?.let { permission ->
@@ -171,11 +250,30 @@ class Orchestrator(
         return pending != null && response.needsPermission == null
     }
 
-    private fun confirmationExpired() = confirmationStarted?.elapsedNow()?.let { it >= 45.seconds } == true
+    private fun showApproval(details: Confirmation) {
+        confirmation = details
+        val remaining = 45.seconds - details.started.elapsedNow()
+        if (remaining <= kotlin.time.Duration.ZERO) return
+        val prompt = ApprovalPrompt(++nextApprovalId, details.preview, details.started + 45.seconds)
+        _approval.value = prompt
+        approvalExpiry = scope.launch {
+            delay(remaining)
+            if (_approval.value?.id == prompt.id) _approval.value = null
+        }
+    }
+
+    private fun confirmationExpired() = confirmation?.started?.elapsedNow()?.let { it >= 45.seconds } == true
+
+    private fun hideApproval() {
+        approvalExpiry?.cancel()
+        approvalExpiry = null
+        _approval.value = null
+    }
 
     private fun clearPending() {
         pending = null
-        confirmationStarted = null
+        confirmation = null
+        hideApproval()
     }
 
     private suspend fun promptConfirmation(text: String) {

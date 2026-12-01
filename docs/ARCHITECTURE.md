@@ -25,6 +25,25 @@ IDLE ──trigger──► LISTENING ──text──► THINKING ──respons
 Any state ──trigger again or cancel()──► IDLE (stop STT/TTS, drop pending)
 ```
 
+Within LISTENING, the on-device recognizer owns one Android recognizer per segment. An ordinary
+turn stitches finalized segments if speech resumes within a 1.7-second window after the new
+recognizer is ready. A short confirmation session accepts only a final result and never stitches.
+Recognizer startup and the whole listening turn have time limits. Playback also has limits for
+initialization and missing utterance callbacks. Follow-up listening waits for playback to return.
+The Talk button can interrupt playback and listen for the current reply. Normal speech partials
+appear in the live transcript and only finalized speech reaches the router.
+
+The orchestrator publishes an approval card for each pending Confirm. The card shows the action
+preview, expires after 45 seconds, and carries an ID for that prompt. Taps and typed replies use
+the same confirmation path as voice. A tap from an expired or replaced card cannot claim the
+current confirmation.
+
+DataStore saves speech language, voice ID, and playback speed as one preference update. The
+recognizer reads the saved locale at the start of a listen, and all stitched segments keep it.
+Playback uses an installed offline voice for the selected language. Automatic voice prefers
+the selected region. If the saved voice is unavailable, another installed voice for that
+language can be used. The app's command grammar remains English.
+
 ## 3. Module boundaries (who may import whom)
 
 Keep a single Gradle module, `:app`, and wire the dependencies in `AppContainer`. The boundaries
@@ -42,9 +61,11 @@ below can become Gradle modules later if independent build or release needs just
 Voice or typed input enters the same router. External data is rejected before it can match a
 rule, reach the model, or answer a pending confirmation. On a rule miss, Kotlin selects relevant
 tool declarations and asks Gemma for a proposal. Validation precedes approval or execution.
-Ordinary conversation goes to a separate offline Gemma answer prompt with no tool dispatch. The
-calculator handles arithmetic before Gemma or the web. Explicitly live questions and a model reply
-of `NEED_WEB` can offer a lookup if the user enables a web mode. Enablement and per-query approval
+Ordinary conversation goes to a separate offline Gemma answer prompt with no tool dispatch.
+Recognized arithmetic expressions go straight to Kotlin. Detected word problems may use Gemma
+to extract a single calculate expression, which Kotlin validates and evaluates. Both paths read
+back the expression and result. Explicitly live questions and a model reply
+of `NEED_WEB` can offer a lookup in Private or Online. Enablement and per-query approval
 gate network requests. A response reaches the transcript and, for voice turns, Android TTS. An SMS
 or calendar draft ends at Android's review screen. Use the explicit `EXTERNAL_CONTENT` origin for
 future notification, email, webpage, and document adapters. Derive that origin at the adapter.
@@ -133,7 +154,7 @@ v1 gets the model file by side-loading (adb push); there is no in-app download o
 ```kotlin
 interface SearchProvider { val id: String; suspend fun answer(query: String): WebAnswer? }   // null = failed, try next
 data class WebAnswer(val spoken: String, val keyPoints: List<String>, val sources: List<Source>)
-enum class AssistantMode { ONLINE, PRIVATE, OFFLINE }
+enum class InternetLookups { ASK_FIRST, SEARCH_ONLY, OFF }
 ```
 
 ### 4.4 Streaming speech flow (D12)
@@ -174,7 +195,6 @@ forbidden, and only explicitly nullable slots accept `null`. `{"intent":"none"}`
 | `create_calendar_event` | `title`, `start`, `end` (exact local ISO timestamps) | Ask, then open the Android calendar draft |
 | `send_sms_draft` | `recipient`, `body` | Ask, then open the SMS draft |
 | `add_note` | `text` | Auto-run after matching the complete requested note |
-| `web_search` | `query` | Ask before sharing, honor Offline mode |
 | `reminder` | `text`, `time` (nullable literal) | Parse in Kotlin and clarify a missing hour period |
 
 The parser can remove a JSON code fence or BOM and will retry once within the same deadline.
@@ -185,8 +205,8 @@ If a native cancellation has no terminal callback, the app returns control to th
 the native conversation and engine isolated. Further model work can resume after native cleanup.
 The deterministic path stays available while the model drains.
 Only three accepted fallback requests are held in RAM, and “Clear conversation context” clears them.
-On fresh installs, the network mode starts Offline. Network prompts grant consent to the requested
-operation. Existing mode selections persist.
+Explicit search goes through a deterministic skill. On fresh installs, Online is selected.
+Every lookup still asks first. Approval is limited to the destination and query shown.
 
 Confirmation is handled before any tool or fallback. Unclear replies are asked for once, and a
 transient microphone failure gets a retry. After repeated misses, tapping Talk can resume a
@@ -219,13 +239,21 @@ Ties: the first skill in the registered list wins. Register specific skills befo
 4. Register it in `AppContainer.skills` (before `WebSkill`).
 5. Add a manual test line to `docs/TASKS.md` and tick the box.
 
-## 9. Mode switch (web)
-`AssistantMode` is stored in DataStore. WebSkill chooses providers in order:
-- ONLINE: Gemini grounded answers → confirmed browser handoff when unavailable.
-- PRIVATE: configured Programmable Search or Brave links and snippets → confirmed browser handoff
-  when unavailable. Local synthesis over fetched articles is tracked in T-055.
-- OFFLINE: say "I'm offline", and offer cached summaries if available.
-The UI always shows the current mode.
+## 9. Internet lookups
+
+DataStore stores a lookup preference. The prototype's Offline, Private, and Online controls
+disable new lookups, limit in-app lookup to search providers, or also allow Gemini grounding.
+Explicit searches and clearly live questions bypass the local model.
+Moderately time-sensitive questions get a local answer and can show a Check online button.
+Explicit uncertainty in a local answer can also offer that button. Pressing it opens the approval card.
+
+WebSkill selects one configured destination in order: Google Programmable Search, Brave Search,
+then Google Gemini with Search grounding. With no configured provider, it can offer Google Search
+in the browser. A failed provider requires a separate browser approval. The card previews the exact
+query before sending. Offline and loss of connectivity block new requests and allow cached
+answers. Changing to Private also revokes a pending Gemini lookup.
+Weather names Open-Meteo and shows the city before resolving its coordinates.
+T-055 tracks local synthesis over fetched articles.
 
 ## 10. Audio routing (P3)
 `AudioSessionManager.prepare()` → if a Bluetooth headset is connected, `AudioManager.setCommunicationDevice(btDevice)` (API 31+).

@@ -1,14 +1,18 @@
 package com.example.myassistant.ui
 
 import android.app.Application
+import android.os.Debug
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.myassistant.MyAssistantApp
 import com.example.myassistant.core.AssistantEvent
-import com.example.myassistant.core.AssistantMode
+import com.example.myassistant.core.AnswerOrigin
+import com.example.myassistant.core.InternetLookups
 import com.example.myassistant.core.AssistantState
 import com.example.myassistant.core.LlmException
 import com.example.myassistant.core.Source
+import com.example.myassistant.core.SpeechPreferences
+import com.example.myassistant.data.SettingsStore
 import com.example.myassistant.llm.ModelCatalog
 import com.example.myassistant.llm.ModelInfo
 import kotlinx.coroutines.Dispatchers
@@ -18,6 +22,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.time.LocalTime
 import kotlin.time.TimeSource
 
 /** One line in the debug model-status list (T-051): "Model installed: yes/no". */
@@ -38,22 +44,39 @@ data class TranscriptEntry(
     val text: String,
     val keyPoints: List<String> = emptyList(),
     val sources: List<Source> = emptyList(),
+    val lookupSuggestion: String? = null,
+    val origin: AnswerOrigin = AnswerOrigin.LOCAL,
 ) {
     enum class Kind { HEARD, RESPONDED }
 }
+
+data class HistoryEntry(val origin: AnswerOrigin, val time: LocalTime)
 
 class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     private val container = (app as MyAssistantApp).container
 
     val state: StateFlow<AssistantState> = container.orchestrator.state
+    val approval = container.orchestrator.approval
+    val liveTranscript = container.orchestrator.liveTranscript
+    val speechPreferences = container.settings.speechPreferences
 
-    /** Current web mode, always shown in the UI (ARCHITECTURE §9). */
-    val mode: StateFlow<AssistantMode> = container.settings.mode
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AssistantMode.OFFLINE)
+    suspend fun offlineVoices(preferences: SpeechPreferences) = container.voicePlayback.offlineVoices(preferences.locale())
+
+    suspend fun saveSpeechPreferences(preferences: SpeechPreferences) =
+        container.settings.setSpeechPreferences(preferences)
+
+    val internetLookups: StateFlow<InternetLookups> = container.settings.internetLookups
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), InternetLookups.OFF)
+    val homeCity: StateFlow<String> = container.settings.homeCity
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+    val idleTimeoutMs: StateFlow<Long> = container.settings.idleTimeoutMs
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SettingsStore.DEFAULT_IDLE_TIMEOUT_MS)
 
     private val _transcript = MutableStateFlow<List<TranscriptEntry>>(emptyList())
     val transcript: StateFlow<List<TranscriptEntry>> = _transcript
+    private val _history = MutableStateFlow<List<HistoryEntry>>(emptyList())
+    val history: StateFlow<List<HistoryEntry>> = _history
 
     /** Non-null while the UI should request this permission (T-013). */
     private val _permissionRequest = MutableStateFlow<String?>(null)
@@ -66,6 +89,8 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     private val _modelRun = MutableStateFlow(ModelRun())
     val modelRun: StateFlow<ModelRun> = _modelRun
     private var modelJob: Job? = null
+    val isModelLoaded: Boolean get() = container.modelManager.llm.isLoaded
+    suspend fun appMemoryMiB(): Long = withContext(Dispatchers.IO) { Debug.getPss() / 1024L }
 
     fun generateDebug(prompt: String) {
         if (modelJob?.isActive == true || prompt.isBlank()) return
@@ -132,15 +157,22 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
                 when (event) {
                     is AssistantEvent.Heard ->
                         addEntry(TranscriptEntry(TranscriptEntry.Kind.HEARD, event.text))
-                    is AssistantEvent.Responded ->
+                    is AssistantEvent.Responded -> {
+                        val response = event.response
                         addEntry(
                             TranscriptEntry(
                                 kind = TranscriptEntry.Kind.RESPONDED,
                                 text = event.response.display,
                                 keyPoints = event.response.keyPoints,
                                 sources = event.response.sources,
+                                lookupSuggestion = event.response.lookupSuggestion,
+                                origin = response.origin,
                             ),
                         )
+                        if (response.pending == null && response.needsPermission == null) {
+                            _history.value = (listOf(HistoryEntry(response.origin, LocalTime.now())) + _history.value).take(50)
+                        }
+                    }
                     is AssistantEvent.PermissionNeeded ->
                         _permissionRequest.value = event.permission
                 }
@@ -148,14 +180,26 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Talk button: starts a turn, or cancels the running one (toggle). */
-    fun onTalk() = container.orchestrator.onTrigger()
+    fun onTalk() = container.orchestrator.onTalk()
 
     fun onText(text: String) = container.orchestrator.onText(text)
 
-    /** Mode chips (T-057): persist the web mode; the [mode] flow updates the UI. */
-    fun setMode(mode: AssistantMode) {
-        viewModelScope.launch { container.settings.setMode(mode) }
+    fun onApproval(id: Long, approved: Boolean) = container.orchestrator.onApproval(id, approved)
+
+    fun setInternetLookups(setting: InternetLookups) {
+        viewModelScope.launch { container.settings.setInternetLookups(setting) }
+    }
+
+    fun setHomeCity(city: String) {
+        viewModelScope.launch { container.settings.setHomeCity(city.trim()) }
+    }
+
+    fun setSpeechRate(rate: Float) {
+        viewModelScope.launch { container.settings.setSpeechRate(rate) }
+    }
+
+    fun setIdleTimeoutMs(timeoutMs: Long) {
+        viewModelScope.launch { container.settings.setIdleTimeoutMs(timeoutMs) }
     }
 
     /** Forward the result to the turn that requested the permission. */

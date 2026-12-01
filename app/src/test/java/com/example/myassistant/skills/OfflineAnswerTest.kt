@@ -13,24 +13,83 @@ import com.example.myassistant.nlu.WebQueryParser
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OfflineAnswerTest {
     @Test
     fun arithmetic_bypasses_gemma_and_web_for_voice_and_text() = runTest {
-        val model = FakeLlmEngine(listOf("NEED_WEB"))
+        val model = FakeLlmEngine(listOf("3600"))
         val local = OfflineAnswer(model) { _, _ -> error("Unexpected lookup") }
-        val router = SkillRouter(listOf(CalculatorSkill(), WebMatch()), offlineAnswer = local::answer)
+        val router = SkillRouter(
+            listOf(CalculatorSkill(model), WebMatch()),
+            localFallback = { _, _ -> error("Unexpected tool fallback") },
+            offlineAnswer = local::answer,
+        )
         for ((input, answer) in listOf(
             "What is 1+1?" to "2", "What is one plus one?" to "2", "calculate 2 + 3 × 4" to "14",
             "(2 + 3) * -4" to "-20", "compute 0.1 + 0.2" to "0.3",
+            "24 × 15 × 16" to "5,760", "24 x 15 x 16" to "5,760", "24x15x16" to "5,760",
+            "24*15*16" to "5,760", "multiply 24 into 15 into 16" to "5,760",
+            "what is 24 times 15 times 16?" to "5,760",
+            "calculate 24 multiplied by 15 multiplied by 16" to "5,760",
+            "15% of 200" to "30", "15 percent of 200" to "30", "100 / 8" to "12.5",
+            "multiply 5 by 3" to "15", "divide 100 by 4" to "25", "1,000,000 + 1" to "1,000,001",
+            "2^3^2" to "512", "-2^2" to "-4", "(-2)^2" to "4", "2^-3" to "0.125",
+            "100000000000000000000000000000000000000 + 1 - 100000000000000000000000000000000000000" to "1",
         )) {
-            assertEquals(input, "The answer is $answer.", router.handle(stubContext, Utterance(input)).spoken)
+            val reply = router.handle(stubContext, Utterance(input))
+            assertEquals(input, answer, reply.display.substringAfter(" = "))
+            assertTrue(input, reply.spoken.endsWith(" is $answer."))
+            assertNull(reply.pending)
         }
+        assertEquals("24 times 15 times 16 is 5,760.", router.handle(stubContext, Utterance("24x15x16")).spoken)
         assertEquals("You can't divide by zero.", router.handle(stubContext, Utterance("calculate 1/0")).spoken)
-        assertTrue(router.handle(stubContext, Utterance("calculate 1+")).spoken.contains("couldn't read"))
-        assertFalse(model.isLoaded)
+        for (input in listOf("calculate 1+", "1 2+3", "2^2147483647", "3 ^ 0.5", "2 + ".repeat(51) + "1")) {
+            assertTrue(input, router.handle(stubContext, Utterance(input)).spoken.contains("couldn't read"))
+        }
+        assertEquals(0, model.loadCount)
+    }
+
+    @Test
+    fun non_arithmetic_inputs_stay_out_of_calculator() {
+        val calculator = CalculatorSkill()
+        for (input in listOf(
+            "555-1234", "12-05-2025", "2025-12-05", "241516", "set a timer for 5 minutes",
+            "set volume to 50 percent", "how are you", "what are the opening times for five shops?",
+        )) {
+            assertNull(input, calculator.match(Utterance(input)))
+        }
+    }
+
+    @Test
+    fun word_problems_use_only_the_calculate_tool() = runTest {
+        val request = Utterance("How many times does 5 go into 20?")
+        for ((output, expected) in listOf(
+            """{"intent":"calculate","expression":"20/5"}""" to "20/5 = 4",
+            "3,600" to null,
+            """{"intent":"calculate","expression":"3600"}""" to null,
+            """{"intent":"calculate","expression":"20/5","extra":"ignored"}""" to null,
+            """{"intent":"set_timer","duration":"5 seconds"}""" to null,
+            """{"intent":"calculate","expression":"2a+2"}""" to null,
+            """{"intent":"none"}""" to null,
+        )) {
+            val model = FakeLlmEngine(listOf(output))
+            val router = SkillRouter(
+                listOf(CalculatorSkill(model), WebMatch()),
+                localFallback = { _, _ -> error("Unexpected tool fallback") },
+                offlineAnswer = { _, _ -> error("Unexpected conversational fallback") },
+            )
+            val reply = router.handle(stubContext, request)
+            if (expected == null) {
+                assertTrue(output, reply.spoken.contains("couldn't read"))
+            } else {
+                assertEquals(expected, reply.display)
+            }
+            assertNull(reply.pending)
+            assertEquals(1, model.loadCount)
+        }
     }
 
     @Test
@@ -60,6 +119,64 @@ class OfflineAnswerTest {
             router.handle(stubContext, Utterance("yes"), checkNotNull(prompt.pending))
             assertEquals(1, lookups)
         }
+    }
+
+    @Test
+    fun evergreen_questions_stay_local_without_offering_search() = runTest {
+        val model = FakeLlmEngine(listOf("Here is a local explanation."))
+        val answer = OfflineAnswer(model) { _, _ -> error("Unexpected lookup") }
+        val prompts = listOf(
+            "Why is the sky blue?", "How does gravity work?", "Explain photosynthesis.",
+            "What is a black hole?", "Who wrote Hamlet?", "What year did Apollo 11 land?",
+            "Who invented the telephone?", "What is the capital of France?", "What are the layers of Earth?",
+            "How many sides does an octagon have?", "Explain plate tectonics.", "Why does ice float?",
+            "Describe the water cycle.", "How do vaccines train the immune system?", "What is friction?",
+            "Explain the Pythagorean theorem.", "What is prime factorization?", "How does sound travel?",
+            "What is a democracy?", "Why are seasons different in the hemispheres?", "What causes tides?",
+            "Who composed The Four Seasons?", "What is an exchange rate?", "What does market price mean?",
+            "How do weather forecasts work?", "Why is a forecast less reliable after several days?",
+            "What is the meaning of the word publication?", "What are stock exchanges?",
+            "Write a haiku about today's weather.", "Write a story about the latest news.",
+        )
+        assertEquals(30, prompts.size)
+        for (question in prompts) {
+            val reply = answer.answer(stubContext, Utterance(question))
+            assertNull(question, reply.pending)
+            assertNull(question, reply.lookupSuggestion)
+        }
+    }
+
+    @Test
+    fun knowledge_policy_routes_live_and_medium_questions() {
+        val live = listOf(
+            "What happened today?", "What's the current exchange rate?", "What is Apple's share price?",
+            "Who is the prime minister of Canada?", "Is the supermarket open now?", "Show live scores",
+            "What is the flight status?", "What is today's weather?", "What are the latest results?",
+            "What is the traffic right now?",
+        )
+        val medium = listOf("Bookshops near me", "Opening hours for the museum", "Ticket prices for the zoo")
+        live.forEach { assertEquals(it, KnowledgeNeed.LIVE, KnowledgeNeed.detect(Utterance(it).text)) }
+        medium.forEach { assertEquals(it, KnowledgeNeed.CHECK, KnowledgeNeed.detect(Utterance(it).text)) }
+    }
+
+    @Test
+    fun suggestions_are_optional_and_spoken_answers_keep_full_text_on_screen() = runTest {
+        val full = "First sentence. Second sentence. Third sentence. Fourth sentence."
+        val model = FakeLlmEngine(listOf(full))
+        val answer = OfflineAnswer(model, lookupsEnabled = { true }) { _, _ -> error("Suggestion started a lookup") }
+        val question = Utterance("What are the opening hours for the museum?")
+        val reply = answer.answer(stubContext, question)
+        assertEquals("the opening hours for the museum", reply.lookupSuggestion)
+        assertNull(reply.pending)
+        assertEquals(full, reply.display)
+        assertEquals("First sentence. Second sentence. Third sentence.", reply.spoken)
+        assertEquals(full, answer.answer(stubContext, Utterance("Explain the tides in detail")).spoken)
+
+        val hedged = FakeLlmEngine(listOf("I'm not sure about this."))
+        val off = OfflineAnswer(hedged, lookupsEnabled = { false }) { _, _ -> error("Unexpected lookup") }
+        assertNull(off.answer(stubContext, question).lookupSuggestion)
+        val on = OfflineAnswer(hedged, lookupsEnabled = { true }) { _, _ -> error("Unexpected lookup") }
+        assertEquals("why the bridge has that name", on.answer(stubContext, Utterance("Tell me about why the bridge has that name")).lookupSuggestion)
     }
 
     private class WebMatch : Skill {

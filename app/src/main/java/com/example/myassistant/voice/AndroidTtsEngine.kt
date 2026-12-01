@@ -1,119 +1,185 @@
 package com.example.myassistant.voice
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import android.util.Log
+import com.example.myassistant.core.SpeechPreferences
 import com.example.myassistant.core.TtsEngine
 import java.util.Locale
-import kotlinx.coroutines.CancellableContinuation
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlin.coroutines.resume
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
-/**
- * Text-to-speech using the platform [TextToSpeech].
- *
- * Verified against developer.android.com (2026-11-28): `speak(CharSequence, queueMode, Bundle, utteranceId)`
- * (API 21), `setOnUtteranceProgressListener` (API 15), `getMaxSpeechInputLength()` (static).
- *
- * `speak()` suspends until the utterance finishes. Long text is split by sentence at the engine's
- * max input length. If TTS is unavailable, `speak()` returns without crashing.
- */
-class AndroidTtsEngine(private val context: Context) : TtsEngine {
+/** Serializes playback and waits for the callback for the specific utterance being spoken. */
+class AndroidTtsEngine(
+    private val context: Context,
+    private val speechPreferences: suspend () -> SpeechPreferences = { SpeechPreferences() },
+) : TtsEngine {
+
+    data class OfflineVoice(val id: String, val locale: Locale)
+    private data class Configuration(val locale: Locale, val voiceId: String, val rate: Float)
 
     private val mutex = Mutex()
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var tts: TextToSpeech? = null
-    private var ready = false
-    private var utteranceCounter = 0
+    private var configured: Configuration? = null
+    private var utteranceCounter = 0L
+
+    private class Playback(val id: String) {
+        val finished = CompletableDeferred<Boolean>()
+        var stopRequested = false // Only read and written on the main thread.
+    }
 
     @Volatile
-    private var pendingUtterance: Pair<String, CancellableContinuation<Boolean>>? = null
+    private var playback: Playback? = null
 
     private val progressListener = object : UtteranceProgressListener() {
         override fun onStart(utteranceId: String?) {}
-        override fun onDone(utteranceId: String?) = finish(utteranceId, true)
-        @Deprecated("Deprecated in Java")
-        override fun onError(utteranceId: String?) = finish(utteranceId, false)
-        override fun onError(utteranceId: String?, errorCode: Int) = finish(utteranceId, false)
-
-        private fun finish(utteranceId: String?, ok: Boolean) {
-            val pending = pendingUtterance ?: return
-            if (pending.first == utteranceId) {
-                pendingUtterance = null
-                if (pending.second.isActive) pending.second.resume(ok)
+        override fun onDone(utteranceId: String?) {
+            val current = playback?.takeIf { it.id == utteranceId } ?: return
+            val completedAt = SystemClock.elapsedRealtime()
+            if (current.finished.complete(true)) {
+                Log.d(TAG, "utterance=$utteranceId completedAtMs=$completedAt")
             }
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun onError(utteranceId: String?) = fail(utteranceId)
+        override fun onError(utteranceId: String?, errorCode: Int) = fail(utteranceId)
+        override fun onStop(utteranceId: String?, interrupted: Boolean) = fail(utteranceId)
+
+        private fun fail(utteranceId: String?) {
+            playback?.takeIf { it.id == utteranceId }?.finished?.complete(false)
         }
     }
 
     override suspend fun speak(text: String) {
         if (text.isBlank()) return
-        mutex.withLock {
-            val engine = ensureReady() ?: return@withLock
-            for (chunk in chunkText(text)) {
-                val ok = speakChunk(engine, chunk)
-                if (!ok) break
+        val preferences = speechPreferences().normalized()
+        val configuration = Configuration(preferences.locale(), preferences.voiceId, preferences.rate)
+        withContext(Dispatchers.Main.immediate) {
+            mutex.withLock {
+                val engine = ensureReady() ?: return@withLock
+                if (!configurePlayback(engine, configuration)) return@withLock
+                for (chunk in chunkText(text)) {
+                    if (!speakChunk(engine, chunk, configuration.rate)) {
+                        configured = null
+                        break
+                    }
+                }
             }
+        }
+    }
+
+    suspend fun offlineVoices(locale: Locale): List<OfflineVoice> = withContext(Dispatchers.Main.immediate) {
+        mutex.withLock {
+            val engine = ensureReady() ?: return@withLock emptyList()
+            configured = null
+            runCatching { installedVoices(engine, locale).map { OfflineVoice(it.name, it.locale) } }.getOrDefault(emptyList())
         }
     }
 
     override fun stop() {
-        runCatching { tts?.stop() }
-        val pending = pendingUtterance
-        pendingUtterance = null
-        if (pending != null && pending.second.isActive) pending.second.resume(false)
+        val current = playback ?: return
+        val stopCurrent = Runnable {
+            if (playback === current) {
+                current.stopRequested = true
+                current.finished.complete(false)
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) stopCurrent.run()
+        else mainHandler.post(stopCurrent)
     }
 
-    /** Lazily initializes the engine and suspends until it is ready. Returns null if unavailable. */
     private suspend fun ensureReady(): TextToSpeech? {
-        if (ready) return tts
-        return suspendCancellableCoroutine<TextToSpeech?> { cont ->
-            val engine = try {
-                TextToSpeech(context.applicationContext) { status ->
-                    if (status == TextToSpeech.SUCCESS) {
-                        ready = true
-                        // setLanguage returns Int, so Kotlin has no synthetic `language` property.
-                        runCatching { tts?.setLanguage(Locale.getDefault()) }
-                        tts?.setOnUtteranceProgressListener(progressListener)
-                        if (cont.isActive) cont.resume(tts)
-                    } else {
-                        Log.e(TAG, "TTS init failed with status $status")
-                        runCatching { tts?.shutdown() }
-                        tts = null
-                        ready = false
-                        if (cont.isActive) cont.resume(null)
-                    }
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "TTS constructor failed: ${e.javaClass.simpleName}")
-                if (cont.isActive) cont.resume(null)
-                return@suspendCancellableCoroutine
+        tts?.let { return it }
+        val initialized = CompletableDeferred<Int>()
+        val candidate = runCatching {
+            TextToSpeech(context.applicationContext) { initialized.complete(it) }
+        }.getOrNull() ?: return null
+        try {
+            val status = withTimeoutOrNull(5_000) { initialized.await() }
+            if (status != TextToSpeech.SUCCESS) {
+                Log.w(TAG, "TTS init failed or timed out")
+                return null
             }
-            tts = engine
-            cont.invokeOnCancellation {
-                runCatching { engine.shutdown() }
-                tts = null
-                ready = false
-            }
+            if (candidate.setOnUtteranceProgressListener(progressListener) != TextToSpeech.SUCCESS) return null
+            tts = candidate
+            return candidate
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "TTS setup failed (" + e.javaClass.simpleName + ")")
+            return null
+        } finally {
+            if (tts !== candidate) runCatching { candidate.shutdown() }
         }
     }
 
-    private suspend fun speakChunk(engine: TextToSpeech, text: String): Boolean =
-        suspendCancellableCoroutine<Boolean> { cont ->
-            val id = "utt_${utteranceCounter++}"
-            pendingUtterance = id to cont
-            val result = runCatching { engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, id) }
-                .getOrDefault(TextToSpeech.ERROR)
-            if (result != TextToSpeech.SUCCESS) {
-                pendingUtterance = null
-                if (cont.isActive) cont.resume(false)
+    private fun configurePlayback(engine: TextToSpeech, configuration: Configuration): Boolean {
+        if (configured == configuration) return true
+        configured = null
+        return try {
+            val voices = installedVoices(engine, configuration.locale)
+            val ordered = voices.sortedBy { it.name != configuration.voiceId }
+            val selected = ordered.firstOrNull { engine.setVoice(it) == TextToSpeech.SUCCESS }
+            if (selected == null) {
+                Log.w(TAG, "No usable installed offline TTS voice")
+                false
+            } else if (engine.setSpeechRate(configuration.rate) != TextToSpeech.SUCCESS) {
+                Log.w(TAG, "TTS rejected the configured speech rate")
+                engine.setSpeechRate(1f) == TextToSpeech.SUCCESS
+            } else {
+                if (configuration.voiceId.isEmpty() || selected.name == configuration.voiceId) {
+                    configured = configuration
+                }
+                true
             }
-            cont.invokeOnCancellation {
-                runCatching { engine.stop() }
-                pendingUtterance = null
-            }
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "TTS configuration failed (" + e.javaClass.simpleName + ")")
+            false
         }
+    }
+
+    private fun installedVoices(engine: TextToSpeech, locale: Locale): List<Voice> {
+        val defaultVoice = engine.defaultVoice
+        val offline = engine.voices.orEmpty().filter { isOfflineVoice(it, locale) }
+        return offline.sortedWith(
+            compareBy<Voice> { it.locale.country != locale.country }.thenBy { it != defaultVoice }.thenBy { it.name },
+        )
+    }
+
+    private fun isOfflineVoice(voice: Voice, locale: Locale): Boolean =
+        voice.locale.language == locale.language && !voice.isNetworkConnectionRequired &&
+            TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in voice.features
+
+    private suspend fun speakChunk(engine: TextToSpeech, text: String, rate: Float): Boolean {
+        val current = Playback("utt_" + utteranceCounter++)
+        playback = current
+        var finished = false
+        try {
+            val result = runCatching { engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, current.id) }
+                .getOrDefault(TextToSpeech.ERROR)
+            if (result != TextToSpeech.SUCCESS) return false
+            val timeoutMs = maxOf(20_000L, 5_000L + (text.length * 110L / minOf(rate, 1f)).toLong())
+            val callback = withTimeoutOrNull(timeoutMs) { current.finished.await() }
+            if (callback == null) Log.w(TAG, "utterance=" + current.id + " timed out")
+            finished = callback == true && !current.stopRequested
+            return finished
+        } finally {
+            playback = null
+            if (!finished) runCatching { engine.stop() }
+        }
+    }
 
     /** Greedily packs sentences into chunks no longer than the engine's max input length. */
     private fun chunkText(text: String): List<String> {

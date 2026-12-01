@@ -1,6 +1,7 @@
 package com.example.myassistant.web
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import androidx.browser.customtabs.CustomTabsIntent
 
@@ -14,6 +15,9 @@ object GoogleHandoff {
     fun openInGoogle(context: Context, query: String, aiMode: Boolean = false) {
         val base = "https://www.google.com/search?q=${Uri.encode(query)}"
         val url = if (aiMode) "$base&udm=50" else base
-        CustomTabsIntent.Builder().build().launchUrl(context, Uri.parse(url))
+        val tab = CustomTabsIntent.Builder().build()
+        // Voice and typed skills launch from AppContainer's application context.
+        tab.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        tab.launchUrl(context, Uri.parse(url))
     }
 }

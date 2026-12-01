@@ -1,24 +1,23 @@
 package com.example.myassistant.skills
 
 import com.example.myassistant.core.AssistantResponse
-import com.example.myassistant.core.AssistantMode
+import com.example.myassistant.core.AnswerOrigin
 import com.example.myassistant.core.Confirm
 import com.example.myassistant.core.Match
 import com.example.myassistant.core.Skill
 import com.example.myassistant.core.SkillContext
 import com.example.myassistant.core.Source
 import com.example.myassistant.core.Utterance
-import com.example.myassistant.data.SettingsStore
 import com.example.myassistant.nlu.WeatherParser
 import com.example.myassistant.web.OpenMeteoClient
 import java.io.IOException
 import kotlin.math.roundToInt
-import kotlinx.coroutines.flow.first
 
 /** Answers weather questions via Open-Meteo (T-026). Falls back to the saved home city. */
 class WeatherSkill(
     private val client: OpenMeteoClient,
-    private val settings: SettingsStore,
+    private val lookupsEnabled: suspend () -> Boolean,
+    private val homeCity: suspend () -> String,
 ) : Skill {
     override val id = "weather"
 
@@ -28,20 +27,25 @@ class WeatherSkill(
     }
 
     override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match): AssistantResponse {
-        val cityName = match.slots.getValue("city").ifEmpty { settings.homeCity.first() }
+        val cityName = match.slots.getValue("city").ifEmpty { homeCity() }
         val tomorrow = match.slots.getValue("tomorrow").toBoolean()
         if (cityName.isEmpty()) {
             return AssistantResponse(
                 "Tell me a city, or set your home city in settings. For example, weather in London.",
             )
         }
-        if (settings.mode.first() == AssistantMode.OFFLINE) {
-            return AssistantResponse("Weather needs an online lookup. Change the mode to enable searches.")
+        if (!lookupsEnabled()) {
+            return AssistantResponse("Weather needs a lookup. Choose Private or Online to check it.")
         }
-        return AssistantResponse("Look up weather for $cityName online?", pending = Confirm(onYes = {
-            if (settings.mode.first() == AssistantMode.OFFLINE) AssistantResponse("Offline mode is enabled.")
-            else fetch(cityName, tomorrow)
-        }))
+        return AssistantResponse(
+            spoken = "Send $cityName to Open-Meteo for the weather?",
+            display = "Open-Meteo will receive this city and use its coordinates for the forecast:\n$cityName",
+            pending = Confirm(onYes = {
+                if (!lookupsEnabled()) {
+                    AssistantResponse("Internet lookups are off.")
+                } else fetch(cityName, tomorrow)
+            }),
+        )
     }
 
     private suspend fun fetch(cityName: String, tomorrow: Boolean): AssistantResponse {
@@ -73,6 +77,7 @@ class WeatherSkill(
             spoken = spoken,
             display = spoken,
             sources = listOf(Source("Open-Meteo", "https://open-meteo.com")),
+            origin = AnswerOrigin.WEB,
         )
     }
 

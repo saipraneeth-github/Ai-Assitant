@@ -24,6 +24,10 @@ import com.example.myassistant.skills.MediaSkill
 import com.example.myassistant.skills.NavigationSkill
 import com.example.myassistant.skills.NotesSkill
 import com.example.myassistant.skills.OfflineAnswer
+import com.example.myassistant.skills.LookupProvider
+import com.example.myassistant.skills.NotificationSkill
+import com.example.myassistant.skills.WhatsAppSkill
+import com.example.myassistant.skills.WhatsAppReplySkill
 import com.example.myassistant.skills.PersonalMemorySkill
 import com.example.myassistant.skills.ReminderSkill
 import com.example.myassistant.skills.SmsSkill
@@ -37,16 +41,22 @@ import com.example.myassistant.voice.AudioSessionManager
 import com.example.myassistant.web.BraveSearch
 import com.example.myassistant.web.ConnectivityChecker
 import com.example.myassistant.web.GeminiGroundedSearch
+import com.example.myassistant.web.PublicPageReader
+import com.example.myassistant.web.WikipediaSearch
 import com.example.myassistant.web.OpenMeteoClient
-import com.example.myassistant.web.PrivateSearchChain
 import com.example.myassistant.web.PrivateSearchProvider
 import com.example.myassistant.web.ProgrammableSearch
 import com.example.myassistant.web.SearchCache
+import com.example.myassistant.web.SearchResult
+import com.example.myassistant.core.InternetLookups
+import com.example.myassistant.core.Source
+import com.example.myassistant.data.Secrets
 import java.io.File
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import okhttp3.OkHttpClient
 
 /**
@@ -64,15 +74,22 @@ class AppContainer(application: Context) {
     /** Orchestrator scope, owned here (never GlobalScope). See ARCHITECTURE §5. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    val stt: SttEngine = AndroidSttEngine(appContext)
-    val tts: TtsEngine = AndroidTtsEngine(appContext)
-
     val database: AppDatabase = AppDatabase.get(appContext)
     val settings: SettingsStore = SettingsStore(appContext)
+    val stt: SttEngine = AndroidSttEngine(appContext) { settings.speechPreferences.first().locale() }
+    internal val voicePlayback = AndroidTtsEngine(appContext) { settings.speechPreferences.first() }
+    val tts: TtsEngine = voicePlayback
 
     /** Side-loaded model lifecycle and local text generation. */
     val modelManager: ModelManager = ModelManager(
-        engineFactory = { LiteRtLlmEngine(it, appContext.cacheDir, debugLoadErrors = BuildConfig.DEBUG) },
+        engineFactory = {
+            LiteRtLlmEngine(
+                model = it,
+                cacheDir = appContext.cacheDir,
+                debugLoadErrors = BuildConfig.DEBUG,
+                cleanupScope = scope,
+            )
+        },
         scope = scope,
         modelsDir = ModelManager.modelsDirFor(appContext),
         idleTimeout = settings.idleTimeoutMs,
@@ -82,6 +99,7 @@ class AppContainer(application: Context) {
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
+        .followRedirects(false)
         .build()
     private val weatherClient = OpenMeteoClient(httpClient)
     private val contactResolver = ContactResolver(appContext)
@@ -94,42 +112,65 @@ class AppContainer(application: Context) {
     private val notesSkill = NotesSkill(database.noteDao())
     private val smsSkill = SmsSkill(contactResolver)
 
-    /**
-     * PRIVATE-mode search (T-057): Programmable Search first, Brave as fallback; unconfigured
-     * providers return empty, so the chain degrades to "no results" without crashing.
-     * T-055's PrivatePipeline will consume this (fetch → extract → TextRank → local LLM).
-     * Gemini is NEVER in this chain — PRIVATE mode cannot reach it (WebSkill routes by mode).
-     */
-    val privateSearch: PrivateSearchProvider = PrivateSearchChain(
-        listOf(ProgrammableSearch(httpClient), BraveSearch(httpClient)),
+    private val searchLookups = buildList {
+        if (Secrets.hasProgrammableSearch) add(searchLookup("Google Programmable Search", ProgrammableSearch(httpClient)))
+        if (Secrets.hasBraveKey) add(searchLookup("Brave Search", BraveSearch(httpClient)))
+    }
+    private val webSkill = WebSkill(
+        lookupsEnabled = ::lookupsEnabled,
+        isOnline = connectivity::isOnline,
+        providers = {
+            if (searchLookups.isNotEmpty()) searchLookups
+            else if (geminiLookupEnabled()) {
+                listOf(LookupProvider("Google Gemini with Search grounding", ::geminiLookupEnabled, searchProvider::search))
+            } else emptyList()
+        },
+        cache = searchCache,
+        wikipedia = LookupProvider("Wikipedia", search = WikipediaSearch(httpClient)::search),
+        readPage = PublicPageReader(httpClient)::read,
     )
-    private val webSkill = WebSkill(searchProvider, settings, connectivity, searchCache, privateSearch)
+
+    private suspend fun lookupsEnabled() = settings.internetLookups.first().enabled
+
+    private suspend fun geminiLookupEnabled() = Secrets.hasGeminiKey &&
+        settings.internetLookups.first() == InternetLookups.ASK_FIRST && settings.geminiEnabled.first()
+
+    private fun searchLookup(name: String, provider: PrivateSearchProvider) = LookupProvider(name) { query ->
+        val hits = provider.search(query).take(3)
+        if (hits.isEmpty()) null else SearchResult(
+            "I found ${hits.size} sources for that search.",
+            hits.map { "${it.title}\n${it.snippet}".trimEnd() },
+            hits.map { Source(it.title, it.url) },
+        )
+    }
 
     // Order matters: specific skills before the web catch-all (ARCHITECTURE §7).
-    // EchoSkill is temporary (T-012) for testing the voice loop.
+    // EchoSkill is debug-only for testing the voice loop.
     val skills: List<Skill> = listOf(
-        CalculatorSkill(),
         timerSkill,
         AlarmSkill(),
         reminderSkill,
         notesSkill,
         PersonalMemorySkill(PersonalMemoryStore(appContext.filesDir)),
         ListsSkill(database.listItemDao()),
-        WeatherSkill(weatherClient, settings),
+        WeatherSkill(weatherClient, ::lookupsEnabled) { settings.homeCity.first() },
         NavigationSkill(),
+        WhatsAppSkill(contactResolver::resolve),
+        WhatsAppReplySkill(),
+        NotificationSkill(),
         DeviceSkill(),
         CallSkill(contactResolver),
         smsSkill,
         MediaSkill(),
+        CalculatorSkill(modelManager.llm),
         webSkill,
-        EchoSkill(),
-    )
+    ) + if (BuildConfig.DEBUG) listOf(EchoSkill()) else emptyList()
 
     private val localIntentFallback = LocalIntentFallback(
         modelManager.llm, timerSkill, reminderSkill,
-        additionalTools = additionalAssistantTools(notesSkill, smsSkill, webSkill),
+        additionalTools = additionalAssistantTools(notesSkill, smsSkill),
     )
-    private val offlineAnswer = OfflineAnswer(modelManager.llm, webSkill::offerLookup)
+    private val offlineAnswer = OfflineAnswer(modelManager.llm, ::lookupsEnabled, webSkill::offerLookup)
     val router = SkillRouter(skills, localFallback = localIntentFallback::handle, offlineAnswer = offlineAnswer::answer)
     val orchestrator = Orchestrator(stt, tts, router, skillContext, scope, audioSession)
 }

@@ -24,7 +24,7 @@ data class ScoredContact(val contact: Contact, val score: Float)
 object ContactMatcher {
 
     fun normalize(s: String): String =
-        s.lowercase().replace(Regex("[^a-z0-9 ]"), "").replace(Regex("\\s+"), " ").trim()
+        s.lowercase().replace(Regex("[^\\p{L}\\p{M}\\p{N}\\s]"), "").replace(Regex("\\s+"), " ").trim()
 
     fun rank(query: String, contacts: List<Contact>): List<ScoredContact> {
         val q = normalize(query)

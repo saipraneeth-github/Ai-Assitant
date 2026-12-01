@@ -26,6 +26,40 @@ chunks. A warm run loaded in 28 ms and first output arrived in 0.71 s. Cancellat
 screen to idle and the next prompt returned “pear.” Release model reduced app PSS from 1,566,256 KiB
 to 295,175 KiB. System MemAvailable increased from 7,089,476 KiB to 7,327,436 KiB.
 
+### Snapdragon 8 Gen 3 accelerator compatibility
+
+ADB identifies the iQOO 12 as I2220 / SM8650. Qualcomm's [sample](https://github.com/qualcomm/qidk/blob/master/docs/source/blogs/litert_llm.rst)
+lists SM8750 and SM8850 for precompiled Gemma 4 E2B. Google's [LiteRT guide](https://developers.google.com/edge/litert/next/litert_lm_npu)
+lists an official SM8650 NPU build of Gemma 3 1B. A [community Gemma 4 E2B build](https://huggingface.co/mortenfc/gemma-4-litert-npu)
+targets SM8650, and a [separate integration report](https://github.com/google-ai-edge/LiteRT-LM/issues/4183)
+shows a working SM8650 configuration on a Xiaomi 14 Ultra. Both model packaging and the Qualcomm
+dispatch/QAIRT libraries must match the LiteRT-LM runtime. MyAssistant keeps its pinned CPU runtime
+for everyday use. The benchmark instrumentation alone selects Adreno or CPU explicitly.
+
+### Same-model CPU and Adreno test on iQOO 12, 2026-12-01
+
+LiteRT-LM Android 0.18.0 and the same installed Gemma 4 E2B model. Each backend ran in a separate
+Android test process with its own cache. Each process used one engine and three fresh conversations.
+Each conversation prefills 662 tokens of synthetic text and generates 128 output tokens. GPU is
+explicitly selected using the optional OpenCL driver in the debug manifest.
+
+| Backend | Engine load | Time to first token, runs 1–3 | Decode tokens/s, runs 1–3 |
+|---|---:|---|---|
+| CPU | 4.93 s | 5.24 / 4.06 / 4.08 s | 2.18 / 19.13 / 18.80 |
+| Adreno GPU | 9.95 s | 43.86 / 0.50 / 0.51 s | 21.97 / 33.29 / 32.38 |
+
+The time to first token excludes engine load. The first pass includes the work done on first use
+inside the loaded backend. A separate Adreno process reusing its cache loaded in 4.61 s. Its first
+turn reached the first token in 0.50 s and decoded at 31.91 tokens/s. Its second turn did not
+complete within the 90-second cap. The successful warm rates therefore do not establish backend
+reliability. There was no long-running thermal test.
+To reproduce with both APKs installed, run the instrumentation command with `cpu` then `gpu`.
+
+```text
+adb shell am instrument -w -e class com.example.myassistant.llm.BackendBenchmarkTest -e backend cpu com.example.myassistant.test/androidx.test.runner.AndroidJUnitRunner
+adb logcat -d -s MyAssistantBench:I
+```
+
 ## Speech
 | Date | Engine | Offline? | Latency end-of-speech→text | Accuracy notes |
 |---|---|---|---|---|

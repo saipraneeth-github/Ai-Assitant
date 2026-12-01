@@ -1,8 +1,13 @@
 package com.example.myassistant.core
 
 import android.content.Context
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -99,6 +104,187 @@ class OrchestratorTest {
         val o = Orchestrator(stt, tts, SkillRouter(listOf(AskSkill())), stubContext, this)
         o.onTrigger(); advanceUntilIdle()
         assertEquals(listOf("Are you sure?", "Deleted."), tts.spoken)
+    }
+
+    @Test
+    fun approval_tap_interrupts_listening_and_can_claim_a_prompt_only_once() = runTest {
+        val tts = FakeTts()
+        val listening = CompletableDeferred<Unit>()
+        val stt = object : SttEngine {
+            override suspend fun listen() = SttResult.Text("delete everything")
+            override suspend fun listenForConfirmation(): SttResult {
+                listening.complete(Unit)
+                awaitCancellation()
+            }
+            override fun cancel() {}
+        }
+        val router = SkillRouter(listOf(AskSkill()), localFallback = { _, _ -> error("Unexpected fallback") })
+        val o = Orchestrator(stt, tts, router, stubContext, this, clock = testScheduler.timeSource)
+        val events = mutableListOf<AssistantEvent>()
+        backgroundScope.launch { o.events.collect { events += it } }
+        o.onTrigger()
+        runCurrent()
+        listening.await()
+        val prompt = checkNotNull(o.approval.value)
+        assertEquals("Are you sure?", prompt.preview)
+        o.onApproval(prompt.id, true)
+        o.onApproval(prompt.id, true)
+        runCurrent()
+        assertEquals(1, events.filterIsInstance<AssistantEvent.Responded>().count { it.response.spoken == "Deleted." })
+        assertEquals(null, o.approval.value)
+        assertEquals(AssistantState.IDLE, o.state.value)
+    }
+
+    @Test
+    fun stale_and_expired_cards_cannot_confirm_a_new_action() = runTest {
+        val o = Orchestrator(
+            FakeStt(ArrayDeque()), FakeTts(), SkillRouter(listOf(AskSkill())), stubContext, this,
+            clock = testScheduler.timeSource,
+        )
+        o.onText("delete everything")
+        runCurrent()
+        val expired = checkNotNull(o.approval.value)
+        advanceTimeBy(45_000)
+        runCurrent()
+        assertEquals(null, o.approval.value)
+        o.onApproval(expired.id, true)
+        o.onText("delete everything")
+        runCurrent()
+        val current = checkNotNull(o.approval.value)
+        o.onApproval(expired.id, true)
+        runCurrent()
+        assertEquals(current, o.approval.value)
+        o.onApproval(current.id, false)
+        runCurrent()
+        assertEquals(null, o.approval.value)
+    }
+
+    @Test
+    fun keyboard_reply_during_spoken_prompt_updates_card_without_losing_preview() = runTest {
+        val speechStarted = CompletableDeferred<Unit>()
+        val tts = object : TtsEngine {
+            override suspend fun speak(text: String) {
+                speechStarted.complete(Unit)
+                awaitCancellation()
+            }
+            override fun stop() {}
+        }
+        val o = Orchestrator(
+            FakeStt(ArrayDeque(listOf(SttResult.Text("delete everything")))), tts,
+            SkillRouter(listOf(AskSkill())), stubContext, this, clock = testScheduler.timeSource,
+        )
+        o.onTrigger()
+        runCurrent()
+        speechStarted.await()
+        val first = checkNotNull(o.approval.value)
+        o.onText("maybe")
+        runCurrent()
+        val replacement = checkNotNull(o.approval.value)
+        assertEquals(first.preview, replacement.preview)
+        o.onApproval(first.id, true)
+        assertEquals(replacement, o.approval.value)
+        o.onText("no")
+        runCurrent()
+        assertEquals(null, o.approval.value)
+    }
+
+    @Test
+    fun talk_interrupts_playback_and_keeps_the_current_confirmation() = runTest {
+        val spoken = mutableListOf<String>()
+        val tts = object : TtsEngine {
+            override suspend fun speak(text: String) {
+                spoken += text
+                if (text == "Are you sure?") awaitCancellation()
+            }
+            override fun stop() {}
+        }
+        val stt = FakeStt(ArrayDeque(listOf(SttResult.Text("delete everything"), SttResult.Text("yes"))))
+        val o = Orchestrator(stt, tts, SkillRouter(listOf(AskSkill())), stubContext, this)
+        o.onTalk()
+        runCurrent()
+        assertEquals(AssistantState.SPEAKING, o.state.value)
+        o.onTalk()
+        runCurrent()
+        assertEquals(listOf("Are you sure?", "Deleted."), spoken)
+        assertEquals(null, o.approval.value)
+        assertEquals(AssistantState.IDLE, o.state.value)
+    }
+
+    @Test
+    fun live_transcript_is_display_only_and_clears_when_listening_ends() = runTest {
+        val finish = CompletableDeferred<SttResult>()
+        lateinit var emitPartial: (String) -> Unit
+        val stt = object : SttEngine {
+            override suspend fun listen(): SttResult = error("Expected transcript-capable listener")
+            override suspend fun listen(onPartial: (String) -> Unit): SttResult {
+                emitPartial = onPartial
+                onPartial("delete everything")
+                return finish.await()
+            }
+            override fun cancel() {}
+        }
+        val tts = FakeTts()
+        val o = Orchestrator(stt, tts, SkillRouter(listOf(AskSkill(), EchoSkill())), stubContext, this)
+        o.onTrigger()
+        runCurrent()
+        assertEquals("delete everything", o.liveTranscript.value)
+        assertEquals(null, o.approval.value)
+        finish.complete(SttResult.Text("echo hello"))
+        runCurrent()
+        emitPartial("stale partial")
+        assertEquals("", o.liveTranscript.value)
+        assertEquals(listOf("hello"), tts.spoken)
+    }
+
+    @Test
+    fun confirmation_rearms_only_after_tts_finishes_and_uses_its_own_listener() = runTest {
+        val promptFinished = CompletableDeferred<Unit>()
+        val spoken = mutableListOf<String>()
+        var confirmations = 0
+        val stt = object : SttEngine {
+            override suspend fun listen() = SttResult.Text("delete everything")
+            override suspend fun listenForConfirmation(): SttResult {
+                confirmations++
+                return SttResult.Text("no")
+            }
+            override fun cancel() {}
+        }
+        val tts = object : TtsEngine {
+            override suspend fun speak(text: String) {
+                spoken += text
+                if (text == "Are you sure?") promptFinished.await()
+            }
+            override fun stop() {}
+        }
+        val o = Orchestrator(stt, tts, SkillRouter(listOf(AskSkill())), stubContext, this)
+        o.onTrigger()
+        runCurrent()
+        assertEquals(AssistantState.SPEAKING, o.state.value)
+        assertEquals(0, confirmations)
+        promptFinished.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(1, confirmations)
+        assertEquals(listOf("Are you sure?", Spoken.CANCELLED), spoken)
+        assertEquals(AssistantState.IDLE, o.state.value)
+    }
+
+    @Test
+    fun confirmation_that_expires_while_listening_cannot_start_a_different_action() = runTest {
+        val clock = TestTimeSource()
+        val tts = FakeTts()
+        val stt = object : SttEngine {
+            override suspend fun listen() = SttResult.Text("delete everything")
+            override suspend fun listenForConfirmation(): SttResult {
+                clock += 46.seconds
+                return SttResult.Text("echo hello")
+            }
+            override fun cancel() {}
+        }
+        val o = Orchestrator(stt, tts, SkillRouter(listOf(AskSkill(), EchoSkill())), stubContext, this, clock = clock)
+        o.onTrigger()
+        advanceUntilIdle()
+        assertEquals(listOf("Are you sure?", "That confirmation expired. Ask again to start over."), tts.spoken)
+        assertEquals(AssistantState.IDLE, o.state.value)
     }
 
     @Test

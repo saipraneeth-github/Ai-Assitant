@@ -1,8 +1,13 @@
 # PROGRESS (handoff log: newest entry on top)
 
 ## Current state
+- T-087 adds direct WhatsApp chat and draft handoffs, a separate notification-reading opt-in,
+  and in-chat Wikipedia results and public-page highlights. See the latest handoff for phone checks.
+- T-082 is in progress. Speech reliability, approval controls, live transcript, playback
+  interruption, and the voice settings are implemented. The owner asked to defer handset testing
+  until implementation is complete.
 - Debug APK builds on Windows with a full JDK 17 and Android SDK Platform 37.1. The latest run passed
-  all 296 JVM unit tests and lint reported 0 errors and 2 existing warnings. Gate L and T-052 passed
+  all 332 JVM unit tests and lint reported 0 errors. Gate L and T-052 passed
   on iQOO 12.
 - T-075 implementation is in place for explicit local memory. T-076 timers and reminders passed
   an automated real-Gemma test on iQOO 12. The live voice and scheduling check is pending.
@@ -11,8 +16,8 @@
 - Phase: P0–P4 complete; P5 in progress (T-050 provisional; T-052b, T-051, T-053, T-054 done)
 - Last completed task: T-054 TextRank (Session 10), then T-057's non-LLM scope (Session 11): private
   search providers + mode toggle. All non-LLM pipeline pieces are now ready for T-055.
-- T-057 code complete (Session 11): both private search providers + parsers + ModeToggle + keys wired;
-  card left unticked until the end-to-end acceptance (PRIVATE answers via local LLM) lands with T-055.
+- T-057 search provider clients, parsers, and keys are wired. Automatic provider choice and
+  per-query approval replace the earlier mode selector. Local synthesis remains with T-055.
 - Next foundation task: T-081 action history, undo, per-tool settings, and everyday tools.
   T-055 PrivatePipeline remains on the roadmap.
   [HUMAN] also: create a Programmable Search key
@@ -59,6 +64,189 @@
 - Decisions made: <short>
 - UNVERIFIED / owner must check: <list>
 - Next: T-0YY
+
+### 2026-12-01: T-087a WhatsApp reply confirmation and accelerator verification
+
+- WhatsApp replies use the existing notification-reading opt-in and Android's direct reply
+  action. A named, one-to-one conversation must have an active notification with a supported Reply
+  action. `Yes` submits the reviewed text only after checking that the same notification is still
+  available. The new-message path uses WhatsApp's draft link and requires Send in WhatsApp.
+- Files: `skills/WhatsAppReplySkill.kt`, `service/NotificationAccessService.kt`, `AppContainer.kt`,
+  `WhatsAppReplyTest.kt`, and `BackendBenchmarkTest.kt`. The debug manifest declares optional
+  GPU driver libraries. There are no new Gradle dependencies.
+- The debug APK was installed on I2220. All 332 JVM tests passed, including reply approval,
+  rejection of external approval, and cancellation when the notification changes.
+  On the phone, the command declined to send for a synthetic contact with no matching notification.
+- The app and benchmark APKs built and lint reported 0 errors. Both CPU and Adreno completed
+  the same three-run benchmark. Median first-token times were 4.08 s and 0.51 s. Median decode
+  rates were 18.8 and 32.4 tokens/s. The first GPU run took 43.86 s to begin after engine load.
+  A fresh process with the GPU cache produced a fast first turn, then its second turn hit the
+  90-second limit. The regular app still uses CPU pending reliable GPU recovery.
+- Qualcomm's sample documents newer pretrained Gemma 4 E2B targets. A published community build
+  targets SM8650 and a separate SM8650 deployment was reported. See `docs/benchmarks.md` for sources.
+- UNVERIFIED: live WhatsApp delivery on the owner's account and NPU execution on this iQOO.
+
+### 2026-12-01: T-087 Personal commands and in-chat web reading
+
+- Done: direct WhatsApp chat lookup by saved contact or phone number, exact-text draft review,
+  and a handoff to WhatsApp for sending. App launch prefers an exact launcher label and reports
+  ambiguous partial matches. Notification previews are requested on demand from a separately
+  authorized listener. The user can filter by app and choose to read or show them.
+- Done: Wikipedia works without a search API key. The article reader uses OkHttp, Readability4J,
+  and TextRank to produce highlights from one approved public HTTPS URL. It does not follow
+  redirects. Both results include source links. Configured providers still handle broad search.
+- Files: `nlu/WhatsAppParser.kt`, `skills/{WhatsAppSkill,DeviceSkill,NotificationSkill,WebSkill}.kt`,
+  `service/NotificationAccessService.kt`, `web/{PublicPageReader,WikipediaSearch,ReadabilityExtractor}.kt`,
+  `AppContainer.kt`, and `AndroidManifest.xml`.
+- Phone: verified live Wikipedia results, public article extraction, the notification permission
+  prompt, and review/cancel of a synthetic WhatsApp draft. On the final build, `Launch Whats App`
+  opened the installed app and confirming a synthetic draft handed control to WhatsApp. The
+  notification approval opened Android settings and showed the separate reading-access entry.
+  The original Offline setting was restored after the smoke check.
+- Build: debug APK assembled, all 330 JVM tests passed, and the final APK was installed on the iQOO 12.
+- Hardware: ADB reported I2220 and SM8650. iQOO lists Q1 for iQOO 12 and Q2 for iQOO 13.
+  LiteRT lists SM8650 support for Qualcomm NPU execution. Qualcomm's published LiteRT-LM Gemma 4 E2B-it
+  packages target SM8750 and SM8850. Running on the SM8650 NPU needs a verified compatible model
+  bundle and vendor runtime. MyAssistant still uses its verified CPU backend.
+- UNVERIFIED: reading real notifications after the owner grants access and completing a WhatsApp
+  message send. No contact or private notification content was used for verification.
+- Next: complete the opt-in phone checks and benchmark a compatible on-device accelerator backend.
+
+### 2026-12-01: T-060 prototype alignment and T-086b browser handoff repair
+
+- The no-key lookup path opens the approved Google query from the application context with
+  Android's new-task flag. Offline blocks requests. Private and Online both ask for consent,
+  and changing from Online to Private revokes an outstanding Gemini approval.
+- The native UI follows the prototype's four destinations, slate and blue palette, bundled
+  Inter and JetBrains Mono fonts, compact command dock, source badges, and live confirmation
+  countdown. Settings includes speech speed and idle unload options. Model shows real memory
+  and streaming data. History shows session metadata, with no transcript text stored there.
+- Decisions: the handset uses the real Android status bar and current app data. Persistent
+  history, Undo, editable tool policies, and the prototype's GPU simulation remain T-081 or
+  runtime follow-up work.
+- Files: web/GoogleHandoff.kt, core/InternetLookups.kt, core/Orchestrator.kt, core/Models.kt,
+  AppContainer.kt, the lookup skills, ui/AssistantScreen.kt, ui/AssistantTheme.kt,
+  ui/AssistantGlyph.kt, ui/AssistantViewModel.kt, ui/InternetLookupsSetting.kt, and font assets.
+- Measured: debug build and all 323 JVM tests passed. Lint reported 0 errors, 2 existing
+  warnings, and a Compose state allocation hint.
+- Phone smoke check on iQOO 12: installed the rebuilt APK, verified the four destinations and
+  the countdown card, and entered 24 × 15 × 16 through the redesigned dock. The phone started
+  in Offline. Temporarily selected Online, confirmed the public electric car news query,
+  verified live Google results, and restored Offline.
+- UNVERIFIED: in-app search provider responses with credentials and a broader accessibility pass.
+
+### 2026-12-01: T-060 UI and runtime patch integration
+
+- Merged myassistant-fixes-and-ui.patch and the runtime changes shared by
+  myassistant-runtime-hygiene-fixes.patch. The app has Assistant, Settings, and Model tabs
+  with Material 3 theming. Settings adds home city and model idle-unload controls.
+- Native load and close now share a lock across LiteRT-LM instances. Cleanup runs on the app's
+  process-owned scope with an IO dispatcher. Reminder receiver work closes its scope when done.
+  The echo skill is debug-only.
+- Decisions: preserve current prompt IDs, live speech, Internet lookups, and voice settings
+  when merging older UI hunks. Accept polite lead-ins for structured tools while continuing
+  to validate complete field roles and literal note content. Web lookup stays deterministic.
+- Measured: assembleDebug, all 321 JVM unit tests, and lintDebug passed. Lint reported 0 errors
+  and 2 existing warnings.
+- Phone smoke check on iQOO 12: installed and cold-launched the merged APK. Verified Assistant,
+  Settings, and Model navigation, home-city and idle-timeout controls, typed arithmetic
+  (24 × 15 × 16 = 5,760), exact-query approval display, and cancellation.
+- UNVERIFIED: spoken and accessibility checks, settings after restart, live provider results,
+  and native lifecycle behavior. Use the T-060 and T-082 phone protocols in TASKS.md.
+- Next: model runtime instrumentation, watchdog, and process isolation.
+
+### 2026-12-01: T-086b automatic web routing and destination approval
+
+- Internet lookups is now Ask first or Off. Legacy Offline retains Off. Explicit searches use
+  the deterministic router. Clearly live questions skip Gemma, and a moderately time-sensitive
+  or hedged local answer can show a Check online button.
+- Each approval previews the exact outgoing query and names one destination. Search providers
+  take priority over Gemini, and a browser handoff requires separate approval. Off is checked
+  again at approval time. Weather names Open-Meteo and shows the city. Local spoken answers
+  are capped at three sentences unless the user requests detail.
+- Files: core/InternetLookups.kt, SkillRouter.kt, Models.kt, data/SettingsStore.kt,
+  nlu/WebQueryParser.kt, skills/WebSkill.kt, WeatherSkill.kt, OfflineAnswer.kt, AssistantTools.kt,
+  AppContainer.kt, AssistantScreen.kt, AssistantViewModel.kt, InternetLookupsSetting.kt and tests.
+- Decisions: prefer the existing Google Programmable Search, then Brave, then Gemini ordering.
+  One approval never authorizes a second provider. Cached responses can still be read while Off.
+- Measured: assembleDebug and all 320 JVM unit tests passed. lintDebug reported 0 errors and
+  2 existing warnings. Intercepted requests verified the destination and query, and the 30
+  scripted evergreen questions stayed local.
+- UNVERIFIED: live configured service access, Android browser handoff, and the device approval
+  flow. Handset testing remains deferred at the owner's request.
+- Next implementation: model runtime instrumentation, watchdog, and process isolation.
+
+### 2026-12-01: T-082 voice and language settings
+
+- Voice settings persist the device language or a selected English region, an installed offline
+  TTS voice or Automatic, and speech speed from 60% to 150%. Both speech engines use the saved
+  locale. A missing saved voice can fall back to another installed voice in the same language.
+- Files: core/SpeechPreferences.kt, data/SettingsStore.kt, AppContainer.kt, AndroidSttEngine.kt,
+  AndroidTtsEngine.kt, AssistantViewModel.kt, AssistantScreen.kt, and VoiceSettingsScreen.kt.
+- Measured: assembleDebug and all 312 JVM unit tests passed. lintDebug reported 0 errors and
+  2 existing warnings.
+- Decisions: reuse the existing TTS voice and speech-rate preferences. Preserve the system locale
+  and normal speed by default. Use an English regional picker because the command grammar is English.
+- UNVERIFIED: the iQOO 12 voice catalog, selected playback speed, settings after restart, and
+  the previous speech and accessibility checks. Handset testing was deferred at the owner's request.
+- Next implementation: automatic web decision policy and per-query provider disclosure.
+
+### 2026-12-01: T-082 approval controls and live transcript
+
+- A pending confirmation shows its preview and Approve/Cancel buttons. Voice, typed replies,
+  and taps reach the same pending action. Only the current prompt ID can be claimed, once,
+  within the 45-second window.
+- The conversation shows partial speech from the active command, including stitched segments.
+  Partials clear when listening ends and never reach action routing. Talk interrupts playback
+  and resumes listening without losing a pending confirmation.
+- Files: core/Orchestrator.kt, core/Voice.kt, voice/AndroidSttEngine.kt, voice/SpeechSession.kt,
+  ui/AssistantViewModel.kt, ui/AssistantScreen.kt, and the associated unit tests and task notes.
+- Measured: assembleDebug, all 312 JVM unit tests, and lintDebug passed with 0 errors and 2 existing
+  warnings. The tests cover repeated taps,
+  stale and expired cards, keyboard replies during playback, and display-only partial results.
+- Decisions: model status and debug generation share the Models screen to free transcript space.
+  The approval check uses an explicit search in Offline mode, which avoids real network traffic
+  and exercises the same confirmation path as other Confirm actions.
+- UNVERIFIED: ADB reported zero connected devices. Run the approval UI and 30-turn voice checks
+  in TASKS.md, including TalkBack and large text.
+- Next: T-082 voice/language settings and target-phone checks.
+
+### 2026-11-30: T-082 speech-session reliability
+
+- The push-to-talk listener restores a turn across a pause by joining finalized speech segments.
+  Each segment has its own Android recognizer and callback scope. Startup failures retry at most
+  twice. Confirmation uses a seven-second final-result listener. An expired reply cannot fall
+  through to a new command. TTS uses an installed offline voice and bounds both setup and playback.
+- Files: voice/SpeechSession.kt, voice/AndroidSttEngine.kt, voice/AndroidTtsEngine.kt,
+  core/Voice.kt, core/Orchestrator.kt, SpeechSessionTest.kt, OrchestratorTest.kt, and the handoff docs.
+- Phone: installed the new debug APK on the iQOO 12. MainActivity launched successfully.
+- Measured: assembleDebug, all 307 JVM unit tests, and lintDebug passed. Lint reported 0 errors and
+  2 existing warnings. Tests cover pause stitching, stale
+  callbacks, retry limits, cancellation, missing recognizer callbacks, denied permission, expired
+  approvals, and waiting for TTS before re-arming.
+- Decisions: only finalized speech reaches routing. Partial results and speech-start callbacks
+  keep the stitch window open while the user is speaking. The pause window begins once the
+  replacement recognizer is ready. TTS and STT logs contain event timings and error codes.
+- UNVERIFIED: live voice on the iQOO 12. Run the 30-turn airplane-mode protocol in TASKS.md and
+  record pause capture, confirmation accuracy, and the 95th-percentile TTS-to-mic re-arm time.
+- Next: finish T-082 phone acceptance and visible approval controls.
+
+### 2026-11-30: T-086a calculator routing regression
+
+- Extended the existing calculator for multiplication chains, spoken aliases, percentages,
+  and integer powers. Plain expressions use Kotlin directly. A detected word problem can request
+  one calculate expression from Gemma. Kotlin validates and evaluates it, then reads back what
+  it interpreted. Model prose and bare numeric tool replies produce a local error.
+- Files: CalculatorSkill.kt, AppContainer.kt, OfflineAnswerTest.kt, LocalIntentPhoneTest.kt,
+  docs/ARCHITECTURE.md, docs/TASKS.md, and this handoff.
+- Measured: assembleDebug, testDebugUnitTest, and lintDebug passed. All 298 JVM tests passed.
+  Lint reported 0 errors and the 2 existing warnings.
+- Decisions: use bounded BigDecimal arithmetic. Terminating division stays exact, and repeating
+  division uses DECIMAL128. The calculate tool uses the app's existing flat JSON schema.
+- UNVERIFIED: ADB showed no device. On the iQOO 12 in airplane mode, speak “multiply 24 into 15
+  into 16” and type “24x15x16.” Both should show 5,760. Try one word problem with Gemma installed
+  and check that the read-back reflects the words you used.
+- Next: T-082 speech endpointing, confirmation, and re-arm reliability.
 
 ### 2026-11-30: T-086 offline answers and calculator
 

@@ -43,5 +43,12 @@ Eclipse Public License 1.0 (test-only)
 Full license texts: Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0),
 MIT (https://opensource.org/licenses/MIT), EPL-1.0 (https://www.eclipse.org/legal/epl-v10.html).
 
+Inter and JetBrains Mono are distributed under the SIL Open Font License 1.1. Their
+copyright and license texts are bundled in app/src/main/assets/licenses.
+
+Wikipedia extracts are retrieved via Wikimedia's public API, attributed to the linked articles,
+and may be shortened for display. Wikipedia text is available under CC BY-SA 4.0.
+https://en.wikipedia.org/wiki/Wikipedia:Copyrights
+
 Note: GPL-licensed reference projects (e.g. Stypox/dicio-android) were studied for architecture
 ideas only; no GPL code is copied into this app.

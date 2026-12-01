@@ -17,7 +17,7 @@ class WebQueryParserTest {
 
     @Test fun latest_news_on() {
         val q = WebQueryParser.parse("latest news on spacex")!!
-        assertEquals("spacex", q.query); assertEquals(0.7f, q.score)
+        assertEquals("latest news on spacex", q.query); assertEquals(0.7f, q.score)
     }
 
     @Test fun who_is() {

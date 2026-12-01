@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="notification_access_label">MyAssistant notification reading</string>
     <string name="app_name">MyAssistant</string>
     <string name="widget_talk">Talk to MyAssistant</string>
     <string name="tile_label">Assistant</string>

@@ -8,7 +8,7 @@ data class DeviceCommand(val action: DeviceAction, val appName: String? = null)
 
 /** Pure parser for device-control phrases (no Android types). */
 object DeviceParser {
-    private val openApp = Regex("""^open\s+(.+)$""")
+    private val openApp = Regex("""^(?:open|launch|start (?:the )?app)\s+(?:the app\s+)?(.+)$""")
 
     fun parse(text: String): DeviceCommand? {
         val t = text.trim()
@@ -25,7 +25,9 @@ object DeviceParser {
                 DeviceCommand(DeviceAction.VOLUME_MAX)
             Regex("""^(?:mute|volume mute|mute (?:the )?volume|silence (?:the )?volume)$""").matches(t) ->
                 DeviceCommand(DeviceAction.VOLUME_MUTE)
-            else -> openApp.find(t)?.let { DeviceCommand(DeviceAction.OPEN_APP, it.groupValues[1].trim()) }
+            else -> openApp.find(t)?.groupValues?.get(1)?.trim()
+                ?.takeUnless { "://" in it }
+                ?.let { DeviceCommand(DeviceAction.OPEN_APP, it) }
         }
     }
 }

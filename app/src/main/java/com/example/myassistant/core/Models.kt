@@ -17,6 +17,8 @@ data class Match(val score: Float, val slots: Map<String, String> = emptyMap())
 
 data class Source(val title: String, val url: String)
 
+enum class AnswerOrigin { LOCAL, GEMMA, WEB }
+
 data class AssistantResponse(
     val spoken: String,
     val display: String = spoken,
@@ -28,6 +30,9 @@ data class AssistantResponse(
     val needsPermission: String? = null,
     /** One-time action already approved by the user. Run only after this permission is granted. */
     val afterPermissionGranted: (suspend () -> AssistantResponse)? = null,
+    /** An optional query suggested with a local answer. Selecting it still requires approval. */
+    val lookupSuggestion: String? = null,
+    val origin: AnswerOrigin = AnswerOrigin.LOCAL,
 )
 
 interface PendingAction {

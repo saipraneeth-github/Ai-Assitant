@@ -12,6 +12,7 @@ import com.example.myassistant.data.AppDatabase
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /** Fires a reminder notification when its alarm goes off, and marks it fired in Room. */
@@ -27,10 +28,12 @@ class ReminderReceiver : BroadcastReceiver() {
 
         // Mark fired in the database off the main thread; keep the receiver alive until done.
         val pending = goAsync()
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+        val receiverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        receiverScope.launch {
             try {
                 if (id >= 0) AppDatabase.get(context).reminderDao().markFired(id)
             } finally {
+                receiverScope.cancel()
                 pending.finish()
             }
         }

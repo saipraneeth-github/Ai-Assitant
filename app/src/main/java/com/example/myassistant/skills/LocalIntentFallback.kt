@@ -166,7 +166,7 @@ internal class LocalIntentFallback(
         val timerRequest = Regex("""^(?:please )?(?:can you )?(?:give me|set|start|count down|timer)\b""")
         val reminderRequest = Regex("""^(?:please )?(?:can you )?(?:remind|nudge) me\b""")
         val calendarWords = Regex("""\b(?:today|tonight|tomorrow|next|every|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b""")
-        val actionLead = Regex("""^(?:please )?(?:can you )?(?:give me|set|start|timer|count down|remind|nudge|calendar|create|add|draft|send|jot|capture|find online|search|look up)\b""")
+        val actionLead = Regex("""^(?:(?:please|can you|could you|help me)\s+)*(?:give me|set|start|timer|count down|remind|nudge|calendar|create|add|schedule|draft|send|jot|capture)\b""")
     }
 }
 

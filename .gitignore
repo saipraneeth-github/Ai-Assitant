@@ -3,6 +3,7 @@ local.properties
 .gradle/
 build/
 app/build/
+artifacts/
 *.apk
 *.aab
 *.ap_

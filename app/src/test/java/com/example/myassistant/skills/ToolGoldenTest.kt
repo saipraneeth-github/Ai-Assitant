@@ -10,6 +10,8 @@ import com.example.myassistant.core.SkillContext
 import com.example.myassistant.core.SkillRouter
 import com.example.myassistant.core.Utterance
 import com.example.myassistant.core.stubContext
+import com.example.myassistant.web.SearchCache
+import com.example.myassistant.web.SearchResult
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.flow.Flow
@@ -40,10 +42,11 @@ class ToolGoldenTest {
                 if (route == "external_reply") Confirm(onYes = { error("external text approved an action") }) else null,
             )
             when (route) {
-                "fast", "blocked", "multi", "external", "external_reply" -> assertEquals(id, 0, environment.model.prompts.size)
+                "fast", "direct_ask", "blocked", "multi", "external", "external_reply" ->
+                    assertEquals(id, 0, environment.model.prompts.size)
                 else -> assertFalse(id, environment.model.prompts.isEmpty())
             }
-            if (route in setOf("ask", "clarify", "followup")) {
+            if (route in setOf("ask", "direct_ask", "clarify", "followup")) {
                 assertNotNull(id, response.pending)
                 assertTrue(id, environment.calls.isEmpty())
             }
@@ -64,6 +67,18 @@ class ToolGoldenTest {
         assertEquals(listOf("timer"), env.calls)
         assertEquals(2, env.model.prompts.size)
         assertTrue(env.model.prompts.last().contains("Format retry"))
+    }
+
+    @Test
+    fun polite_note_requests_accept_only_the_complete_note_text() = runTest {
+        val request = Utterance("Could you jot down Buy batteries and tape")
+        val complete = Environment("""{"intent":"add_note","text":"Buy batteries and tape"}""")
+        complete.router.handle(stubContext, request)
+        assertEquals(listOf("note"), complete.calls)
+
+        val partial = Environment("""{"intent":"add_note","text":"Buy batteries"}""")
+        partial.router.handle(stubContext, request)
+        assertTrue(partial.calls.isEmpty())
     }
 
     @Test
@@ -90,13 +105,21 @@ class ToolGoldenTest {
         private val reminder = recording("reminder")
         private val notes = recording("note")
         private val sms = recording("sms")
-        private val web = recording("web")
+        private val web = WebSkill(
+            lookupsEnabled = { true },
+            isOnline = { true },
+            providers = { listOf(LookupProvider("Test Search") {
+                calls += "web"
+                SearchResult("Web search result", emptyList(), emptyList())
+            }) },
+            cache = SearchCache(),
+        )
         private val local = LocalIntentFallback(
             model, timer, reminder,
             nowMillis = { LocalDate.of(2027, 1, 20).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli() },
-            additionalTools = additionalAssistantTools(notes, sms, web),
+            additionalTools = additionalAssistantTools(notes, sms),
         )
-        val router = SkillRouter(listOf(timer), localFallback = local::handle, noMatch = { _, _ -> AssistantResponse("unmatched") })
+        val router = SkillRouter(listOf(timer, web), localFallback = local::handle, noMatch = { _, _ -> AssistantResponse("unmatched") })
 
         private fun recording(name: String, match: (Utterance) -> Match? = { null }): Skill = object : Skill {
             override val id = name

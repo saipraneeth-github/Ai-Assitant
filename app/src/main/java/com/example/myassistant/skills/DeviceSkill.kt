@@ -73,20 +73,31 @@ class DeviceSkill : Skill {
         val pm = context.packageManager
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val apps = pm.queryIntentActivities(launcher, 0)
-        val query = appName.lowercase()
-        // Prefer an exact label match, then a label that contains the spoken name.
-        val match = apps.firstOrNull { it.loadLabel(pm).toString().lowercase() == query }
-            ?: apps.firstOrNull { it.loadLabel(pm).toString().lowercase().contains(query) }
-            ?: return AssistantResponse("I couldn't find an app called $appName.")
-
-        val launchIntent = pm.getLaunchIntentForPackage(match.activityInfo.packageName)
-            ?: return AssistantResponse("I couldn't find an app called $appName.")
+            .filter { it.activityInfo.packageName != context.packageName }
+        val query = normalizeAppLabel(appName)
+        if (query.isEmpty()) return AssistantResponse("Which app should I open?")
+        val exact = apps.filter {
+            normalizeAppLabel(it.loadLabel(pm).toString()) == query ||
+                it.activityInfo.packageName.equals(appName, ignoreCase = true)
+        }
+        val matches = exact.ifEmpty { apps.filter { normalizeAppLabel(it.loadLabel(pm).toString()).contains(query) } }
+            .distinctBy { it.activityInfo.packageName }
+        if (matches.size > 1) {
+            val labels = matches.take(4).joinToString(", ") { it.loadLabel(pm).toString() }
+            return AssistantResponse("More than one app matches $appName. Try its full name. I found $labels.")
+        }
+        val match = matches.singleOrNull() ?: return AssistantResponse("I couldn't find an app called $appName.")
+        val launchIntent = launcher.setClassName(match.activityInfo.packageName, match.activityInfo.name)
         return try {
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(launchIntent)
             AssistantResponse("Opening ${match.loadLabel(pm)}.")
-        } catch (e: ActivityNotFoundException) {
+        } catch (_: ActivityNotFoundException) {
             AssistantResponse("I couldn't find an app called $appName.")
+        } catch (_: SecurityException) {
+            AssistantResponse("Android couldn't open that app from here.")
         }
     }
 }
+
+internal fun normalizeAppLabel(name: String): String = name.lowercase().filter(Char::isLetterOrDigit)

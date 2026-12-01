@@ -37,9 +37,9 @@ class LiteRtLlmEngine(
     private val model: File,
     private val cacheDir: File,
     private val debugLoadErrors: Boolean = false,
+    private val cleanupScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) : LlmEngine {
     private val mutex = Mutex()
-    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var draining: Deferred<Unit>? = null
 
     @Volatile
@@ -69,7 +69,7 @@ class LiteRtLlmEngine(
                 try {
                     emitAll(stream(conversation, prompt, maxTokens) { finished ->
                         cleanupDeferred = true
-                        draining = cleanupScope.async {
+                        draining = cleanupScope.async(Dispatchers.IO) {
                             runCatching { conversation.cancelProcess() }
                             finished.await()
                             runCatching { conversation.close() }
@@ -92,22 +92,24 @@ class LiteRtLlmEngine(
 
     override fun unload() {
         val target = engine ?: return
-        cleanupScope.launch {
+        cleanupScope.launch(Dispatchers.IO) {
             mutex.withLock {
-                // The native call may still hold this engine even after the collector was cancelled.
-                if (draining?.isCompleted == false || engine !== target) return@withLock
-                try {
-                    target.close()
-                } catch (_: Exception) {
-                    // Android still owns process teardown if native release fails.
-                } finally {
-                    engine = null
+                // Serialize native teardown against any subsequent engine initialization across instances.
+                nativeLifecycleLock.withLock release@{
+                    if (draining?.isCompleted == false || engine !== target) return@release
+                    try {
+                        target.close()
+                    } catch (_: Exception) {
+                        // Android still owns process teardown if native release fails.
+                    } finally {
+                        engine = null
+                    }
                 }
             }
         }
     }
 
-    private fun loadIfNeeded(): Engine {
+    private suspend fun loadIfNeeded(): Engine {
         engine?.let { return it }
         if (!model.isFile || model.length() == 0L) {
             throw LlmException("Install ${model.name} in the model directory first.")
@@ -115,30 +117,33 @@ class LiteRtLlmEngine(
         if (!model.canRead()) {
             throw LlmException("MyAssistant can't read the model. Copy it to the app's private model directory.")
         }
-        try {
-            val candidate = Engine(
-                EngineConfig(
-                    modelPath = model.absolutePath,
-                    backend = Backend.CPU(),
-                    maxNumTokens = CONTEXT_TOKENS,
-                    cacheDir = cacheDir.absolutePath,
-                ),
-            )
-            // Initialization has no prompt. Silence native diagnostics before any generation.
-            Engine.setNativeMinLogSeverity(if (debugLoadErrors) LogSeverity.ERROR else LogSeverity.INFINITY)
+        return nativeLifecycleLock.withLock {
+            engine?.let { return@withLock it }
             try {
-                candidate.initialize()
-            } finally {
-                Engine.setNativeMinLogSeverity(LogSeverity.INFINITY)
+                val candidate = Engine(
+                    EngineConfig(
+                        modelPath = model.absolutePath,
+                        backend = Backend.CPU(),
+                        maxNumTokens = CONTEXT_TOKENS,
+                        cacheDir = cacheDir.absolutePath,
+                    ),
+                )
+                // Initialization has no prompt. Silence native diagnostics before any generation.
+                Engine.setNativeMinLogSeverity(if (debugLoadErrors) LogSeverity.ERROR else LogSeverity.INFINITY)
+                try {
+                    candidate.initialize()
+                } finally {
+                    Engine.setNativeMinLogSeverity(LogSeverity.INFINITY)
+                }
+                engine = candidate
+                candidate
+            } catch (_: LinkageError) {
+                throw LlmException("The on-device runtime is unavailable on this device.")
+            } catch (_: OutOfMemoryError) {
+                throw LlmException("There isn't enough memory to load the model.")
+            } catch (_: Exception) {
+                throw LlmException("I couldn't load the model. Check that the file matches the runtime.")
             }
-            engine = candidate
-            return candidate
-        } catch (_: LinkageError) {
-            throw LlmException("The on-device runtime is unavailable on this device.")
-        } catch (_: OutOfMemoryError) {
-            throw LlmException("There isn't enough memory to load the model.")
-        } catch (_: Exception) {
-            throw LlmException("I couldn't load the model. Check that the file matches the runtime.")
         }
     }
 
@@ -194,6 +199,8 @@ class LiteRtLlmEngine(
     private companion object {
         const val CONTEXT_TOKENS = 4096
         const val MAX_PROMPT_LENGTH = 32_768
+        /** Prevents native initialization and close from running at the same time. */
+        val nativeLifecycleLock = Mutex()
         @OptIn(ExperimentalCoroutinesApi::class)
         val worker = Dispatchers.IO.limitedParallelism(1)
     }

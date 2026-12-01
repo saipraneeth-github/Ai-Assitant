@@ -26,13 +26,13 @@ data class Article(val url: String, val title: String, val text: String)
  * `net.dankito.readability4j:readability4j:1.0.8`. The library was built against jsoup 1.11.2;
  * the app pins jsoup 1.24.1 — runtime-compatible (the Jsoup APIs it calls are unchanged).
  */
-class ReadabilityExtractor(client: OkHttpClient) {
+class ReadabilityExtractor(client: OkHttpClient, followRedirects: Boolean = true) {
 
     private val client: OkHttpClient = client.newBuilder()
         .connectTimeout(TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .readTimeout(TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
+        .followRedirects(followRedirects)
+        .followSslRedirects(followRedirects)
         .build()
 
     /**

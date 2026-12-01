@@ -45,7 +45,7 @@ class LocalIntentPhoneTest {
         }
         val fallback = LocalIntentFallback(
             model, timer, reminder,
-            additionalTools = additionalAssistantTools(note, RecordingSkill("sms"), RecordingSkill("web")),
+            additionalTools = additionalAssistantTools(note, RecordingSkill("sms")),
         )
         val router = SkillRouter(listOf(timer, reminder), localFallback = fallback::handle)
 
@@ -75,7 +75,11 @@ class LocalIntentPhoneTest {
             Log.i("LocalIntentSmoke", "Checking offline answer")
             val answer = OfflineAnswer(model) { _, _ -> error("Synthetic explanation should stay offline") }
             val conversational = SkillRouter(listOf(CalculatorSkill()), offlineAnswer = answer::answer)
-            assertEquals("The answer is 2.", conversational.handle(ctx, Utterance("What is 1+1?")).spoken)
+            assertEquals("1 plus 1 is 2.", conversational.handle(ctx, Utterance("What is 1+1?")).spoken)
+            assertEquals(
+                "24 times 15 times 16 is 5,760.",
+                conversational.handle(ctx, Utterance("multiply 24 into 15 into 16")).spoken,
+            )
             val reply = conversational.handle(ctx, Utterance("Why does the sky look blue?"))
             assertTrue("Synthetic offline answer: ${reply.spoken}", reply.spoken.contains("scatter", ignoreCase = true))
         } finally {
