@@ -30,6 +30,22 @@ class ListsSkill(private val listItemDao: ListItemDao) : Skill {
                 listItemDao.insert(ListItemEntity(listName = listName, text = item))
                 AssistantResponse("Added $item.")
             }
+            "remaining" -> {
+                val pending = listItemDao.items(listName).filterNot { it.done }.map { it.text }
+                if (pending.isEmpty()) AssistantResponse("Everything on your shopping list is checked off or your list is empty.")
+                else AssistantResponse("Still to buy: ${pending.joinToString(", ")}.", display = "Still to buy", keyPoints = pending)
+            }
+            "check" -> {
+                val item = match.slots.getValue("item")
+                val rows = listItemDao.items(listName).filter { it.text.equals(item, ignoreCase = true) }
+                val open = rows.firstOrNull { !it.done }
+                when {
+                    rows.isEmpty() -> AssistantResponse("I couldn't find $item on your $listName list.")
+                    open == null -> AssistantResponse("$item is already checked off.")
+                    listItemDao.setDone(open.id, true) > 0 -> AssistantResponse("Checked off $item.")
+                    else -> AssistantResponse("Your list changed. Read it again to check what's left.")
+                }
+            }
             "read" -> {
                 val items = listItemDao.items(listName)
                 if (items.isEmpty()) {

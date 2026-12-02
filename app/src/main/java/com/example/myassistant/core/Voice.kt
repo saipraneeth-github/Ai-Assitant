@@ -10,12 +10,23 @@ sealed interface SttResult {
 interface SttEngine {
     /** Suspends until one utterance is recognized or it fails. Cancelling the coroutine stops listening. */
     suspend fun listen(): SttResult
+
     /** Partial text is for display only. Callbacks are delivered in the listening coroutine's context. */
     suspend fun listen(onPartial: (String) -> Unit): SttResult = listen()
+
+    /**
+     * Streams both live partial text and normalized microphone energy (0f..1f) so the UI can render
+     * a voice-reactive AI orb/waveform. Default delegates to [listen(onPartial)] for test stubs.
+     */
+    suspend fun listen(onPartial: (String) -> Unit, onRmsChanged: (Float) -> Unit): SttResult =
+        listen(onPartial)
+
     /** Optional short yes/no recognition path. Implementations may use the ordinary listener. */
     suspend fun listenForConfirmation(): SttResult = listen()
+
     /** Ends listening early and commits whatever speech has been heard so far. */
     fun finishListening() = Unit
+
     fun cancel()
 }
 

@@ -22,8 +22,7 @@ internal fun additionalAssistantTools(notes: Skill, sms: Skill): List<LocalTool<
         decode = ::calendarDraft,
         permission = ToolPermission.ASK_FIRST,
         verify = { utterance, draft -> draft.endMs > draft.beginMs &&
-            calendarCommand.matchEntire(commandBody(utterance.raw))?.groupValues?.drop(1) ==
-            listOf(draft.title, draft.start, draft.end) },
+            listOf(draft.title, draft.start, draft.end).all { containsLiteral(utterance.raw, it) } },
         preview = { "Open the calendar draft for ${it.title}, ${it.start} to ${it.end}?" },
         handler = { ctx, _, _, draft -> openCalendar(ctx, draft) },
     ),
@@ -39,8 +38,7 @@ internal fun additionalAssistantTools(notes: Skill, sms: Skill): List<LocalTool<
             if (recipient != null && body != null) SmsDraft(recipient, body) else null
         },
         permission = ToolPermission.ASK_FIRST,
-        verify = { utterance, draft -> smsCommand.matchEntire(commandBody(utterance.raw))?.groupValues?.drop(1) ==
-            listOf(draft.recipient, draft.body) },
+        verify = { utterance, draft -> listOf(draft.recipient, draft.body).all { containsLiteral(utterance.raw, it) } },
         preview = { "Open a draft to ${it.recipient} saying ${it.body}?" },
         handler = { ctx, utterance, _, draft ->
             sms.run(ctx, utterance, Match(1f, mapOf("name" to draft.recipient, "body" to draft.body)))
@@ -69,8 +67,9 @@ private fun JSONObject.textSlot(key: String, limit: Int): String? =
 private fun commandBody(raw: String): String = raw.trim().replace(requestLead, "")
 
 private val requestLead = Regex("""^(?:(?:please|can you|could you|help me)\s+)+""", RegexOption.IGNORE_CASE)
-private val calendarCommand = Regex("""(?:create |add |schedule )?(?:a )?calendar event (.+?) from (\S+) to (\S+)""", RegexOption.IGNORE_CASE)
-private val smsCommand = Regex("""draft (?:an? )?(?:sms|text|message) to (.+?) (?:saying|that says) (.+)""", RegexOption.IGNORE_CASE)
+private fun containsLiteral(request: String, value: String): Boolean =
+    Regex("""(?<![\p{L}\p{N}])${Regex.escape(value)}(?![\p{L}\p{N}])""", RegexOption.IGNORE_CASE)
+        .containsMatchIn(request)
 private val noteCommand = Regex("""(?:jot down|capture a note saying) (.+)""", RegexOption.IGNORE_CASE)
 private val exactTime = Regex("""\d{4}-\d{2}-\d{2}T\d{2}:\d{2}""")
 

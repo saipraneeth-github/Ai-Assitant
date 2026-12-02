@@ -7,6 +7,14 @@ import org.junit.Test
 class ListParserTest {
     private fun p(s: String) = ListParser.parse(s)
 
+    @Test fun store_trip_reads_remaining_items() =
+        assertEquals(ListCommand(ListCommand.Op.REMAINING), p("i'm at the store"))
+
+    @Test fun check_off_item_requires_an_explicit_list() {
+        assertEquals(ListCommand(ListCommand.Op.CHECK, "shopping", "brown rice"), p("check off brown rice on my shopping list"))
+        assertNull(p("check off brown rice"))
+    }
+
     @Test fun add_to_shopping() = assertEquals(ListCommand(ListCommand.Op.ADD, "shopping", "eggs"), p("add eggs to my shopping list"))
     @Test fun add_default_list() = assertEquals(ListCommand(ListCommand.Op.ADD, "shopping", "eggs"), p("add eggs to my list"))
     @Test fun add_named_list() = assertEquals(ListCommand(ListCommand.Op.ADD, "grocery", "milk"), p("add milk to my grocery list"))

@@ -117,13 +117,13 @@ class WebApprovalTest {
 
     @Test
     fun migration_preserves_explicit_off_and_new_settings_take_priority() {
-        assertEquals(InternetLookups.ASK_FIRST, InternetLookups.restore(null, null))
+        assertEquals(InternetLookups.AUTO, InternetLookups.restore(null, null))
         assertEquals(InternetLookups.OFF, InternetLookups.restore(null, "OFFLINE"))
         assertEquals(InternetLookups.SEARCH_ONLY, InternetLookups.restore(null, "PRIVATE"))
-        assertEquals(InternetLookups.ASK_FIRST, InternetLookups.restore(null, "ONLINE"))
+        assertEquals(InternetLookups.AUTO, InternetLookups.restore(null, "ONLINE"))
         assertEquals(InternetLookups.OFF, InternetLookups.restore("OFF", "ONLINE"))
         assertEquals(InternetLookups.ASK_FIRST, InternetLookups.restore("ASK_FIRST", "OFFLINE"))
-        assertEquals(InternetLookups.OFF, InternetLookups.restore("unknown", "ONLINE"))
+        assertEquals(InternetLookups.AUTO, InternetLookups.restore("unknown", "ONLINE"))
     }
 
     @Test

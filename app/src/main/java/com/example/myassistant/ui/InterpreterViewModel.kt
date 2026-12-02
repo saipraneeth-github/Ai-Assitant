@@ -8,9 +8,8 @@ import com.example.myassistant.llm.LocalTranslator
 import java.util.Locale
 
 /**
- * Two-person offline interpreter (T-079). Wraps [InterpreterSession] with the app's real STT,
- * TTS, and local model. Turns are RAM-only: leaving the screen stops audio and [onCleared]
- * discards the whole transcript. Nothing is written to Room, files, or logs.
+ * Two-speaker split-screen AI interpreter powered directly by local Gemma.
+ * Preloads Gemma on open so translations start promptly without requiring Android language packs.
  */
 class InterpreterViewModel(app: Application) : AndroidViewModel(app) {
     private val container = (app as MyAssistantApp).container
@@ -21,23 +20,27 @@ class InterpreterViewModel(app: Application) : AndroidViewModel(app) {
     )
 
     val session = InterpreterSession(
-        listen = { language, onPartial ->
-            container.stt.listenIn(Locale.forLanguageTag(language.tag), onPartial)
+        listen = { language, onPartial, onRms ->
+            container.stt.listenIn(Locale.forLanguageTag(language.tag), onPartial, onRms)
         },
         speak = { text, language ->
             container.voicePlayback.speakIn(text, Locale.forLanguageTag(language.tag))
         },
         translator = translator,
         scope = viewModelScope,
+        voiceAvailable = { language -> container.voicePlayback.offlineVoices(Locale.forLanguageTag(language.tag)).isNotEmpty() },
         cancelListening = container.stt::cancel,
         stopSpeaking = container.tts::stop,
-        voiceAvailable = { language ->
-            container.voicePlayback.offlineVoices(Locale.forLanguageTag(language.tag)).isNotEmpty()
-        },
     )
 
     val modelInstalled: Boolean
         get() = container.modelManager.isInstalled(container.modelManager.active)
+
+    init {
+        if (modelInstalled) {
+            container.modelManager.preload()
+        }
+    }
 
     override fun onCleared() {
         session.dispose()

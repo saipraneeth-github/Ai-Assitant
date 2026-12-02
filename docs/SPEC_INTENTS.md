@@ -101,3 +101,9 @@ Every row below becomes a unit-test case. Add rows before implementing a skill.
 - Offline: "I'm offline right now. I can still do timers, notes, and calls."
 - Not found: "I couldn't find {X}."
 - Unexpected: "Sorry, something went wrong with {skill}."
+
+## Offline agenda and shopping check-off
+
+“Plan my day” and “plan tomorrow” read up to three pending assistant reminders in local time order and display the full day's list. An empty day gets a spoken response.
+
+“I'm at the store” reads unchecked shopping items. “Check off brown rice on my shopping list” marks the first open matching item as done. Missing and already checked items get a spoken explanation.

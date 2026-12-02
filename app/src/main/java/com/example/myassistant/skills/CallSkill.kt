@@ -41,18 +41,26 @@ class CallSkill(private val resolver: ContactResolver) : Skill {
         val ranked = resolver.resolve(name)   // throws PermissionNeeded if READ_CONTACTS missing
         if (ranked.isEmpty()) return AssistantResponse("I couldn't find a contact named $name.")
         val top = ranked.first()
-        if (top.score < 1.0f && ranked.size > 1) {
-            val options = ranked.joinToString(" or ") { it.contact.name }
-            return AssistantResponse("Did you mean $options?", pending = ChoicePrompt(ctx, ranked))
+        val choices = if (top.score == 1f) ranked.takeWhile { it.score == 1f } else ranked
+        if (choices.size > 1) {
+            val options = choices.mapIndexed { index, candidate ->
+                val name = candidate.contact.name
+                val duplicate = choices.count { ContactMatcher.normalize(it.contact.name) == ContactMatcher.normalize(name) } > 1
+                val ending = ContactMatcher.preferredNumber(candidate.contact)?.number.orEmpty().filter(Char::isDigit).takeLast(4)
+                val label = if (duplicate && ending.isNotEmpty()) "$name ending in $ending" else name
+                "${index + 1}, $label"
+            }.joinToString(". ")
+            return AssistantResponse("Which contact? $options. Say the name or option number.", pending = ChoicePrompt(ctx, choices))
         }
         return confirmCall(ctx, top.contact)
     }
 
-    internal fun confirmCall(ctx: SkillContext, contact: Contact): AssistantResponse {
+    internal fun confirmCall(ctx: SkillContext, contact: Contact, includeEnding: Boolean = false): AssistantResponse {
         val number = ContactMatcher.preferredNumber(contact)
             ?: return AssistantResponse("${contact.name} has no phone number.")
+        val ending = if (includeEnding) " ending in ${number.number.filter(Char::isDigit).takeLast(4)}" else ""
         return AssistantResponse(
-            spoken = "Call ${contact.name} on ${number.type}?",
+            spoken = "Call ${contact.name} on ${number.type}$ending?",
             pending = Confirm(onYes = {
                 if (hasCallPermission(ctx)) {
                     placeCall(ctx, contact.name, number.number)
@@ -94,10 +102,9 @@ class CallSkill(private val resolver: ContactResolver) : Skill {
 
     private inner class ChoicePrompt(val ctx: SkillContext, val ranked: List<ScoredContact>) : PendingAction {
         override suspend fun onReply(reply: Utterance): AssistantResponse {
-            val query = ContactMatcher.normalize(reply.text)
-            val pick = ranked.firstOrNull { ContactMatcher.normalize(it.contact.name).contains(query) }
+            val pick = ContactMatcher.chooseCallContact(reply.text, ranked)
                 ?: return AssistantResponse("I didn't catch which contact. Cancelling.")
-            return confirmCall(ctx, pick.contact)
+            return confirmCall(ctx, pick.contact, includeEnding = true)
         }
     }
 }

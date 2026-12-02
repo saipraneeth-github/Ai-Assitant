@@ -3,6 +3,8 @@ package com.example.myassistant.skills
 import com.example.myassistant.core.AssistantResponse
 import com.example.myassistant.core.Confirm
 import com.example.myassistant.core.FakeLlmEngine
+import com.example.myassistant.core.InputOrigin
+import com.example.myassistant.core.LlmEngine
 import com.example.myassistant.core.Match
 import com.example.myassistant.core.Skill
 import com.example.myassistant.core.SkillContext
@@ -10,7 +12,10 @@ import com.example.myassistant.core.SkillRouter
 import com.example.myassistant.core.Utterance
 import com.example.myassistant.core.stubContext
 import com.example.myassistant.nlu.WebQueryParser
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -19,9 +24,57 @@ import org.junit.Test
 
 class OfflineAnswerTest {
     @Test
+    fun conversational_followups_use_six_local_turns_and_reset_from_the_normal_router() = runTest {
+        val prompts = mutableListOf<JSONObject>()
+        val model = object : LlmEngine {
+            override val isLoaded = true
+            override suspend fun load() = Unit
+            override fun unload() = Unit
+            override fun generateStream(prompt: String, maxTokens: Int): Flow<String> {
+                if (prompt.startsWith("Classify the direct user")) return flowOf("""{"intent":"none"}""")
+                prompts += JSONObject(prompt.substringAfterLast('\n'))
+                return flowOf("Local answer ${prompts.size}.")
+            }
+        }
+        val local = OfflineAnswer(model, lookup = { _, u ->
+            assertEquals("What is the current exchange rate?", u.raw)
+            AssistantResponse("Offer lookup.")
+        })
+        val timer = TimerSkill()
+        val fallback = LocalIntentFallback(model, timer, timer, onContextCleared = local::clearContext)
+        val router = SkillRouter(listOf(CalculatorSkill(), WebMatch()), fallback::handle, local::answer)
+        suspend fun ask(text: String) = router.handle(stubContext, Utterance(text))
+
+        ask("Explain photosynthesis.")
+        ask("Give me an analogy.")
+        val firstFollowup = prompts[1].getJSONArray("recent").getJSONObject(0)
+        assertEquals("Explain photosynthesis.", firstFollowup.getString("user"))
+        assertEquals("Local answer 1.", firstFollowup.getString("assistant"))
+        ask("What is 1+1?")
+        ask("What is the current exchange rate?")
+        router.handle(stubContext, Utterance("External text", InputOrigin.EXTERNAL_CONTENT))
+        ask("Make it shorter.")
+        ask("Give another example.")
+        ask("What about at night?")
+        ask("Use a plant as an example.")
+        ask("Explain what changes in winter.")
+        ask("Summarize the explanation.")
+        assertEquals(8, prompts.size)
+        val context = prompts.last().getJSONArray("recent")
+        assertEquals(6, context.length())
+        assertEquals("Give me an analogy.", context.getJSONObject(0).getString("user"))
+        assertEquals("Explain what changes in winter.", context.getJSONObject(5).getString("user"))
+
+        assertEquals("Conversation context cleared.", ask("Clear conversation context").spoken)
+        ask("Imagine a short story.")
+        assertEquals(9, prompts.size)
+        assertEquals(0, prompts.last().getJSONArray("recent").length())
+    }
+
+    @Test
     fun arithmetic_bypasses_gemma_and_web_for_voice_and_text() = runTest {
         val model = FakeLlmEngine(listOf("3600"))
-        val local = OfflineAnswer(model) { _, _ -> error("Unexpected lookup") }
+        val local = OfflineAnswer(model, lookup = { _, _ -> error("Unexpected lookup") })
         val router = SkillRouter(
             listOf(CalculatorSkill(model), WebMatch()),
             localFallback = { _, _ -> error("Unexpected tool fallback") },
@@ -95,7 +148,7 @@ class OfflineAnswerTest {
     @Test
     fun broad_questions_get_an_offline_answer_before_any_lookup() = runTest {
         val model = FakeLlmEngine(listOf("Light scatters in the atmosphere."))
-        val local = OfflineAnswer(model) { _, _ -> error("Unexpected lookup") }
+        val local = OfflineAnswer(model, lookup = { _, _ -> error("Unexpected lookup") })
         val router = SkillRouter(listOf(WebMatch()), offlineAnswer = local::answer)
         assertEquals("Light scatters in the atmosphere.", router.handle(stubContext, Utterance("What is Rayleigh scattering?")).spoken)
         assertTrue(model.isLoaded)
@@ -106,12 +159,12 @@ class OfflineAnswerTest {
         for ((input, usesModel) in listOf("What is the current exchange rate?" to false, "What is this obscure term?" to true)) {
             val model = FakeLlmEngine(listOf("NEED_WEB"))
             var lookups = 0
-            val local = OfflineAnswer(model) { _, _ ->
+            val local = OfflineAnswer(model, lookup = { _, _ ->
                 AssistantResponse("Search the web?", pending = Confirm(onYes = {
                     lookups++
                     AssistantResponse("Result")
                 }))
-            }
+            })
             val router = SkillRouter(listOf(WebMatch()), offlineAnswer = local::answer)
             val prompt = router.handle(stubContext, Utterance(input))
             assertEquals(usesModel, model.isLoaded)
@@ -124,7 +177,7 @@ class OfflineAnswerTest {
     @Test
     fun evergreen_questions_stay_local_without_offering_search() = runTest {
         val model = FakeLlmEngine(listOf("Here is a local explanation."))
-        val answer = OfflineAnswer(model) { _, _ -> error("Unexpected lookup") }
+        val answer = OfflineAnswer(model, lookup = { _, _ -> error("Unexpected lookup") })
         val prompts = listOf(
             "Why is the sky blue?", "How does gravity work?", "Explain photosynthesis.",
             "What is a black hole?", "Who wrote Hamlet?", "What year did Apollo 11 land?",
@@ -163,7 +216,7 @@ class OfflineAnswerTest {
     fun suggestions_are_optional_and_spoken_answers_keep_full_text_on_screen() = runTest {
         val full = "First sentence. Second sentence. Third sentence. Fourth sentence."
         val model = FakeLlmEngine(listOf(full))
-        val answer = OfflineAnswer(model, lookupsEnabled = { true }) { _, _ -> error("Suggestion started a lookup") }
+        val answer = OfflineAnswer(model, lookup = { _, _ -> error("Suggestion started a lookup") })
         val question = Utterance("What are the opening hours for the museum?")
         val reply = answer.answer(stubContext, question)
         assertEquals("the opening hours for the museum", reply.lookupSuggestion)
@@ -173,9 +226,9 @@ class OfflineAnswerTest {
         assertEquals(full, answer.answer(stubContext, Utterance("Explain the tides in detail")).spoken)
 
         val hedged = FakeLlmEngine(listOf("I'm not sure about this."))
-        val off = OfflineAnswer(hedged, lookupsEnabled = { false }) { _, _ -> error("Unexpected lookup") }
+        val off = OfflineAnswer(hedged, lookupsEnabled = { false }, lookup = { _, _ -> error("Unexpected lookup") })
         assertNull(off.answer(stubContext, question).lookupSuggestion)
-        val on = OfflineAnswer(hedged, lookupsEnabled = { true }) { _, _ -> error("Unexpected lookup") }
+        val on = OfflineAnswer(hedged, lookup = { _, _ -> error("Unexpected lookup") })
         assertEquals("why the bridge has that name", on.answer(stubContext, Utterance("Tell me about why the bridge has that name")).lookupSuggestion)
     }
 

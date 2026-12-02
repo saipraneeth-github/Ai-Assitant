@@ -39,6 +39,10 @@ class Orchestrator(
     val approval: StateFlow<ApprovalPrompt?> = _approval
     private val _liveTranscript = MutableStateFlow("")
     val liveTranscript: StateFlow<String> = _liveTranscript
+    private val _voiceLevel = MutableStateFlow(0f)
+    val voiceLevel: StateFlow<Float> = _voiceLevel
+    private val _streamingResponse = MutableStateFlow("")
+    val streamingResponse: StateFlow<String> = _streamingResponse
 
     private val _events = MutableSharedFlow<AssistantEvent>(extraBufferCapacity = 32)
     val events: SharedFlow<AssistantEvent> = _events
@@ -57,6 +61,10 @@ class Orchestrator(
         val run: suspend () -> AssistantResponse,
     )
 
+    fun updateStreamingResponse(text: String) {
+        _streamingResponse.value = text
+    }
+
     /** Trigger button: starts a turn, or cancels if one is already running. */
     fun onTrigger() {
         permissionAction = null
@@ -68,6 +76,16 @@ class Orchestrator(
                 previous?.join()
                 runConversation()
             }
+        }
+    }
+
+    /** A system assistant invocation starts a fresh turn after the greeting finishes. */
+    fun onSystemAssist() {
+        val previous = job
+        cancel()
+        job = scope.launch {
+            previous?.join()
+            runConversation(greeting = "Hello Sai")
         }
     }
 
@@ -98,6 +116,8 @@ class Orchestrator(
         clearPending()
         permissionAction = null
         _liveTranscript.value = ""
+        _voiceLevel.value = 0f
+        _streamingResponse.value = ""
         _state.value = AssistantState.IDLE
     }
 
@@ -108,13 +128,22 @@ class Orchestrator(
             return
         }
         val previous = job
-        if (previous?.isActive == true) return
+        if (previous?.isActive == true) {
+            // Allow typing to interrupt TTS playback cleanly instead of being silently dropped.
+            if (_state.value == AssistantState.SPEAKING) {
+                previous.cancel()
+                tts.stop()
+            } else {
+                return
+            }
+        }
         permissionAction = null
         job = scope.launch {
             try {
                 previous?.join()
                 respond(text, voice = false)
             } finally {
+                _streamingResponse.value = ""
                 _state.value = AssistantState.IDLE
             }
         }
@@ -128,7 +157,6 @@ class Orchestrator(
             clearPending()
             return
         }
-        // Take the card before cancelling the active audio turn. Only one reply can claim it.
         hideApproval()
         val previous = job
         previous?.cancel()
@@ -142,6 +170,7 @@ class Orchestrator(
                 if (confirmationExpired()) clearPending()
                 else respond(reply, voice = false)
             } finally {
+                _streamingResponse.value = ""
                 _state.value = AssistantState.IDLE
             }
         }
@@ -160,43 +189,52 @@ class Orchestrator(
             try {
                 _state.value = AssistantState.THINKING
                 val response = when {
-                    !granted -> AssistantResponse("Phone permission was not granted. The call was cancelled.")
+                    !granted -> AssistantResponse(if (permission == "android.permission.CALL_PHONE")
+                        "Phone permission was not granted. The call was cancelled." else "That permission was not granted.")
                     action.requestedAt.elapsedNow() >= 45.seconds ->
-                        AssistantResponse("Phone permission enabled. Ask me to call again.")
+                        AssistantResponse(if (permission == "android.permission.CALL_PHONE")
+                            "Phone permission enabled. Ask me to call again." else "Permission enabled. Please ask again.")
                     else -> action.run()
                 }
                 _events.emit(AssistantEvent.Responded(response))
                 if (response.spoken.isNotBlank()) speak(response.spoken)
             } finally {
+                _streamingResponse.value = ""
                 _state.value = AssistantState.IDLE
             }
         }
     }
 
-    private suspend fun runConversation() {
+    private suspend fun runConversation(greeting: String? = null) {
         try {
-            audio?.prepare()   // route to a Bluetooth headset if present (may request permission)
+            audio?.prepare()
+            if (greeting != null) {
+                _events.emit(AssistantEvent.Responded(AssistantResponse(greeting)))
+                speak(greeting)
+            }
             var again = true
             var retriedConfirmation = false
             while (again) {
                 if (confirmationExpired()) clearPending()
                 _state.value = AssistantState.LISTENING
-                val confirmation = pending is Confirm
-                val result = if (confirmation) stt.listenForConfirmation() else listenWithTranscript()
-                if (confirmation && confirmationExpired()) {
+                val isConfirming = pending is Confirm
+                val result = if (isConfirming) stt.listenForConfirmation() else listenWithTranscript()
+                if (isConfirming && confirmationExpired()) {
                     clearPending()
                     promptConfirmation("That confirmation expired. Ask again to start over.")
                     break
                 }
                 when (result) {
                     is SttResult.Failure -> {
-                        if (pending is Confirm && !confirmationExpired() && result.reason in retryableSpeechFailures) {
-                            if (!retriedConfirmation) {
+                        if (pending is Confirm && !confirmationExpired()) {
+                            // Never auto-cancel an active confirmation card on STT failure/timeout:
+                            // retry voice once, then leave the on-screen Confirm/Cancel buttons active!
+                            if (!retriedConfirmation && result.reason in retryableSpeechFailures) {
                                 retriedConfirmation = true
-                                promptConfirmation("I didn't catch that. Say yes to confirm or no to cancel.")
+                                promptConfirmation("Say yes to confirm, no to cancel, or tap a button on screen.")
                                 continue
                             }
-                            promptConfirmation("Tap Talk to resume confirmation, or wait for it to expire.")
+                            again = false
                             break
                         }
                         if (result.reason == SttFailure.NO_PERMISSION) {
@@ -212,12 +250,13 @@ class Orchestrator(
                 }
             }
         } catch (e: PermissionNeeded) {
-            // Only audio.prepare() throws this here (Bluetooth routing); ask via the UI.
             clearPending()
             _events.emit(AssistantEvent.PermissionNeeded(e.permission))
             speak(Spoken.needPermission("use your Bluetooth headset"))
         } finally {
             audio?.release()
+            _voiceLevel.value = 0f
+            _streamingResponse.value = ""
             _state.value = AssistantState.IDLE
         }
     }
@@ -225,10 +264,14 @@ class Orchestrator(
     private suspend fun listenWithTranscript(): SttResult {
         var listening = true
         return try {
-            stt.listen { if (listening) _liveTranscript.value = it }
+            stt.listen(
+                onPartial = { if (listening) _liveTranscript.value = it },
+                onRmsChanged = { if (listening) _voiceLevel.value = it },
+            )
         } finally {
             listening = false
             _liveTranscript.value = ""
+            _voiceLevel.value = 0f
         }
     }
 
@@ -238,9 +281,14 @@ class Orchestrator(
         val toResume = pending.takeUnless { expired }
         val previousConfirmation = confirmation.takeUnless { expired }
         clearPending()
+        _streamingResponse.value = ""
         _state.value = AssistantState.THINKING
         _events.emit(AssistantEvent.Heard(text))
-        val response = router.handle(ctx, utterance, toResume)
+        val response = try {
+            router.handle(ctx, utterance, toResume)
+        } finally {
+            _streamingResponse.value = ""
+        }
         pending = response.pending
         if (pending is Confirm) {
             val unclear = toResume is Confirm && !YesNo.isYes(utterance.text) && !YesNo.isNo(utterance.text)

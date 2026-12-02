@@ -23,6 +23,44 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class LocalIntentPhoneTest {
     @Test
+    fun gemma_maps_an_indirect_store_question_to_a_shopping_read() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<MyAssistantApp>()
+        val models = app.container.modelManager
+        assumeTrue("Stage Gemma before running the phone test", models.isInstalled(models.active))
+        val ctx = object : SkillContext { override val appContext = app }
+        val readShopping = object : Skill {
+            override val id = "list"
+            override fun match(utterance: Utterance): Match? {
+                val command = com.example.myassistant.nlu.ListParser.parse(utterance.text) ?: return null
+                if (command.op !in setOf(com.example.myassistant.nlu.ListCommand.Op.READ, com.example.myassistant.nlu.ListCommand.Op.REMAINING) ||
+                    command.listName != "shopping") return null
+                return Match(1f, mapOf("op" to command.op.name.lowercase()))
+            }
+            override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match) = AssistantResponse("Synthetic grocery list")
+        }
+        val skills = app.container.skills.map { if (it.id == "list") readShopping else it }
+        // Use real skill matchers but never execute a live Android side effect in this test.
+        val syntheticOutputs = mutableListOf<String>()
+        val model = object : LlmEngine by models.llm {
+            override suspend fun generate(prompt: String, maxTokens: Int): String {
+                return try {
+                    models.llm.generate(prompt, maxTokens).also { syntheticOutputs += it }
+                } catch (failure: com.example.myassistant.core.LlmException) {
+                    syntheticOutputs += failure.message.orEmpty()
+                    throw failure
+                }
+            }
+        }
+        val fallback = LocalIntentFallback(model, RecordingSkill("timer"), RecordingSkill("reminder"),
+            additionalTools = listOf(phoneSkillDelegation(skills)))
+        try {
+            val response = fallback.handle(ctx, Utterance("I'm by the supermarket shelves. What was I supposed to pick up?"))
+            assertEquals("Synthetic model proposals: $syntheticOutputs", "Synthetic grocery list", response?.spoken)
+        } finally {
+            models.llm.unload()
+        }
+    }
+    @Test
     fun gemma_routes_a_timer_and_a_reminder_follow_up() = runBlocking {
         val app = ApplicationProvider.getApplicationContext<MyAssistantApp>()
         val models = app.container.modelManager
@@ -73,7 +111,7 @@ class LocalIntentPhoneTest {
             assertEquals("Synthetic note proposal: $modelOutput", "Buy batteries", note.calls.singleOrNull()?.slots?.get("text"))
 
             Log.i("LocalIntentSmoke", "Checking offline answer")
-            val answer = OfflineAnswer(model) { _, _ -> error("Synthetic explanation should stay offline") }
+            val answer = OfflineAnswer(model, lookup = { _, _ -> error("Synthetic explanation should stay offline") })
             val conversational = SkillRouter(listOf(CalculatorSkill()), offlineAnswer = answer::answer)
             assertEquals("1 plus 1 is 2.", conversational.handle(ctx, Utterance("What is 1+1?")).spoken)
             assertEquals(

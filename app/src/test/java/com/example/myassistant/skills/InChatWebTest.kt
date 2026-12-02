@@ -36,7 +36,7 @@ class InChatWebTest {
         val wiki = LookupProvider("Wikipedia", search = WikipediaSearch(client)::search)
         val skill = WebSkill({ true }, { true }, { emptyList() }, SearchCache(), wikipedia = wiki)
         val router = SkillRouter(listOf(skill))
-        val input = Utterance("Search for Mars")
+        val input = Utterance("Search Wikipedia for Mars")
         val approval = router.handle(stubContext, input)
         assertEquals("Wikipedia will receive this query:\nMars", approval.display)
         assertEquals("Wikipedia will receive this query:\nMars", router.handle(stubContext,

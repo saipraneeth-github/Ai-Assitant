@@ -49,6 +49,7 @@ cp local.properties.example local.properties
 ./gradlew :app:installDebug
 ```
 Then open **MyAssistant**, tap **Talk**, and try things like:
+- `help me plan a quiet Sunday` followed by `make it a rainy-day plan` (requires the local Gemma model)
 - `set a timer for 5 minutes` · `wake me at 6:30 am`
 - `remind me in 20 minutes to stretch` · `remind me to call dad at 6 pm`
 - `note buy milk` · `read my notes` · `add eggs to my shopping list`
@@ -67,6 +68,9 @@ Then open **MyAssistant**, tap **Talk**, and try things like:
 
 Tap **Interpreter** in the top bar for the offline Telugu ↔ English conversation screen (two speaker
 buttons, Retry, Type instead; turns stay in RAM and are discarded on Clear/exit).
+
+Gemma uses up to six recent exchanges to answer follow-ups. Use **New** to start a fresh chat, or
+reopen a saved chat from **History** to continue it. Saved chats are stored on this phone.
 
 To test media commands, start playback and enable MyAssistant under Android **Notification access**.
 Playback controls use this access to find the active player. Named-song search depends on whether the

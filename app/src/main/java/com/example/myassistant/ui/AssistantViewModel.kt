@@ -5,22 +5,28 @@ import android.os.Debug
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.myassistant.MyAssistantApp
-import com.example.myassistant.core.AssistantEvent
 import com.example.myassistant.core.AnswerOrigin
-import com.example.myassistant.core.InternetLookups
+import com.example.myassistant.core.AssistantEvent
 import com.example.myassistant.core.AssistantState
+import com.example.myassistant.core.InternetLookups
 import com.example.myassistant.core.LlmException
 import com.example.myassistant.core.Source
 import com.example.myassistant.core.SpeechPreferences
+import com.example.myassistant.data.SavedChatMessage
+import com.example.myassistant.data.SavedChatSession
 import com.example.myassistant.data.SettingsStore
-import com.example.myassistant.skills.ToolPermission
-import com.example.myassistant.skills.ToolPolicyCatalog
-import com.example.myassistant.skills.ToolPolicyStore
 import com.example.myassistant.llm.GateL
 import com.example.myassistant.llm.GateLVerdict
 import com.example.myassistant.llm.ModelCatalog
 import com.example.myassistant.llm.ModelInfo
 import com.example.myassistant.llm.MultimodalGate
+import com.example.myassistant.skills.ToolPermission
+import com.example.myassistant.skills.ToolPolicyCatalog
+import com.example.myassistant.skills.ToolPolicyStore
+import java.time.Instant
+import java.time.LocalTime
+import java.time.ZoneId
+import kotlin.time.TimeSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,10 +36,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.time.Instant
-import java.time.LocalTime
-import java.time.ZoneId
-import kotlin.time.TimeSource
 
 /** One line in the debug model-status list (T-051): "Model installed: yes/no". */
 data class ModelStatus(val info: ModelInfo, val installed: Boolean)
@@ -55,6 +57,7 @@ data class TranscriptEntry(
     val sources: List<Source> = emptyList(),
     val lookupSuggestion: String? = null,
     val origin: AnswerOrigin = AnswerOrigin.LOCAL,
+    val timestampMs: Long = System.currentTimeMillis(),
 ) {
     enum class Kind { HEARD, RESPONDED }
 }
@@ -64,7 +67,7 @@ data class HistoryEntry(val opType: String, val time: LocalTime, val outcome: St
 /** One saved memory in the manager UI (T-083). [index] is the stable file-order id. */
 data class MemoryEntry(val index: Int, val text: String)
 
-data class ToolPolicySetting(
+internal data class ToolPolicySetting(
     val name: String,
     val label: String,
     val policy: ToolPermission,
@@ -78,6 +81,8 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     val state: StateFlow<AssistantState> = container.orchestrator.state
     val approval = container.orchestrator.approval
     val liveTranscript = container.orchestrator.liveTranscript
+    val voiceLevel: StateFlow<Float> = container.orchestrator.voiceLevel
+    val streamingResponse: StateFlow<String> = container.orchestrator.streamingResponse
     val speechPreferences = container.settings.speechPreferences
 
     suspend fun offlineVoices(preferences: SpeechPreferences) = container.voicePlayback.offlineVoices(preferences.locale())
@@ -85,14 +90,22 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     suspend fun saveSpeechPreferences(preferences: SpeechPreferences) =
         container.settings.setSpeechPreferences(preferences)
 
+    val assistantName: StateFlow<String> = container.settings.assistantName
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SettingsStore.DEFAULT_ASSISTANT_NAME)
+
     val internetLookups: StateFlow<InternetLookups> = container.settings.internetLookups
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), InternetLookups.OFF)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), InternetLookups.AUTO)
+
     val homeCity: StateFlow<String> = container.settings.homeCity
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
     val idleTimeoutMs: StateFlow<Long> = container.settings.idleTimeoutMs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SettingsStore.DEFAULT_IDLE_TIMEOUT_MS)
     val preferredMusicApp: StateFlow<String> = container.settings.preferredMusicApp
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+
+    fun setAssistantName(name: String) {
+        viewModelScope.launch { container.settings.setAssistantName(name) }
+    }
 
     fun setPreferredMusicApp(app: String) {
         viewModelScope.launch { container.settings.setPreferredMusicApp(app) }
@@ -190,10 +203,55 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // --- Persistent multi-session chat history ------------------------------------------------
     private val _transcript = MutableStateFlow<List<TranscriptEntry>>(emptyList())
     val transcript: StateFlow<List<TranscriptEntry>> = _transcript
 
-    /** PII-free action history persisted in Room (T-081), not an in-memory response list. */
+    private val _chatSessions = MutableStateFlow<List<SavedChatSession>>(emptyList())
+    val chatSessions: StateFlow<List<SavedChatSession>> = _chatSessions
+
+    private val _activeSessionId = MutableStateFlow<String?>(null)
+    val activeSessionId: StateFlow<String?> = _activeSessionId
+
+    fun startNewChat() {
+        container.orchestrator.cancel()
+        container.resetConversationContext()
+        _activeSessionId.value = null
+        _transcript.value = emptyList()
+    }
+
+    fun openChatSession(sessionId: String) {
+        val session = _chatSessions.value.firstOrNull { it.id == sessionId } ?: return
+        container.orchestrator.cancel()
+        _activeSessionId.value = session.id
+        val restored = session.messages.map { it.toTranscriptEntry() }
+        _transcript.value = restored
+        container.hydrateConversationContext(extractTurns(restored))
+    }
+
+    fun deleteChatSession(sessionId: String) {
+        viewModelScope.launch {
+            val remaining = container.chatHistoryStore.deleteSession(sessionId)
+            _chatSessions.value = remaining
+            if (_activeSessionId.value == sessionId) {
+                container.resetConversationContext()
+                _activeSessionId.value = null
+                _transcript.value = emptyList()
+            }
+        }
+    }
+
+    fun clearChatHistory() {
+        viewModelScope.launch {
+            container.chatHistoryStore.clearAll()
+            _chatSessions.value = emptyList()
+            container.resetConversationContext()
+            _activeSessionId.value = null
+            _transcript.value = emptyList()
+        }
+    }
+
+    /** PII-free action history persisted in Room (T-081). */
     val history: StateFlow<List<HistoryEntry>> = container.database.actionLogDao().observeLatest(50)
         .map { rows ->
             rows.map { row ->
@@ -207,7 +265,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val toolPolicies: StateFlow<List<ToolPolicySetting>> = container.toolPolicyStore.observeAll()
+    internal val toolPolicies: StateFlow<List<ToolPolicySetting>> = container.toolPolicyStore.observeAll()
         .map { overrides ->
             val byName = overrides.associateBy { it.toolName }
             ToolPolicyCatalog.all.map { definition ->
@@ -227,7 +285,6 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     /** Non-null while the UI should request this permission (T-013). */
     private val _permissionRequest = MutableStateFlow<String?>(null)
     val permissionRequest: StateFlow<String?> = _permissionRequest
-
 
     /** Debug: side-load status of the known models (T-051). Refresh after `adb push`. */
     private val _modelStatus = MutableStateFlow<List<ModelStatus>>(emptyList())
@@ -299,10 +356,25 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     init {
         refreshModelStatus()
         viewModelScope.launch {
+            val sessions = container.chatHistoryStore.loadSessions()
+            _chatSessions.value = sessions
+            sessions.firstOrNull()?.let { latest ->
+                if (_transcript.value.isEmpty()) {
+                    _activeSessionId.value = latest.id
+                    val restored = latest.messages.map { it.toTranscriptEntry() }
+                    _transcript.value = restored
+                    container.hydrateConversationContext(extractTurns(restored))
+                }
+            }
+        }
+        viewModelScope.launch {
             container.orchestrator.events.collect { event ->
                 when (event) {
-                    is AssistantEvent.Heard ->
+                    is AssistantEvent.Heard -> {
                         addEntry(TranscriptEntry(TranscriptEntry.Kind.HEARD, event.text))
+                        // Passively extract durable personal facts/preferences into files/memory.md.
+                        container.learnFromUserMessage(event.text)
+                    }
                     is AssistantEvent.Responded -> {
                         val response = event.response
                         addEntry(
@@ -324,6 +396,8 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun onTalk() = container.orchestrator.onTalk()
+
+    fun onSystemAssist() = container.orchestrator.onSystemAssist()
 
     fun onFinishSpeaking() = container.orchestrator.onFinishSpeaking()
 
@@ -347,7 +421,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { container.settings.setIdleTimeoutMs(timeoutMs) }
     }
 
-    fun setToolPolicy(name: String, policy: ToolPermission) {
+    internal fun setToolPolicy(name: String, policy: ToolPermission) {
         viewModelScope.launch { container.toolPolicyStore.set(name, policy) }
     }
 
@@ -359,6 +433,49 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun addEntry(entry: TranscriptEntry) {
-        _transcript.value = (_transcript.value + entry).takeLast(100)
+        val updated = (_transcript.value + entry).takeLast(100)
+        _transcript.value = updated
+        viewModelScope.launch {
+            val saved = container.chatHistoryStore.upsertSession(
+                sessionId = _activeSessionId.value,
+                messages = updated.map { it.toSavedMessage() },
+            )
+            _activeSessionId.value = saved.id
+            _chatSessions.value = container.chatHistoryStore.loadSessions()
+        }
+    }
+
+    private fun TranscriptEntry.toSavedMessage() = SavedChatMessage(
+        isUser = kind == TranscriptEntry.Kind.HEARD,
+        text = text,
+        timestampMs = timestampMs,
+        origin = origin,
+        keyPoints = keyPoints,
+        sources = sources,
+        lookupSuggestion = lookupSuggestion,
+    )
+
+    private fun SavedChatMessage.toTranscriptEntry() = TranscriptEntry(
+        kind = if (isUser) TranscriptEntry.Kind.HEARD else TranscriptEntry.Kind.RESPONDED,
+        text = text,
+        keyPoints = keyPoints,
+        sources = sources,
+        lookupSuggestion = lookupSuggestion,
+        origin = origin,
+        timestampMs = timestampMs,
+    )
+
+    private fun extractTurns(entries: List<TranscriptEntry>): List<Pair<String, String>> {
+        val turns = mutableListOf<Pair<String, String>>()
+        var pendingUser: String? = null
+        for (entry in entries) {
+            if (entry.kind == TranscriptEntry.Kind.HEARD) {
+                pendingUser = entry.text
+            } else if (pendingUser != null) {
+                turns.add(pendingUser to entry.text)
+                pendingUser = null
+            }
+        }
+        return turns
     }
 }

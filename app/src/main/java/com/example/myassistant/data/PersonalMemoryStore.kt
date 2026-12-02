@@ -9,7 +9,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * Explicitly saved memories, in a Markdown file inside the app's private storage.
+ * Explicitly and automatically saved memories in a Markdown file (`files/memory.md`) inside the
+ * app's private storage.
  *
  * Entries are stored oldest-first (file order). [recall] returns newest-first for spoken recall;
  * the memory-manager UI (T-083) uses [all] plus index-based [replaceAt]/[deleteAt] so an edit or
@@ -24,7 +25,26 @@ class PersonalMemoryStore(directory: File) {
     suspend fun remember(text: String) = withContext(Dispatchers.IO) {
         val entry = sanitize(text)
         require(entry.isNotBlank())
-        mutex.withLock { writeEntries(readEntries() + entry) }
+        mutex.withLock {
+            val current = readEntries()
+            writeEntries((current + entry).takeLast(MAX_ENTRIES))
+        }
+    }
+
+    /**
+     * Saves [text] into `memory.md` only if an equivalent entry does not already exist.
+     * Used by automatic post-chat learning so memory grows cleanly without duplicates.
+     */
+    suspend fun rememberIfNew(text: String): Boolean = withContext(Dispatchers.IO) {
+        val entry = sanitize(text)
+        if (entry.length !in 4..240) return@withContext false
+        val normalized = normalizeForDedup(entry)
+        mutex.withLock {
+            val current = readEntries()
+            if (current.any { normalizeForDedup(it) == normalized }) return@withLock false
+            writeEntries((current + entry).takeLast(MAX_ENTRIES))
+            true
+        }
     }
 
     suspend fun recall(keyword: String = "", limit: Int = 5): List<String> = withContext(Dispatchers.IO) {
@@ -74,12 +94,18 @@ class PersonalMemoryStore(directory: File) {
 
     private fun sanitize(text: String): String = text.trim().replace(Regex("""[\r\n]+"""), " ")
 
+    private fun normalizeForDedup(text: String): String =
+        text.lowercase().replace(Regex("[^\\p{L}\\p{N}\\s]"), "").replace(Regex("\\s+"), " ").trim()
+
     private fun writeEntries(entries: List<String>) {
         try {
-            Files.write(temporary, buildString {
-                appendLine("# MyAssistant memory")
-                entries.forEach { appendLine("- $it") }
-            }.toByteArray(Charsets.UTF_8))
+            Files.write(
+                temporary,
+                buildString {
+                    appendLine("# MyAssistant memory")
+                    entries.forEach { appendLine("- $it") }
+                }.toByteArray(Charsets.UTF_8),
+            )
             Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         } finally {
             Files.deleteIfExists(temporary)
@@ -91,4 +117,8 @@ class PersonalMemoryStore(directory: File) {
         else Files.readAllLines(file, Charsets.UTF_8)
             .filter { it.startsWith("- ") }
             .map { it.removePrefix("- ") }
+
+    private companion object {
+        const val MAX_ENTRIES = 80
+    }
 }

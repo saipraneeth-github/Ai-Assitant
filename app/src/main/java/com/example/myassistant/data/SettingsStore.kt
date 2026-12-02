@@ -20,10 +20,16 @@ private val Context.settingsDataStore by preferencesDataStore(name = "settings")
 /** User settings persisted with DataStore (T-029). Values survive an app restart. */
 class SettingsStore(private val context: Context) {
 
+    val assistantName: Flow<String> = context.settingsDataStore.data
+        .map { it[ASSISTANT_NAME]?.trim()?.takeIf { n -> n.isNotEmpty() } ?: DEFAULT_ASSISTANT_NAME }
+        .catch { error -> if (error is IOException) emit(DEFAULT_ASSISTANT_NAME) else throw error }
+
     val internetLookups: Flow<InternetLookups> = context.settingsDataStore.data
         .map { InternetLookups.restore(it[INTERNET_LOOKUPS], it[MODE]) }
-        .catch { error -> if (error is IOException) emit(InternetLookups.OFF) else throw error }
+        .catch { error -> if (error is IOException) emit(InternetLookups.AUTO) else throw error }
+
     val homeCity: Flow<String> = context.settingsDataStore.data.map { it[HOME_CITY] ?: "" }
+
     val speechPreferences: Flow<SpeechPreferences> = context.settingsDataStore.data
         .catch { error -> if (error is IOException) emit(emptyPreferences()) else throw error }
         .map {
@@ -42,6 +48,11 @@ class SettingsStore(private val context: Context) {
 
     /** Global LLM idle-unload timeout in ms (D11). Default 10 minutes. */
     val idleTimeoutMs: Flow<Long> = context.settingsDataStore.data.map { it[IDLE_TIMEOUT_MS] ?: DEFAULT_IDLE_TIMEOUT_MS }
+
+    suspend fun setAssistantName(name: String) {
+        val clean = name.trim().take(32)
+        edit { it[ASSISTANT_NAME] = clean.ifEmpty { DEFAULT_ASSISTANT_NAME } }
+    }
 
     suspend fun setInternetLookups(setting: InternetLookups) = edit { it[INTERNET_LOOKUPS] = setting.name }
     suspend fun setHomeCity(city: String) = edit { it[HOME_CITY] = city }
@@ -64,9 +75,12 @@ class SettingsStore(private val context: Context) {
     }
 
     companion object {
+        const val DEFAULT_ASSISTANT_NAME = "MyAssistant"
+
         /** 10 minutes (D11 global idle timeout). */
         const val DEFAULT_IDLE_TIMEOUT_MS = 10L * 60 * 1000
 
+        private val ASSISTANT_NAME = stringPreferencesKey("assistant_name")
         private val MODE = stringPreferencesKey("mode")
         private val INTERNET_LOOKUPS = stringPreferencesKey("internet_lookups")
         private val HOME_CITY = stringPreferencesKey("home_city")

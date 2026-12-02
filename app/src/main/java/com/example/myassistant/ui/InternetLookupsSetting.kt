@@ -1,5 +1,7 @@
 package com.example.myassistant.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -12,18 +14,24 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.myassistant.core.InternetLookups
 
+/**
+ * Simplified Auto vs Offline-only selector (used in Settings).
+ * In Auto mode the AI automatically stays offline for local/personal tasks and uses web only when needed.
+ */
 @Composable
 fun InternetLookupsSetting(
     setting: InternetLookups,
@@ -31,31 +39,50 @@ fun InternetLookupsSetting(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val isAuto = setting != InternetLookups.OFF
     Surface(
-        modifier.semantics { contentDescription = "Internet lookups" },
+        modifier = modifier.semantics { contentDescription = "Internet lookups" },
         shape = CircleShape,
         color = colors.surfaceVariant,
-        border = BorderStroke(1.dp, colors.outline),
+        border = BorderStroke(1.dp, colors.outlineVariant),
     ) {
-        Row(Modifier.padding(2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-            listOf(InternetLookups.OFF, InternetLookups.SEARCH_ONLY, InternetLookups.ASK_FIRST).forEach { candidate ->
-                val active = candidate == setting
-                Surface(color = if (active) PrototypeBlue else Color.Transparent, shape = CircleShape) {
+        Row(
+            modifier = Modifier.padding(3.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            listOf(
+                InternetLookups.AUTO to "Auto (AI decides)",
+                InternetLookups.OFF to "Offline only",
+            ).forEach { (candidate, label) ->
+                val active = (candidate == InternetLookups.AUTO && isAuto) ||
+                    (candidate == InternetLookups.OFF && !isAuto)
+                val bg by animateColorAsState(
+                    targetValue = if (active) colors.primary else Color.Transparent,
+                    animationSpec = tween(180),
+                    label = "lookup-bg",
+                )
+                val fg by animateColorAsState(
+                    targetValue = if (active) colors.onPrimary else colors.onSurfaceVariant,
+                    animationSpec = tween(180),
+                    label = "lookup-fg",
+                )
+                Surface(color = bg, shape = CircleShape, modifier = Modifier.weight(1f)) {
                     Box(
-                        Modifier.height(28.dp).clip(CircleShape)
+                        modifier = Modifier
+                            .height(32.dp)
+                            .clip(CircleShape)
                             .semantics { selected = active }
                             .clickable(role = Role.RadioButton) { onChange(candidate) }
-                            .padding(horizontal = 10.dp),
+                            .padding(horizontal = 12.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            when (candidate) {
-                                InternetLookups.OFF -> "Offline"
-                                InternetLookups.SEARCH_ONLY -> "Private"
-                                InternetLookups.ASK_FIRST -> "Online"
-                            },
-                            color = if (active) Color.White else colors.onSurfaceVariant,
-                            fontSize = 11.sp,
+                            text = label,
+                            color = fg,
+                            fontSize = 12.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                            maxLines = 1,
                         )
                     }
                 }

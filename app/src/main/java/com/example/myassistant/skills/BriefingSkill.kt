@@ -27,6 +27,8 @@ internal class BriefingSkill(
     override val id = "briefing"
 
     override fun match(utterance: Utterance): Match? {
+        val day = agendaCommands[utterance.text]
+        if (day != null) return Match(1f, mapOf("agenda" to day))
         val includeWeather = utterance.text.endsWith(" with weather")
         return if (trigger.matches(utterance.text.removeSuffix(" with weather"))) {
             Match(1f, mapOf("weather" to includeWeather.toString()))
@@ -34,6 +36,10 @@ internal class BriefingSkill(
     }
 
     override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match): AssistantResponse {
+        match.slots["agenda"]?.let { day ->
+            val date = java.time.LocalDate.now().plusDays(if (day == "tomorrow") 1L else 0L)
+            return reminderAgenda(day, date, java.time.ZoneId.systemDefault(), reminderDao.pending())
+        }
         val points = mutableListOf<String>()
         val spokenParts = mutableListOf<String>()
 
@@ -91,6 +97,11 @@ internal class BriefingSkill(
     }
 
     private companion object {
+        val agendaCommands = mapOf(
+            "plan my day" to "today", "what's on my agenda" to "today", "what is on my agenda" to "today",
+            "today's agenda" to "today", "what do i have today" to "today",
+            "plan tomorrow" to "tomorrow", "tomorrow's agenda" to "tomorrow", "what do i have tomorrow" to "tomorrow",
+        )
         val trigger = Regex(
             """^(?:good morning|daily briefing|morning briefing|give me (?:a |my )?briefing|catch me up|what(?:'s| is) my day looking like|what needs my attention)$""",
         )

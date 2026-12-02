@@ -1,7 +1,9 @@
 package com.example.myassistant.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -12,48 +14,117 @@ import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.myassistant.R
 
 internal val PrototypeBlue = Color(0xFF2563EB)
+internal val PrototypeBlueSoft = Color(0xFF3B82F6)
 internal val PrototypeAmber = Color(0xFFF59E0B)
+internal val PrototypeEmerald = Color(0xFF10B981)
 
 @OptIn(ExperimentalTextApi::class)
 private val Inter = FontFamily(
     listOf(FontWeight.Normal, FontWeight.Medium, FontWeight.SemiBold, FontWeight.Bold).map { weight ->
-        Font(R.font.inter, weight = weight, variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight)))
+        Font(
+            R.font.inter,
+            weight = weight,
+            variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight)),
+        )
     },
 )
 internal val PrototypeMono = FontFamily(Font(R.font.jetbrains_mono))
 
 private val PrototypeTypography = Typography().let { defaults ->
     defaults.copy(
-        headlineSmall = defaults.headlineSmall.copy(fontFamily = Inter),
-        titleLarge = defaults.titleLarge.copy(fontFamily = Inter),
-        titleMedium = defaults.titleMedium.copy(fontFamily = Inter),
-        bodyLarge = defaults.bodyLarge.copy(fontFamily = Inter),
-        bodyMedium = defaults.bodyMedium.copy(fontFamily = Inter),
-        bodySmall = defaults.bodySmall.copy(fontFamily = Inter),
-        labelLarge = defaults.labelLarge.copy(fontFamily = Inter),
-        labelMedium = defaults.labelMedium.copy(fontFamily = Inter),
-        labelSmall = defaults.labelSmall.copy(fontFamily = Inter),
+        headlineSmall = defaults.headlineSmall.copy(
+            fontFamily = Inter,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 22.sp,
+            lineHeight = 28.sp,
+            letterSpacing = (-0.25).sp,
+        ),
+        titleLarge = defaults.titleLarge.copy(
+            fontFamily = Inter,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 18.sp,
+            lineHeight = 24.sp,
+            letterSpacing = (-0.15).sp,
+        ),
+        titleMedium = defaults.titleMedium.copy(
+            fontFamily = Inter,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 15.sp,
+            lineHeight = 21.sp,
+        ),
+        bodyLarge = defaults.bodyLarge.copy(
+            fontFamily = Inter,
+            fontSize = 15.sp,
+            lineHeight = 22.sp,
+        ),
+        bodyMedium = defaults.bodyMedium.copy(
+            fontFamily = Inter,
+            fontSize = 14.sp,
+            lineHeight = 20.sp,
+        ),
+        bodySmall = defaults.bodySmall.copy(
+            fontFamily = Inter,
+            fontSize = 12.sp,
+            lineHeight = 17.sp,
+        ),
+        labelLarge = defaults.labelLarge.copy(
+            fontFamily = Inter,
+            fontWeight = FontWeight.Medium,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+        ),
+        labelMedium = defaults.labelMedium.copy(
+            fontFamily = Inter,
+            fontWeight = FontWeight.Medium,
+            fontSize = 11.sp,
+            lineHeight = 15.sp,
+            letterSpacing = 0.2.sp,
+        ),
+        labelSmall = defaults.labelSmall.copy(
+            fontFamily = Inter,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 10.sp,
+            lineHeight = 14.sp,
+            letterSpacing = 0.5.sp,
+        ),
     )
 }
 
+private val PrototypeShapes = Shapes(
+    small = RoundedCornerShape(10.dp),
+    medium = RoundedCornerShape(16.dp),
+    large = RoundedCornerShape(22.dp),
+)
+
 private val DarkPalette = darkColorScheme(
-    primary = PrototypeBlue,
+    primary = PrototypeBlueSoft,
     onPrimary = Color.White,
-    primaryContainer = Color(0xFF182B51),
+    primaryContainer = Color(0xFF172554),
     onPrimaryContainer = Color(0xFF93C5FD),
     secondary = Color(0xFF34D399),
-    background = Color(0xFF0F131A),
+    onSecondary = Color(0xFF022C22),
+    secondaryContainer = Color(0xFF064E3B),
+    onSecondaryContainer = Color(0xFFA7F3D0),
+    background = Color(0xFF0B0F17),
     onBackground = Color(0xFFF1F5F9),
-    surface = Color(0xFF0F172A),
+    surface = Color(0xFF111827),
     onSurface = Color(0xFFF1F5F9),
     surfaceVariant = Color(0xFF1E293B),
     onSurfaceVariant = Color(0xFF94A3B8),
     outline = Color(0xFF334155),
-    outlineVariant = Color(0xFF1E293B),
-    surfaceContainer = Color(0xFF0B0E14),
+    outlineVariant = Color(0xFF1F2937),
+    surfaceContainerLow = Color(0xFF0F1623),
+    surfaceContainer = Color(0xFF0D121C),
+    surfaceContainerHigh = Color(0xFF1B2434),
+    error = Color(0xFFF87171),
+    onError = Color(0xFF450A0A),
+    errorContainer = Color(0xFF451A1A),
+    onErrorContainer = Color(0xFFFECACA),
 )
 
 private val LightPalette = lightColorScheme(
@@ -61,7 +132,10 @@ private val LightPalette = lightColorScheme(
     onPrimary = Color.White,
     primaryContainer = Color(0xFFDBEAFE),
     onPrimaryContainer = Color(0xFF1E40AF),
-    secondary = Color(0xFF047857),
+    secondary = Color(0xFF059669),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFD1FAE5),
+    onSecondaryContainer = Color(0xFF065F46),
     background = Color(0xFFF8FAFC),
     onBackground = Color(0xFF0F172A),
     surface = Color.White,
@@ -70,10 +144,21 @@ private val LightPalette = lightColorScheme(
     onSurfaceVariant = Color(0xFF475569),
     outline = Color(0xFFCBD5E1),
     outlineVariant = Color(0xFFE2E8F0),
+    surfaceContainerLow = Color(0xFFF8FAFC),
     surfaceContainer = Color.White,
+    surfaceContainerHigh = Color(0xFFEFF4FA),
+    error = Color(0xFFDC2626),
+    onError = Color.White,
+    errorContainer = Color(0xFFFEE2E2),
+    onErrorContainer = Color(0xFF991B1B),
 )
 
 @Composable
 fun MyAssistantTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = if (darkTheme) DarkPalette else LightPalette, typography = PrototypeTypography, content = content)
+    MaterialTheme(
+        colorScheme = if (darkTheme) DarkPalette else LightPalette,
+        typography = PrototypeTypography,
+        shapes = PrototypeShapes,
+        content = content,
+    )
 }

@@ -52,7 +52,7 @@ class InterpreterSessionTest {
         scope: kotlinx.coroutines.CoroutineScope,
     ): InterpreterSession {
         val s = InterpreterSession(
-            listen = stt::listen,
+            listen = { language, partial, _ -> stt.listen(language, partial) },
             speak = speak::speak,
             translator = LocalTranslator(llm, { true }),
             scope = scope,

@@ -1,7 +1,7 @@
 package com.example.myassistant.skills
 
-import com.example.myassistant.core.AssistantResponse
 import com.example.myassistant.core.AnswerOrigin
+import com.example.myassistant.core.AssistantResponse
 import com.example.myassistant.core.Confirm
 import com.example.myassistant.core.InputOrigin
 import com.example.myassistant.core.Match
@@ -22,7 +22,12 @@ internal data class LookupProvider(
     val search: suspend (String) -> SearchResult?,
 )
 
-/** Creates a consent prompt. Only an approved prompt can call its bound destination. */
+/**
+ * Web retrieval and summarization skill.
+ * - Executes directly in Auto mode (never auto-cancelling on a 7-second confirmation timeout).
+ * - Uses real open-web providers (+ WebView/Jina/Readability4J fetch + Gemma summarize).
+ * - Uses Wikipedia ONLY when the user explicitly asks for Wikipedia.
+ */
 internal class WebSkill(
     private val lookupsEnabled: suspend () -> Boolean,
     private val isOnline: () -> Boolean,
@@ -31,6 +36,7 @@ internal class WebSkill(
     private val wikipedia: LookupProvider? = null,
     private val readPage: (suspend (HttpUrl) -> SearchResult?)? = null,
     private val privateSynthesis: (suspend (String, SearchResult) -> AssistantResponse?)? = null,
+    private val requireConfirmation: suspend () -> Boolean = { true },
     private val openBrowser: (SkillContext, String) -> Unit = { ctx, query ->
         GoogleHandoff.openInGoogle(ctx.appContext, query)
     },
@@ -66,37 +72,43 @@ internal class WebSkill(
             return AssistantResponse("Try a shorter search query.")
         }
         unavailable(query)?.let { return it }
-        val provider = if (wikiOnly) wikipedia else providers().firstOrNull() ?: wikipedia?.takeUnless {
-            timeSensitive.containsMatchIn(query)
-        }
+        val provider = if (wikiOnly) wikipedia else providers().firstOrNull()
         if (provider == null) return offerBrowser(ctx, query)
-        return approve(provider.name, query) {
-            if (!provider.allowed()) return@approve AssistantResponse("That provider has been disabled. Try the lookup again.")
-            val result = provider.search(query)
-            if (result != null) {
-                cache.put(query, result)
-                if (!wikiOnly) privateSynthesis?.invoke(query, result) ?: toResponse(result)
-                else toResponse(result)
-            } else if (wikiOnly) {
-                AssistantResponse("Wikipedia didn't return a readable result. Try the topic's full name.")
+
+        val execute: suspend () -> AssistantResponse = {
+            if (!provider.allowed()) {
+                AssistantResponse("That search provider is disabled. Try again.")
             } else {
-                AssistantResponse(
-                    spoken = "I couldn't get results from ${provider.name}. Open Google Search in your browser?",
-                    display = browserDisclosure(query),
-                    pending = browserConfirmation(ctx, query),
-                )
+                val result = provider.search(query)
+                if (result != null) {
+                    cache.put(query, result)
+                    if (!wikiOnly) privateSynthesis?.invoke(query, result) ?: toResponse(result)
+                    else toResponse(result)
+                } else if (wikiOnly) {
+                    AssistantResponse("Wikipedia didn't return a readable result. Try the topic's full name.")
+                } else {
+                    AssistantResponse(
+                        spoken = "I couldn't get results from ${provider.name}. Open Google Search in your browser?",
+                        display = browserDisclosure(query),
+                        pending = browserConfirmation(ctx, query),
+                    )
+                }
             }
         }
+
+        return if (requireConfirmation()) approve(provider.name, query, execute) else execute()
     }
 
     private suspend fun offerPage(raw: String): AssistantResponse {
         val url = PublicPageReader.parseUrl(raw) ?: return AssistantResponse("Paste a public HTTPS article link.")
         val read = readPage ?: return AssistantResponse("Page reading is unavailable.")
-        return unavailable(url.toString()) ?: approve(url.host, url.toString()) {
+        unavailable(url.toString())?.let { return it }
+        val execute: suspend () -> AssistantResponse = {
             val result = read(url)
             if (result == null) AssistantResponse("I couldn't read that page. Try the final HTTPS link to a public article.")
             else toResponse(result)
         }
+        return if (requireConfirmation()) approve(url.host, url.toString(), execute) else execute()
     }
 
     private suspend fun unavailable(query: String): AssistantResponse? {
@@ -105,14 +117,14 @@ internal class WebSkill(
         val cached = cache.get(query)
         return when {
             cached != null -> toResponse(cached, cached = true)
-            !enabled -> AssistantResponse("Internet lookups are off. Choose Private or Online to check online.")
+            !enabled -> AssistantResponse("Internet lookups are turned off in Settings. Switch to Auto mode to search online.")
             else -> AssistantResponse(Spoken.OFFLINE)
         }
     }
 
     private fun approve(destination: String, query: String, run: suspend () -> AssistantResponse): AssistantResponse =
         AssistantResponse(
-            spoken = "Send this query to $destination? $query",
+            spoken = "Search $destination for $query?",
             display = "$destination will receive this query:\n$query",
             pending = Confirm(onYes = { unavailable(query) ?: run() }),
         )
@@ -145,6 +157,5 @@ internal class WebSkill(
     private companion object {
         val article = Regex("""^(?:(?:read|open|summari[sz]e)\s+(?:this\s+|the\s+)?(?:link\s+|article\s+|page\s+)?)?(https?://\S+)$""", RegexOption.IGNORE_CASE)
         val wiki = Regex("""^(?:search\s+wikipedia\s+for|(?:look up|find|search(?:\s+for)?)\s+(.+?)\s+on\s+wikipedia|wikipedia)\s*(.*)$""", RegexOption.IGNORE_CASE)
-        val timeSensitive = Regex("""\b(?:news|latest|today|tonight|live|currently|current|score|forecast|weather|stock price|exchange rate|right now|near me|opening hours)\b""", RegexOption.IGNORE_CASE)
     }
 }

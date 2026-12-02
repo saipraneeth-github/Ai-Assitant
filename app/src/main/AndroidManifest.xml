@@ -15,7 +15,6 @@
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <!-- Exact alarms for reminders (T-025): verify current policy for SCHEDULE_EXACT_ALARM vs USE_EXACT_ALARM -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
 
     <!-- Lets "open <app>" see launchable apps (T-028) -->
@@ -43,10 +42,10 @@
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
+        android:largeHeap="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.MyAssistant">
 
-        <!-- Lint misses the verified AndroidX ComponentActivity superclass chain here. -->
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"
@@ -56,10 +55,44 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- Appears in Default Digital Assistant picker & responds to Bluetooth VOICE_COMMAND -->
+            <intent-filter>
+                <action android:name="android.intent.action.ASSIST" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VOICE_COMMAND" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
 
-        <!-- Single notification listener: one Notification Access grant covers media sessions
-             (MediaSkill) and on-demand notification reading (NotificationSkill/WhatsAppReplySkill). -->
+        <!-- Default Digital Assistant VoiceInteractionService (Android 10–15+) -->
+        <service
+            android:name=".service.AssistantVoiceInteractionService"
+            android:exported="true"
+            android:label="@string/app_name"
+            android:permission="android.permission.BIND_VOICE_INTERACTION">
+            <meta-data
+                android:name="android.voice_interaction"
+                android:resource="@xml/voice_interaction_service" />
+            <intent-filter>
+                <action android:name="android.service.voice.VoiceInteractionService" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".service.AssistantRecognitionService"
+            android:exported="true"
+            android:permission="android.permission.BIND_SPEECH_RECOGNITION_SERVICE">
+            <intent-filter>
+                <action android:name="android.speech.RecognitionService" />
+            </intent-filter>
+        </service>
+        <service
+            android:name=".service.AssistantVoiceInteractionSessionService"
+            android:exported="false"
+            android:permission="android.permission.BIND_VOICE_INTERACTION" />
+
         <service
             android:name=".service.NotificationAccessService"
             android:exported="false"
@@ -70,7 +103,6 @@
             </intent-filter>
         </service>
 
-        <!-- T-034: Quick Settings tile trigger -->
         <service
             android:name=".service.AssistantTileService"
             android:exported="true"
@@ -85,7 +117,6 @@
                 android:value="true" />
         </service>
 
-        <!-- T-034: home-screen widget trigger -->
         <receiver
             android:name=".ui.AssistantWidget"
             android:exported="true"
@@ -98,12 +129,19 @@
                 android:resource="@xml/widget_assistant_info" />
         </receiver>
 
-        <!-- T-025: reminder alarm fires here -->
+        <!-- Bluetooth / wired headset media-button trigger -->
+        <receiver
+            android:name=".service.MediaButtonReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </receiver>
+
         <receiver
             android:name=".service.ReminderReceiver"
             android:exported="false" />
 
-        <!-- T-025: re-schedule reminders after reboot -->
         <receiver
             android:name=".service.BootReceiver"
             android:exported="true">
@@ -112,9 +150,10 @@
             </intent-filter>
         </receiver>
 
-        <!-- T-056: Share Sheet target for text/plain URLs or text. -->
+        <!-- Like MainActivity, ShareActivity inherits Activity through AndroidX ComponentActivity. -->
         <activity
             android:name=".ui.ShareActivity"
+            tools:ignore="Instantiatable"
             android:exported="true"
             android:label="@string/app_name"
             android:launchMode="singleTop"
@@ -125,7 +164,5 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
-
-        <!-- T-034: AssistantTileService, widget provider -->
     </application>
 </manifest>

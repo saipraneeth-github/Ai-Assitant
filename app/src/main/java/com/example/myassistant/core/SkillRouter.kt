@@ -7,31 +7,30 @@ class SkillRouter(
     private val skills: List<Skill>,
     private val localFallback: (suspend (SkillContext, Utterance) -> AssistantResponse?)? = null,
     private val offlineAnswer: (suspend (SkillContext, Utterance) -> AssistantResponse)? = null,
-    /**
-     * Predicate injected from AppContainer (ARCHITECTURE §3: `core` must not import `nlu`).
-     * Returns true for a single combined "search … and …" request that should bypass the
-     * multi-command block. Defaults to false so pure-core tests keep the strict behavior.
-     */
     private val isCombinedSearch: (String) -> Boolean = { false },
-    /**
-     * Predicate injected from AppContainer (T-072): true for a statement + reminder capture
-     * sentence, which routes to CaptureSkill instead of the multi-command block.
-     */
     private val isCapture: (String) -> Boolean = { false },
-    /** Called when nothing matches. Default offers a web search via the skill with id "web", if registered. */
     private val noMatch: suspend (SkillContext, Utterance) -> AssistantResponse = { ctx, u ->
         skills.firstOrNull { it.id == "web" }
             ?.run(ctx, u, Match(0.3f, mapOf("query" to u.raw)))
             ?: AssistantResponse(Spoken.OFFER_SEARCH)
     },
+    /**
+     * Hook called after every completed turn (including web search, contacts, weather, device
+     * actions) so the conversational LLM always retains full multi-turn context across the chat.
+     */
+    private val onTurnCompleted: ((userText: String, response: AssistantResponse) -> Unit)? = null,
 ) {
     suspend fun handle(ctx: SkillContext, u: Utterance, pending: PendingAction? = null): AssistantResponse =
         try {
-            when {
+            val response = when {
                 u.origin != InputOrigin.DIRECT_USER -> AssistantResponse("I only run actions from your own commands.")
                 pending != null -> pending.onReply(u)
                 else -> route(ctx, u)
             }
+            if (u.origin == InputOrigin.DIRECT_USER && response.pending == null && response.needsPermission == null) {
+                onTurnCompleted?.invoke(u.raw, response)
+            }
+            response
         } catch (e: CancellationException) {
             throw e
         } catch (e: PermissionNeeded) {
@@ -54,7 +53,7 @@ class SkillRouter(
             .maxByOrNull { it.second.score }          // ties: first registered wins
             ?: return localFallback?.invoke(ctx, u) ?: offlineAnswer?.invoke(ctx, u) ?: noMatch(ctx, u)
         if (best.first.id == "web" && best.second.score < 0.7f) {
-            return offlineAnswer?.invoke(ctx, u) ?: localFallback?.invoke(ctx, u) ?: noMatch(ctx, u)
+            return localFallback?.invoke(ctx, u) ?: offlineAnswer?.invoke(ctx, u) ?: noMatch(ctx, u)
         }
         return best.first.run(ctx, u, best.second)
     }

@@ -253,6 +253,9 @@ AGP/Kotlin/Room-compiler, side-loaded Gemma model note) with a coverage checklis
 
 ### [ ] T-080 Reliable call confirmation and typed local tools
 
+Duplicate-contact phone check: create two test contacts named Alex with different mobile numbers,
+say “call Alex”, choose “option two”, verify its number ending in the options, then say “no”.
+
 Accept: Say “call Amma” and wait for the assistant to finish asking. Let it miss the first
 reply, then say “yes.” It should place the call once after Phone permission is granted.
 Repeat with “no” to verify cancellation. After two misses, Tap Talk can resume
@@ -286,12 +289,16 @@ On the phone, type “Jot down Buy batteries” and check “Read my notes.” T
 draft and choose “no.” Confirm no calendar app opens. For live web, select Private or Online and
 approve the exact query. T-081 owns persisted policies, the audit log and undo.
 
-### [ ] T-086 Offline answers and calculator
+### [~] T-086 Offline answers and calculator
 
 Accept: “What is 1+1?” answers two without the model or web. “Why does the sky look blue?” gets
 an offline Gemma explanation. “What is the current exchange rate?” identifies the need for fresh
 data. A web lookup requires Private or Online and explicit approval. Plain model answers have
 no action channel. Test rule precedence, arithmetic errors, uncertainty, and fresh-data routing.
+
+Conversational follow-ups use up to six recent Gemma exchanges. Try “Help me plan a quiet
+Sunday,” start a new chat, reopen the previous one from History, and ask “Make it a rainy-day
+plan.” Verify that the installed model uses the restored context.
 
 ### [x] T-086a Calculator routing regression
 
@@ -413,11 +420,23 @@ Implementation in place. “Remember that …” writes an entry to app-private 
 
 ### [ ] T-076 Validated Gemma intent fallback and short context
 
+Phone acceptance for free-form delegation: with Gemma installed, describe a shopping item
+you have already picked up in your own words. Check the interpreted item, approve once,
+then ask what remains to buy using different wording. Repeat with a navigation request
+and decline the preview. Check an ordinary conversational question still gets an answer.
+
+System assistant phone check: select MyAssistant in Android’s digital assistant picker and
+assign the power-button long press to the assistant if the device offers it. From the home
+screen, hold power and wait for “Hello Sai” to finish, then ask a question. Repeat with
+MyAssistant already open and verify one greeting per invocation.
+
 Deps: T-052. First model-powered priority. Preserve rule-based matching for explicit commands. On a miss, give E2B the current request and a small window of recent local turns. Start with a strict JSON prompt, parse and validate action names and slots against an allowlist, and route valid requests through existing skills. Each skill keeps its normal confirmation and permission checks. On invalid, unclear or unavailable output, ask one follow-up or use the current no-match response. Use constrained decoding only if the selected runtime exposes it. Keep recent turns in memory for the session and let the user reset them.
 
 First slice covers timers and reminders. On the phone, try “Give me five minutes to stretch,” then
 “Nudge me to bring my charger at seven.” Answer “P.M.” and verify the reminder. “Set a five-minute
 timer” still routes directly, and “Clear conversation context” clears recent fallback turns.
+Also try “Could you give me five minutes to stretch?” and “Would you nudge me to bring my charger
+at seven?” to exercise polite phrasing on the model path.
 
 The iQOO 12 instrumented test passed with real Gemma and synthetic utterances. The microphone
 and actual timer/reminder actions remain the manual check above.

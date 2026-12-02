@@ -19,6 +19,43 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class LocalIntentFallbackTest {
+    @Test fun handset_skill_field_alias_still_requires_an_allowed_parseable_command() = runTest {
+        val list = RecordingSkill("list", exact = "what do i still need to buy")
+        val tool = phoneSkillDelegation(listOf(list))
+        val registry = LocalToolRegistry(tool)
+        suspend fun prepare(output: String) = registry.prepare(output, stubContext, Utterance("Groceries?"), "groceries", setOf(tool.name))
+        val observed = """{"intent":"phone_skill","phone_skill":"list","command":"what do I still need to buy"}"""
+        org.junit.Assert.assertNotNull(prepare(observed))
+        assertNull(prepare(observed.replace("\"list\"", "\"unknown\"")))
+        assertNull(prepare(observed.replace("what do I still need to buy", "unsupported instruction")))
+        assertNull(prepare(observed.replace("\"command\":", "\"skill\":\"list\",\"command\":")))
+    }
+    @Test fun an_indirect_request_can_ask_once_and_cancel_without_dispatch() = runTest {
+        val target = RecordingSkill("list")
+        val model = FakeLlmEngine(listOf("""{"intent":"clarify","question":"Which shopping item did you pick up?"}"""))
+        val fallback = LocalIntentFallback(model, RecordingSkill("timer"), RecordingSkill("reminder"),
+            additionalTools = listOf(phoneSkillDelegation(listOf(target))))
+        val router = SkillRouter(emptyList(), localFallback = fallback::handle)
+        val question = router.handle(stubContext, Utterance("Already got one of those"))
+        assertEquals("Which shopping item did you pick up?", question.spoken)
+        val result = router.handle(stubContext, Utterance("cancel"), checkNotNull(question.pending))
+        assertNull(result.pending)
+        assertEquals(0, target.calls.size)
+    }
+    @Test fun indirect_request_can_delegate_without_a_keyword_and_reviews_the_interpretation() = runTest {
+        val target = RecordingSkill("list", exact = "check off milk on my shopping list")
+        val model = FakeLlmEngine(listOf("""{"intent":"phone_skill","skill":"list","command":"check off milk on my shopping list"}"""))
+        val fallback = LocalIntentFallback(model, RecordingSkill("timer"), RecordingSkill("reminder"),
+            additionalTools = listOf(phoneSkillDelegation(listOf(target))))
+        val router = SkillRouter(listOf(target), localFallback = fallback::handle)
+        val preview = router.handle(stubContext, Utterance("The milk is already in my basket"))
+        assertEquals(0, target.calls.size)
+        router.handle(stubContext, Utterance("no"), checkNotNull(preview.pending))
+        assertEquals(0, target.calls.size)
+        val nextPreview = router.handle(stubContext, Utterance("I picked up the milk"))
+        router.handle(stubContext, Utterance("yes"), checkNotNull(nextPreview.pending))
+        assertEquals(1, target.calls.size)
+    }
     @Test fun tool_schema_and_dispatch_agree_on_required_slots() = runTest {
         val tool = LocalTool(
             name = "example",
@@ -49,7 +86,7 @@ class LocalIntentFallbackTest {
         router.handle(stubContext, Utterance("set a timer for five minutes"))
         assertFalse(model.isLoaded)
 
-        router.handle(stubContext, Utterance("Give me five minutes to stretch"))
+        router.handle(stubContext, Utterance("Could you give me five minutes to stretch?"))
         assertEquals("300", timer.calls.last().slots["seconds"])
     }
 
@@ -77,7 +114,7 @@ class LocalIntentFallbackTest {
         val model = FakeLlmEngine(listOf("""{"intent":"reminder","text":"bring my charger","time":"at seven"}"""))
         val fallback = LocalIntentFallback(model, RecordingSkill("timer"), reminder, nowMillis = { now })
         val router = SkillRouter(emptyList(), localFallback = fallback::handle)
-        val question = router.handle(stubContext, Utterance("Nudge me to bring my charger at seven"))
+        val question = router.handle(stubContext, Utterance("Would you nudge me to bring my charger at seven?"))
         assertEquals("A.M. or P.M.?", question.spoken)
         assertEquals(0, reminder.calls.size)
 

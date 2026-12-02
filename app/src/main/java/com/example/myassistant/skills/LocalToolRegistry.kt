@@ -89,6 +89,11 @@ internal class LocalToolRegistry(
     ): (suspend () -> AssistantResponse?)? {
         val proposal = IntentProposalParser.parse(output) ?: return null
         val name = proposal.opt("intent") as? String ?: return null
+        // E2B sometimes echoes the intent name as the skill field. Accept only that exact
+        // alternate shape. The normal schema, allowlist, parser and policy checks still apply.
+        if (name == "phone_skill" && proposal.keys().asSequence().toSet() == setOf("intent", "phone_skill", "command")) {
+            proposal.put("skill", proposal.remove("phone_skill"))
+        }
         if (name == "none" && proposal.length() == 1) return { null }
         if (name !in allowed) return null
         val tool = byName[name] ?: return null

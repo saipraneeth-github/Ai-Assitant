@@ -21,7 +21,7 @@ class SpeechSessionTest {
     fun stitches_after_a_pause_and_ignores_callbacks_from_the_old_segment() = runTest {
         val recognizer = FakeRecognizer()
         val partials = mutableListOf<String>()
-        val turn = async { recognizer.session.listen(confirmation = false) { partials += it } }
+        val turn = async { recognizer.session.listen(confirmation = false, onPartial = { partials += it }) }
         runCurrent()
 
         val first = recognizer.arms.single()

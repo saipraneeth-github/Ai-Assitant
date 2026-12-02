@@ -1,237 +1,506 @@
 package com.example.myassistant.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.myassistant.llm.InterpreterLanguage
 
 /**
- * Dedicated two-speaker interpreter screen (T-079). Two large speaker buttons, a serialized
- * capture → translate → speak pipeline, Retry / Type instead / Stop / Clear controls, and banners
- * for missing offline voices or STT. Session-only: leaving stops audio; Clear discards all turns.
+ * 50/50 split-screen face-to-face AI interpreter:
+ * - Top half: Sender language (with optional 180-degree flip for across-the-table conversations).
+ * - Center divider bar: Back, Swap languages, Flip top half, live phase status, Clear/Stop.
+ * - Bottom half: Receiver language.
+ * Powered directly by on-device Gemma—no Android language packs required.
  */
 @Composable
 fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () -> Unit) {
     val session = viewModel.session
+    val pair by session.pairFlow.collectAsState()
     val phase by session.phase.collectAsState()
     val turns by session.turns.collectAsState()
     val partial by session.partial.collectAsState()
+    val voiceLevel by session.voiceLevel.collectAsState()
     val message by session.message.collectAsState()
     val activeSpeaker by session.activeSpeaker.collectAsState()
-    var showTypeDialog by remember { mutableStateOf(false) }
-    val listState = rememberLazyListState()
+
+    var flipTopHalf by rememberSaveable { mutableStateOf(false) }
+    var typingFor by remember { mutableStateOf<InterpreterLanguage?>(null) }
+
     val idle = phase == InterpreterSession.Phase.IDLE
+    val colors = MaterialTheme.colorScheme
 
     BackHandler { onBack() }
     DisposableEffect(Unit) {
         onDispose { session.stop() }
     }
-    LaunchedEffect(turns.size) {
-        if (turns.isNotEmpty()) listState.animateScrollToItem(turns.size - 1)
-    }
 
-    Scaffold { padding ->
-        Column(
-            Modifier.fillMaxSize().padding(padding).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+    val lastTurn = turns.lastOrNull()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.background),
+    ) {
+        // --- TOP HALF (50%): Sender / Speaker A ---
+        InterpreterHalfPanel(
+            language = pair.a,
+            otherLanguage = pair.b,
+            roleLabel = "SENDER",
+            isActive = activeSpeaker == pair.a,
+            phase = phase,
+            idle = idle,
+            partial = if (activeSpeaker == pair.a) partial else "",
+            voiceLevel = if (activeSpeaker == pair.a) voiceLevel else 0f,
+            primaryText = when {
+                activeSpeaker == pair.a && partial.isNotBlank() -> partial
+                lastTurn == null -> ""
+                lastTurn.target == pair.a -> lastTurn.translated
+                else -> lastTurn.source
+            },
+            secondaryText = when {
+                lastTurn == null -> ""
+                lastTurn.target == pair.a -> "From ${lastTurn.speaker.label}: ${lastTurn.source}"
+                else -> "Translated to ${lastTurn.target.label}"
+            },
+            accentColor = colors.primary,
+            containerColor = colors.primaryContainer.copy(alpha = 0.28f),
+            flipped = flipTopHalf,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .statusBarsPadding(),
+            onSelectLanguage = session::setTopLanguage,
+            onMicClick = {
+                if (activeSpeaker == pair.a && !idle) session.stop()
+                else session.startTurn(pair.a)
+            },
+            onTypeClick = { typingFor = pair.a },
+        )
+
+        // --- CENTER DIVIDER BAR ---
+        Surface(
+            color = colors.surfaceContainer,
+            tonalElevation = 2.dp,
+            modifier = Modifier.fillMaxWidth(),
         ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = onBack) { Text("Back") }
-                Text(
-                    "Interpreter",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f).padding(start = 8.dp),
-                )
-                TextButton(onClick = { session.clear() }, enabled = turns.isNotEmpty()) { Text("Clear") }
-            }
-
-            if (!viewModel.modelInstalled) {
-                Banner("Install the local model in Settings → Local model to translate offline.")
-            }
-            message?.let { Banner(it, onDismiss = session::dismissMessage) }
-
-            // Language pair selector — one pair today; the session takes any LanguagePair.
-            Surface(
-                shape = MaterialTheme.shapes.medium,
-                color = MaterialTheme.colorScheme.surfaceVariant,
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+            Column {
+                HorizontalDivider(color = colors.outlineVariant)
+                if (!viewModel.modelInstalled) {
                     Text(
-                        "${session.pair.a.nativeLabel} ${session.pair.a.label}  ↔  " +
-                            "${session.pair.b.nativeLabel} ${session.pair.b.label}",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
+                        text = "Install Gemma in the Model tab to translate offline.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.error,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp, start = 12.dp, end = 12.dp),
                     )
                 }
-            }
-
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                SpeakerButton(session.pair.a, idle, activeSpeaker, Modifier.weight(1f)) { session.startTurn(it) }
-                SpeakerButton(session.pair.b, idle, activeSpeaker, Modifier.weight(1f)) { session.startTurn(it) }
-            }
-
-            Text(
-                when (phase) {
-                    InterpreterSession.Phase.IDLE -> "Tap a speaker button and talk. The mic never listens while the phone speaks."
-                    InterpreterSession.Phase.LISTENING -> "Listening… ${partial}"
-                    InterpreterSession.Phase.TRANSLATING -> "Translating…"
-                    InterpreterSession.Phase.SPEAKING -> "Speaking… (microphone off)"
-                },
-                fontSize = 13.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            LazyColumn(state = listState, modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(turns) { turn ->
-                    Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceVariant) {
-                        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                "${turn.speaker.nativeLabel} ${turn.speaker.label}",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(turn.source, fontSize = 14.sp)
-                            HorizontalDivider()
-                            Text(turn.translated, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                message?.let { msg ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(colors.errorContainer)
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(msg, style = MaterialTheme.typography.bodySmall, color = colors.onErrorContainer, modifier = Modifier.weight(1f))
+                        TextButton(onClick = session::dismissMessage) {
+                            Text("OK", fontSize = 11.sp, color = colors.onErrorContainer)
                         }
                     }
                 }
-            }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(colors.surfaceVariant)
+                                .semantics { contentDescription = "Back" }
+                                .clickable(role = Role.Button, onClick = onBack),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AssistantGlyph(AssistantIcon.BACK, Modifier.size(18.dp), colors.onSurface)
+                        }
+                        Surface(
+                            onClick = { session.swapLanguages() },
+                            enabled = idle,
+                            shape = CircleShape,
+                            color = colors.surfaceVariant,
+                            border = BorderStroke(1.dp, colors.outlineVariant),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                AssistantGlyph(AssistantIcon.TRANSLATE, Modifier.size(14.dp), colors.primary)
+                                Text("Swap", style = MaterialTheme.typography.labelMedium, color = colors.onSurface)
+                            }
+                        }
+                    }
 
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(onClick = { session.retry() }, enabled = idle, modifier = Modifier.weight(1f)) {
-                    Text("Retry")
+                    // Live phase indicator pill
+                    Surface(
+                        shape = CircleShape,
+                        color = if (idle) colors.surfaceVariant else colors.primaryContainer,
+                    ) {
+                        Text(
+                            text = when (phase) {
+                                InterpreterSession.Phase.IDLE -> "Gemma AI Ready"
+                                InterpreterSession.Phase.LISTENING -> "Listening…"
+                                InterpreterSession.Phase.TRANSLATING -> "Translating…"
+                                InterpreterSession.Phase.SPEAKING -> "Speaking…"
+                            },
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (idle) colors.onSurfaceVariant else colors.onPrimaryContainer,
+                        )
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Surface(
+                            onClick = { flipTopHalf = !flipTopHalf },
+                            shape = CircleShape,
+                            color = if (flipTopHalf) colors.primaryContainer else colors.surfaceVariant,
+                            border = BorderStroke(1.dp, colors.outlineVariant),
+                        ) {
+                            Text(
+                                text = "Flip",
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (flipTopHalf) colors.onPrimaryContainer else colors.onSurface,
+                            )
+                        }
+                        if (!idle) {
+                            Surface(
+                                onClick = { session.stop() },
+                                shape = CircleShape,
+                                color = colors.error,
+                            ) {
+                                Text(
+                                    text = "Stop",
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.onError,
+                                )
+                            }
+                        } else if (turns.isNotEmpty()) {
+                            TextButton(onClick = { session.clear() }) {
+                                Text("Clear", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
                 }
-                OutlinedButton(onClick = { showTypeDialog = true }, enabled = idle, modifier = Modifier.weight(1f)) {
-                    Text("Type instead")
-                }
-                Button(onClick = { session.stop() }, enabled = !idle, modifier = Modifier.weight(1f)) {
-                    Text("Stop")
-                }
+                HorizontalDivider(color = colors.outlineVariant)
             }
-            Text(
-                "Private session: turns stay in memory and are discarded when you clear or leave.",
-                fontSize = 11.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
+
+        // --- BOTTOM HALF (50%): Receiver / Speaker B ---
+        InterpreterHalfPanel(
+            language = pair.b,
+            otherLanguage = pair.a,
+            roleLabel = "RECEIVER",
+            isActive = activeSpeaker == pair.b,
+            phase = phase,
+            idle = idle,
+            partial = if (activeSpeaker == pair.b) partial else "",
+            voiceLevel = if (activeSpeaker == pair.b) voiceLevel else 0f,
+            primaryText = when {
+                activeSpeaker == pair.b && partial.isNotBlank() -> partial
+                lastTurn == null -> ""
+                lastTurn.target == pair.b -> lastTurn.translated
+                else -> lastTurn.source
+            },
+            secondaryText = when {
+                lastTurn == null -> ""
+                lastTurn.target == pair.b -> "From ${lastTurn.speaker.label}: ${lastTurn.source}"
+                else -> "Translated to ${lastTurn.target.label}"
+            },
+            accentColor = colors.secondary,
+            containerColor = colors.surface,
+            flipped = false,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .navigationBarsPadding(),
+            onSelectLanguage = session::setBottomLanguage,
+            onMicClick = {
+                if (activeSpeaker == pair.b && !idle) session.stop()
+                else session.startTurn(pair.b)
+            },
+            onTypeClick = { typingFor = pair.b },
+        )
     }
 
-    if (showTypeDialog) {
-        TypeInsteadDialog(
-            pairA = session.pair.a,
-            pairB = session.pair.b,
-            onDismiss = { showTypeDialog = false },
-            onSubmit = { language, text ->
-                if (session.typeInstead(language, text)) showTypeDialog = false
+    typingFor?.let { speaker ->
+        TypeTranslateDialog(
+            language = speaker,
+            onDismiss = { typingFor = null },
+            onSubmit = { text ->
+                if (session.typeInstead(speaker, text)) typingFor = null
             },
         )
     }
 }
 
 @Composable
-private fun SpeakerButton(
+private fun InterpreterHalfPanel(
     language: InterpreterLanguage,
+    otherLanguage: InterpreterLanguage,
+    roleLabel: String,
+    isActive: Boolean,
+    phase: InterpreterSession.Phase,
     idle: Boolean,
-    active: InterpreterLanguage?,
-    modifier: Modifier = Modifier,
-    onClick: (InterpreterLanguage) -> Unit,
+    partial: String,
+    voiceLevel: Float,
+    primaryText: String,
+    secondaryText: String,
+    accentColor: Color,
+    containerColor: Color,
+    flipped: Boolean,
+    modifier: Modifier,
+    onSelectLanguage: (InterpreterLanguage) -> Unit,
+    onMicClick: () -> Unit,
+    onTypeClick: () -> Unit,
 ) {
-    Button(
-        onClick = { onClick(language) },
-        enabled = idle,
-        modifier = modifier.height(96.dp),
-        shape = MaterialTheme.shapes.large,
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(language.nativeLabel, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-            Text(
-                if (active == language) "Active" else language.label,
-                fontSize = 12.sp,
-            )
-        }
-    }
-}
+    val colors = MaterialTheme.colorScheme
+    var langMenuOpen by remember { mutableStateOf(false) }
+    val smoothLevel by animateFloatAsState(
+        targetValue = if (isActive && phase == InterpreterSession.Phase.LISTENING) voiceLevel else 0f,
+        animationSpec = tween(90),
+        label = "interp-rms",
+    )
 
-@Composable
-private fun Banner(text: String, onDismiss: (() -> Unit)? = null) {
-    Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.errorContainer) {
+    Column(
+        modifier = modifier
+            .background(containerColor)
+            .graphicsLayer { rotationZ = if (flipped) 180f else 0f }
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        // Header: language picker + role badge
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(text, fontSize = 12.sp, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.onErrorContainer)
-            if (onDismiss != null) TextButton(onClick = onDismiss) { Text("Dismiss") }
+            Box {
+                Surface(
+                    onClick = { if (idle) langMenuOpen = true },
+                    shape = CircleShape,
+                    color = colors.surface,
+                    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(Modifier.size(7.dp).background(accentColor, CircleShape))
+                        Text(
+                            text = "${language.nativeLabel} · ${language.label}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface,
+                        )
+                        AssistantGlyph(AssistantIcon.CHEVRON_DOWN, Modifier.size(14.dp), colors.onSurfaceVariant)
+                    }
+                }
+                DropdownMenu(expanded = langMenuOpen, onDismissRequest = { langMenuOpen = false }) {
+                    InterpreterLanguage.entries.forEach { candidate ->
+                        DropdownMenuItem(
+                            text = { Text("${candidate.nativeLabel} (${candidate.label})") },
+                            onClick = {
+                                langMenuOpen = false
+                                onSelectLanguage(candidate)
+                            },
+                        )
+                    }
+                }
+            }
+            Text(
+                text = roleLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant,
+            )
+        }
+
+        // Center: Large, readable live speech / translation area
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(vertical = 10.dp)
+                .verticalScroll(rememberScrollState()),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            if (primaryText.isBlank()) {
+                Text(
+                    text = "Tap mic to speak ${language.label} → ${otherLanguage.label}",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = colors.onSurfaceVariant.copy(alpha = 0.7f),
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = primaryText,
+                        fontSize = 22.sp,
+                        lineHeight = 30.sp,
+                        fontWeight = if (isActive && partial.isNotBlank()) FontWeight.Normal else FontWeight.SemiBold,
+                        fontStyle = if (isActive && partial.isNotBlank()) FontStyle.Italic else FontStyle.Normal,
+                        color = colors.onSurface,
+                    )
+                    if (secondaryText.isNotBlank()) {
+                        Text(
+                            text = secondaryText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Footer: Prominent Mic button + Type button
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                onClick = onTypeClick,
+                enabled = idle,
+                shape = CircleShape,
+                color = colors.surface,
+                border = BorderStroke(1.dp, colors.outlineVariant),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    AssistantGlyph(AssistantIcon.KEYBOARD, Modifier.size(16.dp), colors.onSurfaceVariant)
+                    Text("Type", style = MaterialTheme.typography.labelMedium, color = colors.onSurface)
+                }
+            }
+
+            Box(contentAlignment = Alignment.Center) {
+                if (isActive && !idle) {
+                    Box(
+                        modifier = Modifier
+                            .size(56.dp)
+                            .scale(1.1f + smoothLevel * 0.35f)
+                            .background(accentColor.copy(alpha = 0.25f), CircleShape),
+                    )
+                }
+                Surface(
+                    onClick = onMicClick,
+                    enabled = idle || isActive,
+                    shape = CircleShape,
+                    color = if (isActive && !idle) colors.error else accentColor,
+                    contentColor = Color.White,
+                    shadowElevation = 3.dp,
+                    modifier = Modifier
+                        .size(56.dp)
+                        .semantics { contentDescription = "Speak ${language.label}" },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        AssistantGlyph(
+                            icon = if (isActive && !idle) AssistantIcon.STOP else AssistantIcon.MIC,
+                            modifier = Modifier.size(22.dp),
+                            color = Color.White,
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.size(64.dp))
         }
     }
 }
 
 @Composable
-private fun TypeInsteadDialog(
-    pairA: InterpreterLanguage,
-    pairB: InterpreterLanguage,
+private fun TypeTranslateDialog(
+    language: InterpreterLanguage,
     onDismiss: () -> Unit,
-    onSubmit: (InterpreterLanguage, String) -> Unit,
+    onSubmit: (String) -> Unit,
 ) {
-    var speaker by remember { mutableStateOf(pairA) }
     var text by remember { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Type instead") },
+        title = { Text("Type in ${language.label}") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(selected = speaker == pairA, onClick = { speaker = pairA }, label = { Text(pairA.label) })
-                    FilterChip(selected = speaker == pairB, onClick = { speaker = pairB }, label = { Text(pairB.label) })
-                }
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it.take(500) },
-                    label = { Text("What ${speaker.label} speaker says") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it.take(500) },
+                label = { Text("${language.nativeLabel} (${language.label}) message") },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                shape = RoundedCornerShape(12.dp),
+            )
         },
         confirmButton = {
-            TextButton(onClick = { onSubmit(speaker, text) }, enabled = text.isNotBlank()) { Text("Translate") }
+            TextButton(onClick = { onSubmit(text) }, enabled = text.isNotBlank()) { Text("Translate") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )

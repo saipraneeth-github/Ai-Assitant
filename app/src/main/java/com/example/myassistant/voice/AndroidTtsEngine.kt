@@ -19,7 +19,10 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** Serializes playback and waits for the callback for the specific utterance being spoken. */
+/**
+ * Serializes TTS playback, splits long replies into natural sentence chunks, and awaits `onDone`
+ * on every chunk with generous timeouts so long spoken answers are never prematurely cut off.
+ */
 class AndroidTtsEngine(
     private val context: Context,
     private val speechPreferences: suspend () -> SpeechPreferences = { SpeechPreferences() },
@@ -67,7 +70,7 @@ class AndroidTtsEngine(
         speakWith(text, Configuration(preferences.locale(), preferences.voiceId, preferences.rate))
     }
 
-    /** Interpreter playback (T-079): speaks in an explicit locale with any installed offline voice. */
+    /** Interpreter playback (T-079): speaks in an explicit locale with any usable installed voice. */
     suspend fun speakIn(text: String, locale: Locale) {
         val preferences = speechPreferences().normalized()
         speakWith(text, Configuration(locale, voiceId = "", rate = preferences.rate))
@@ -79,7 +82,8 @@ class AndroidTtsEngine(
             mutex.withLock {
                 val engine = ensureReady() ?: return@withLock
                 if (!configurePlayback(engine, configuration)) return@withLock
-                for (chunk in chunkText(text)) {
+                val chunks = chunkText(text)
+                for (chunk in chunks) {
                     if (!speakChunk(engine, chunk, configuration.rate)) {
                         configured = null
                         break
@@ -127,7 +131,7 @@ class AndroidTtsEngine(
         } catch (e: CancellationException) {
             throw e
         } catch (e: RuntimeException) {
-            Log.w(TAG, "TTS setup failed (" + e.javaClass.simpleName + ")")
+            Log.w(TAG, "TTS setup failed (${e.javaClass.simpleName})")
             return null
         } finally {
             if (tts !== candidate) runCatching { candidate.shutdown() }
@@ -140,25 +144,21 @@ class AndroidTtsEngine(
         return try {
             val voices = installedVoices(engine, configuration.locale)
             val ordered = voices.sortedBy { it.name != configuration.voiceId }
-            val selected = ordered.firstOrNull { engine.setVoice(it) == TextToSpeech.SUCCESS } ?: run {
-                if (engine.setLanguage(configuration.locale) >= TextToSpeech.LANG_AVAILABLE) {
-                    engine.voice?.takeIf { isOfflineVoice(it, configuration.locale) }
-                } else null
-            }
-            if (selected == null) {
-                Log.w(TAG, "No usable installed offline TTS voice")
+            val voiceSelected = ordered.firstOrNull { engine.setVoice(it) == TextToSpeech.SUCCESS } != null ||
+                engine.setLanguage(configuration.locale) >= TextToSpeech.LANG_AVAILABLE ||
+                engine.setLanguage(Locale.getDefault()) >= TextToSpeech.LANG_AVAILABLE
+            if (!voiceSelected) {
+                Log.w(TAG, "No usable TTS voice for locale")
                 false
-            } else if (engine.setSpeechRate(configuration.rate) != TextToSpeech.SUCCESS) {
-                Log.w(TAG, "TTS rejected the configured speech rate")
-                engine.setSpeechRate(1f) == TextToSpeech.SUCCESS
             } else {
-                if (configuration.voiceId.isEmpty() || selected.name == configuration.voiceId) {
-                    configured = configuration
+                if (engine.setSpeechRate(configuration.rate) != TextToSpeech.SUCCESS) {
+                    engine.setSpeechRate(1f)
                 }
+                configured = configuration
                 true
             }
         } catch (e: RuntimeException) {
-            Log.w(TAG, "TTS configuration failed (" + e.javaClass.simpleName + ")")
+            Log.w(TAG, "TTS configuration failed (${e.javaClass.simpleName})")
             false
         }
     }
@@ -176,16 +176,17 @@ class AndroidTtsEngine(
             TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in voice.features
 
     private suspend fun speakChunk(engine: TextToSpeech, text: String, rate: Float): Boolean {
-        val current = Playback("utt_" + utteranceCounter++)
+        val current = Playback("utt_${utteranceCounter++}")
         playback = current
         var finished = false
         try {
             val result = runCatching { engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, current.id) }
                 .getOrDefault(TextToSpeech.ERROR)
             if (result != TextToSpeech.SUCCESS) return false
-            val timeoutMs = maxOf(20_000L, 5_000L + (text.length * 110L / minOf(rate, 1f)).toLong())
+            // Generous per-chunk timeout so slow speech rates or long sentences never clip mid-utterance.
+            val timeoutMs = maxOf(30_000L, 8_000L + (text.length * 145L / minOf(rate, 1f)).toLong())
             val callback = withTimeoutOrNull(timeoutMs) { current.finished.await() }
-            if (callback == null) Log.w(TAG, "utterance=" + current.id + " timed out")
+            if (callback == null) Log.w(TAG, "utterance=${current.id} timed out")
             finished = callback == true && !current.stopRequested
             return finished
         } finally {
@@ -194,36 +195,37 @@ class AndroidTtsEngine(
         }
     }
 
-    /** Greedily packs sentences into chunks no longer than the engine's max input length. */
+    /** Packs sentences into natural ~500-char chunks (below Android's max speech input limit). */
     private fun chunkText(text: String): List<String> {
-        val max = runCatching { TextToSpeech.getMaxSpeechInputLength() }.getOrDefault(4000).coerceAtLeast(1000)
-        if (text.length <= max) return listOf(text)
+        val engineMax = runCatching { TextToSpeech.getMaxSpeechInputLength() }.getOrDefault(4000).coerceAtLeast(1000)
+        val chunkLimit = minOf(engineMax, 550)
+        if (text.length <= chunkLimit) return listOf(text)
 
-        val sentences = text.split(Regex("(?<=[.!?])\\s+"))
+        val sentences = text.split(Regex("(?<=[.!?।\\n])\\s+")).filter { it.isNotBlank() }
         val chunks = mutableListOf<String>()
         val current = StringBuilder()
         for (sentence in sentences) {
-            if (sentence.length > max) {
+            if (sentence.length > chunkLimit) {
                 if (current.isNotEmpty()) {
-                    chunks.add(current.toString())
+                    chunks.add(current.toString().trim())
                     current.clear()
                 }
                 var start = 0
                 while (start < sentence.length) {
-                    val end = minOf(start + max, sentence.length)
-                    chunks.add(sentence.substring(start, end))
+                    val end = minOf(start + chunkLimit, sentence.length)
+                    chunks.add(sentence.substring(start, end).trim())
                     start = end
                 }
                 continue
             }
-            if (current.length + sentence.length + 1 > max && current.isNotEmpty()) {
-                chunks.add(current.toString())
+            if (current.length + sentence.length + 1 > chunkLimit && current.isNotEmpty()) {
+                chunks.add(current.toString().trim())
                 current.clear()
             }
             if (current.isNotEmpty()) current.append(' ')
             current.append(sentence)
         }
-        if (current.isNotEmpty()) chunks.add(current.toString())
+        if (current.isNotEmpty()) chunks.add(current.toString().trim())
         return chunks
     }
 

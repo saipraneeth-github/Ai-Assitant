@@ -86,6 +86,17 @@ class OrchestratorTest {
     }
 
     @Test
+    fun system_assist_greets_before_accepting_a_command() = runTest {
+        val tts = FakeTts()
+        val stt = FakeStt(ArrayDeque(listOf(SttResult.Text("Echo ready"))))
+        val assistant = Orchestrator(stt, tts, SkillRouter(listOf(EchoSkill())), stubContext, this)
+        assistant.onSystemAssist()
+        advanceUntilIdle()
+        assertEquals(listOf("Hello Sai", "ready"), tts.spoken)
+        assertEquals(AssistantState.IDLE, assistant.state.value)
+    }
+
+    @Test
     fun echo_turn_speaks_reply() = runTest {
         val tts = FakeTts()
         val o = Orchestrator(
@@ -297,7 +308,7 @@ class OrchestratorTest {
         val o = Orchestrator(stt, tts, SkillRouter(listOf(AskSkill())), stubContext, this)
         o.onTrigger()
         advanceUntilIdle()
-        assertEquals(listOf("Are you sure?", "I didn't catch that. Say yes to confirm or no to cancel.", "Deleted."), tts.spoken)
+        assertEquals(listOf("Are you sure?", "Say yes to confirm, no to cancel, or tap a button on screen.", "Deleted."), tts.spoken)
     }
 
     @Test

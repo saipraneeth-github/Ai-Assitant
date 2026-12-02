@@ -56,3 +56,13 @@ Before using any external library, Android API added after API 31, REST endpoint
 ## Reply format for each task
 1. Task ID and one-line goal  2. Files changed (paths)  3. Code  4. Gradle/manifest changes
 5. How to test on the phone  6. What can go wrong and how to debug  7. UNVERIFIED items  8. Proposed next task
+
+## Git & Google Drive sync policy
+
+| What | Git | Google Drive |
+|---|---|---|
+| `app/src/`, `app/schemas/`, `docs/`, `prompts/`, `README.md`, `AGENTS.md`, `NOTICE`, and `plan.md` | Commit | Sync |
+| Gradle build files, `gradle/` including the wrapper JAR, `gradlew`, `gradlew.bat`, and `local.properties.example` | Commit | Sync |
+| `local.properties`, API keys, signing keystores, and personal app data | Keep local | Exclude |
+| `.gradle/`, `.kotlin/`, `.idea/`, `.harness/`, `.playwright-mcp/`, `build/`, `app/build/`, `artifacts/`, APKs, and model weights such as `*.litertlm` | Ignore | Exclude |
+| The three untracked `*.patch` files, `master_prompt_pending_tasks.md`, and the HTML design prototype | Leave out of the app commit. Commit the prototype or planning document separately if you want to maintain it. | Optional private reference folder |

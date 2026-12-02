@@ -63,6 +63,10 @@ Voice or typed input enters the same router. External data is rejected before it
 rule, reach the model, or answer a pending confirmation. On a rule miss, Kotlin selects relevant
 tool declarations and asks Gemma for a proposal. Validation precedes approval or execution.
 Ordinary conversation goes to a separate offline Gemma answer prompt with no tool dispatch.
+The prompt includes up to six recent local question-and-answer pairs. Chat History saves sessions
+in app-private storage and rehydrates recent exchanges when a chat reopens. Conversation history
+stays out of web requests and the action prompt. “Clear conversation context” clears the active
+model context. Saved sessions can be removed from History.
 Recognized arithmetic expressions go straight to Kotlin. Detected word problems may use Gemma
 to extract a single calculate expression, which Kotlin validates and evaluates. Both paths read
 back the expression and result. Explicitly live questions and a model reply
@@ -199,13 +203,19 @@ forbidden, and only explicitly nullable slots accept `null`. `{"intent":"none"}`
 | `reminder` | `text`, `time` (nullable literal) | Parse in Kotlin and clarify a missing hour period |
 
 The parser can remove a JSON code fence or BOM and will retry once within the same deadline.
+On a rule miss, the local classifier can also select a registered production skill and
+translate an indirect request into that adapter's command form. The selected adapter
+must parse the proposal. Agenda and list reads use the regular policy-wrapped skill.
+Other delegated operations preview the interpreted command before passing it to the same
+handler. The classifier can ask one clarifying question. Broad web-question matches
+also try local classification before conversational answering.
 It rejects duplicate or extra keys, unsupported types and fabricated draft arguments. Gemma sees
 a stable instruction prefix plus selected examples and current input. The adapter creates a new
 LiteRT-LM conversation per generation, so prefix KV reuse requires a separate runtime benchmark.
 If a native cancellation has no terminal callback, the app returns control to the user and keeps
 the native conversation and engine isolated. Further model work can resume after native cleanup.
 The deterministic path stays available while the model drains.
-Only three accepted fallback requests are held in RAM, and “Clear conversation context” clears them.
+Up to six accepted fallback requests are held in RAM, and “Clear conversation context” clears them.
 Explicit search goes through a deterministic skill. On fresh installs, Online is selected.
 Every lookup still asks first. Approval is limited to the destination and query shown.
 

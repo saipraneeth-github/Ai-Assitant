@@ -3,10 +3,15 @@ package com.example.myassistant.skills
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ResolveInfo
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
+import android.os.Build
+import com.example.myassistant.core.AnswerOrigin
 import com.example.myassistant.core.AssistantResponse
+import com.example.myassistant.core.LlmEngine
 import com.example.myassistant.core.Match
 import com.example.myassistant.core.Skill
 import com.example.myassistant.core.SkillContext
@@ -14,18 +19,25 @@ import com.example.myassistant.core.Spoken
 import com.example.myassistant.core.Utterance
 import com.example.myassistant.nlu.DeviceAction
 import com.example.myassistant.nlu.DeviceParser
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Local device controls (T-028): flashlight (CameraManager torch mode), media volume
- * (AudioManager), and launching installed apps (PackageManager). No runtime permissions needed;
- * querying launchable apps relies on the manifest <queries> block.
+ * Local device controls (T-028): flashlight, media volume, and intelligent installed-app launching.
+ *
+ * App discovery inspects every launchable app via PackageManager (both activity label, application
+ * label, and package name) using:
+ * 1. Fast exact / prefix / token / fuzzy matching.
+ * 2. On-device Gemma semantic resolution when a name is descriptive, abbreviated, or ambiguous
+ *    (e.g. "open my music player", "open Tune" -> InnerTune / ViTune / YouTube Music) — no
+ *    hardcoded aliases required.
  */
-class DeviceSkill : Skill {
+class DeviceSkill(private val llm: LlmEngine? = null) : Skill {
     override val id = "device"
 
     override fun match(utterance: Utterance): Match? {
         val command = DeviceParser.parse(utterance.text) ?: return null
-        return Match(1.0f, mapOf("action" to command.action.name, "appName" to (command.appName ?: "")))
+        val score = if (command.action == DeviceAction.OPEN_APP) 0.75f else 1f
+        return Match(score, mapOf("action" to command.action.name, "appName" to (command.appName ?: "")))
     }
 
     override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match): AssistantResponse {
@@ -51,7 +63,7 @@ class DeviceSkill : Skill {
             } ?: return AssistantResponse("This device has no flashlight.")
             cameraManager.setTorchMode(cameraId, on)
             AssistantResponse(if (on) "Flashlight on." else "Flashlight off.")
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             AssistantResponse(Spoken.failed("control the flashlight"))
         }
     }
@@ -68,39 +80,144 @@ class DeviceSkill : Skill {
     }
 
     private fun maxVolume(context: Context): AssistantResponse {
-        val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val audio = context.getSystemService(AudioManager::class.java)
+            ?: return AssistantResponse(Spoken.failed("change the media volume"))
         audio.setStreamVolume(AudioManager.STREAM_MUSIC, audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC), 0)
         return AssistantResponse("Volume at maximum.")
     }
 
-    private fun openApp(context: Context, appName: String): AssistantResponse {
+    private data class InstalledApp(
+        val info: ResolveInfo,
+        val activityLabel: String,
+        val appLabel: String,
+        val packageName: String,
+    ) {
+        val displayLabel: String get() = activityLabel.ifBlank { appLabel }.ifBlank { packageName }
+    }
+
+    private suspend fun openApp(context: Context, appName: String): AssistantResponse {
         if (appName.isEmpty()) return AssistantResponse("Which app should I open?")
         val pm = context.packageManager
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val apps = pm.queryIntentActivities(launcher, 0)
-            .filter { it.activityInfo.packageName != context.packageName }
+        val rawApps: List<ResolveInfo> = if (Build.VERSION.SDK_INT >= 33) {
+            pm.queryIntentActivities(launcher, PackageManager.ResolveInfoFlags.of(0L))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(launcher, 0)
+        }.filter { it.activityInfo.packageName != context.packageName }
+
+        val installed = rawApps.distinctBy { it.activityInfo.packageName }.map { info ->
+            val actLabel = info.loadLabel(pm)?.toString()?.trim().orEmpty()
+            val appLabel = runCatching { pm.getApplicationLabel(info.activityInfo.applicationInfo).toString().trim() }
+                .getOrDefault("")
+            InstalledApp(info, actLabel, appLabel, info.activityInfo.packageName)
+        }
+
         val query = normalizeAppLabel(appName)
         if (query.isEmpty()) return AssistantResponse("Which app should I open?")
-        val exact = apps.filter {
-            normalizeAppLabel(it.loadLabel(pm).toString()) == query ||
-                it.activityInfo.packageName.equals(appName, ignoreCase = true)
+
+        // Stage 1: Fast deterministic + fuzzy ranking across activity label, app label, and package name.
+        val scored = installed.mapNotNull { app ->
+            val score = maxOf(
+                scoreAppMatch(query, app.activityLabel, app.packageName, appName),
+                scoreAppMatch(query, app.appLabel, app.packageName, appName),
+            )
+            if (score > 0f) app to score else null
+        }.sortedWith(
+            compareByDescending<Pair<InstalledApp, Float>> { it.second }.thenBy { it.first.displayLabel.length },
+        )
+
+        val directHit = when {
+            scored.isEmpty() -> null
+            scored.first().second >= 0.90f -> scored.first().first
+            scored.size == 1 && scored.first().second >= 0.55f -> scored.first().first
+            else -> null
         }
-        val matches = exact.ifEmpty { apps.filter { normalizeAppLabel(it.loadLabel(pm).toString()).contains(query) } }
-            .distinctBy { it.activityInfo.packageName }
-        if (matches.size > 1) {
-            val labels = matches.take(4).joinToString(", ") { it.loadLabel(pm).toString() }
-            return AssistantResponse("More than one app matches $appName. Try its full name. I found $labels.")
+
+        if (directHit != null) {
+            return launchApp(context, pm, directHit)
         }
-        val match = matches.singleOrNull() ?: return AssistantResponse("I couldn't find an app called $appName.")
-        val launchIntent = launcher.setClassName(match.activityInfo.packageName, match.activityInfo.name)
+
+        // Stage 2: Let on-device Gemma pick the best installed app semantically (e.g. "my music player",
+        // "Tune" -> InnerTune/ViTune, "cab app" -> Uber/Rapido) from the live installed app list.
+        val aiPick = resolveWithGemma(appName, installed)
+        if (aiPick != null) {
+            return launchApp(context, pm, aiPick)
+        }
+
+        if (scored.size > 1) {
+            val labels = scored.take(4).joinToString(", ") { it.first.displayLabel }
+            return AssistantResponse(
+                "More than one app matches $appName: $labels. Try saying the full app name.",
+                origin = AnswerOrigin.LOCAL,
+            )
+        }
+
+        return AssistantResponse("I couldn't find an installed app matching $appName.", origin = AnswerOrigin.LOCAL)
+    }
+
+    private suspend fun resolveWithGemma(query: String, installed: List<InstalledApp>): InstalledApp? {
+        val engine = llm ?: return null
+        if (installed.isEmpty()) return null
+        val catalog = installed.take(120).mapIndexed { idx, app ->
+            "${idx + 1}. ${app.displayLabel}"
+        }.joinToString("\n")
+        val prompt = """
+            The user wants to open an Android app by saying: "$query"
+            Pick the SINGLE best matching app from this installed apps list (handle abbreviations, typos, or descriptions like "music player" or "cab app").
+            Reply with ONLY the exact app name from the list, or NONE if no app matches.
+
+            Installed apps:
+            $catalog
+        """.trimIndent()
+        val raw = runCatching {
+            withTimeoutOrNull(8_000L) { engine.generate(prompt, maxTokens = 24) }
+        }.getOrNull()?.trim()?.trim('"', '\'', '.') ?: return null
+        if (raw.isBlank() || raw.equals("NONE", ignoreCase = true)) return null
+        val norm = normalizeAppLabel(raw)
+        return installed.firstOrNull {
+            it.displayLabel.equals(raw, ignoreCase = true) ||
+                normalizeAppLabel(it.displayLabel) == norm ||
+                normalizeAppLabel(it.appLabel) == norm
+        }
+    }
+
+    private fun launchApp(context: Context, pm: PackageManager, app: InstalledApp): AssistantResponse {
+        val pkg = app.packageName
+        val launchIntent = pm.getLaunchIntentForPackage(pkg)
+            ?: Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
+                .setClassName(pkg, app.info.activityInfo.name)
         return try {
             launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(launchIntent)
-            AssistantResponse("Opening ${match.loadLabel(pm)}.")
+            AssistantResponse("Opening ${app.displayLabel}.", origin = AnswerOrigin.LOCAL)
         } catch (_: ActivityNotFoundException) {
-            AssistantResponse("I couldn't find an app called $appName.")
+            AssistantResponse("I found ${app.displayLabel}, but Android couldn't launch it.", origin = AnswerOrigin.LOCAL)
         } catch (_: SecurityException) {
-            AssistantResponse("Android couldn't open that app from here.")
+            AssistantResponse("Android blocked opening ${app.displayLabel} from here.", origin = AnswerOrigin.LOCAL)
+        }
+    }
+
+    private fun scoreAppMatch(queryNorm: String, label: String, pkg: String, rawQuery: String): Float {
+        if (label.isBlank()) return 0f
+        val labelNorm = normalizeAppLabel(label)
+        val pkgTail = normalizeAppLabel(pkg.substringAfterLast('.'))
+        if (labelNorm == queryNorm || pkg.equals(rawQuery, ignoreCase = true) || pkgTail == queryNorm) return 1.0f
+        if (labelNorm.startsWith(queryNorm)) return 0.92f
+        val labelWords = label.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }
+        if (labelWords.any { it == queryNorm }) return 0.90f
+        if (labelWords.any { queryNorm.length >= 3 && it.startsWith(queryNorm) }) return 0.82f
+        if (labelNorm.contains(queryNorm) && queryNorm.length >= 3) return 0.78f
+        if (pkgTail.contains(queryNorm) && queryNorm.length >= 3) return 0.72f
+
+        val bestWordDist = labelWords.minOfOrNull { ContactMatcher.levenshtein(queryNorm, it) } ?: Int.MAX_VALUE
+        val fullDist = ContactMatcher.levenshtein(queryNorm, labelNorm)
+        val dist = minOf(bestWordDist, fullDist)
+        return when {
+            dist == 1 && queryNorm.length >= 3 -> 0.65f
+            dist == 2 && queryNorm.length >= 5 -> 0.55f
+            else -> 0f
         }
     }
 }

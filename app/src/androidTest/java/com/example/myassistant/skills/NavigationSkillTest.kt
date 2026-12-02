@@ -1,42 +1,25 @@
 package com.example.myassistant.skills
 
-import android.content.ComponentCallbacks
-import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
-import com.example.myassistant.core.Match
 import com.example.myassistant.core.SkillContext
 import com.example.myassistant.core.Utterance
-import java.io.File
-import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NavigationSkillTest {
-    private class RecordingContext : Context() {
+    private class RecordingContext : android.content.ContextWrapper(androidx.test.core.app.ApplicationProvider.getApplicationContext<Context>()) {
         val started = mutableListOf<Intent>()
-        override val filesDir: File get() = error("unused")
-        override val cacheDir: File get() = error("unused")
-        override val packageName: String get() = "com.example.myassistant"
-        override val packageManager: PackageManager get() = error("unused")
-        override val contentResolver: ContentResolver get() = error("unused")
-        override val applicationContext: Context get() = this
-        override fun getExternalFilesDir(type: String?): File? = null
         override fun startActivity(intent: Intent) { started += intent }
-        override fun <T> getSystemService(serviceClass: Class<T>): T? = null
-        override fun getSystemService(name: String): Any? = null
-        override fun checkPermission(permission: String, pid: Int, uid: Int): Int = PackageManager.PERMISSION_GRANTED
-        override fun registerComponentCallbacks(callbacks: ComponentCallbacks) {}
-        override fun unregisterComponentCallbacks(callbacks: ComponentCallbacks) {}
     }
 
     private fun ctx(context: RecordingContext) = object : SkillContext {
         override val appContext: Context = context
     }
 
-    @Test fun take_me_home_resolves_the_saved_address() = runTest {
+    @Test fun take_me_home_resolves_the_saved_address() = runBlocking {
         val context = RecordingContext()
         val navigation = NavigationSkill { label -> if (label == "home") "12 MG Road, Hyderabad" else null }
         val utterance = Utterance("Take me home")
@@ -47,7 +30,7 @@ class NavigationSkillTest {
         assertTrue(uri.contains("MG"))
     }
 
-    @Test fun unsaved_home_guides_the_user_to_save_it_first() = runTest {
+    @Test fun unsaved_home_guides_the_user_to_save_it_first() = runBlocking {
         val context = RecordingContext()
         val navigation = NavigationSkill { null }
         val utterance = Utterance("Take me home")
@@ -56,7 +39,7 @@ class NavigationSkillTest {
         assertTrue(context.started.isEmpty())
     }
 
-    @Test fun generic_destination_is_unchanged() = runTest {
+    @Test fun generic_destination_is_unchanged() = runBlocking {
         val context = RecordingContext()
         val navigation = NavigationSkill { null }
         val utterance = Utterance("Navigate to the airport")
@@ -65,7 +48,7 @@ class NavigationSkillTest {
         assertEquals(1, context.started.size)
     }
 
-    @Test fun custom_saved_label_resolves() = runTest {
+    @Test fun custom_saved_label_resolves() = runBlocking {
         val context = RecordingContext()
         val navigation = NavigationSkill { label -> if (label == "gym") "Anytime Fitness Kukatpally" else null }
         val utterance = Utterance("Take me to gym")

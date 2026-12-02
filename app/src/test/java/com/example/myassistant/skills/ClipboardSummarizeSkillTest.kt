@@ -1,10 +1,6 @@
 package com.example.myassistant.skills
 
-import android.content.ComponentCallbacks
-import android.content.ContentResolver
 import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageManager
 import com.example.myassistant.core.FakeLlmEngine
 import com.example.myassistant.core.FakeTts
 import com.example.myassistant.core.InputOrigin
@@ -13,7 +9,6 @@ import com.example.myassistant.core.SkillContext
 import com.example.myassistant.core.Utterance
 import com.example.myassistant.web.Article
 import com.example.myassistant.web.PrivatePipeline
-import java.io.File
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -91,20 +86,6 @@ class ClipboardSummarizeSkillTest {
     )
 
     private val ctx = object : SkillContext {
-        override val appContext: Context = object : Context() {
-            override val filesDir: File get() = error("unused")
-            override val cacheDir: File get() = error("unused")
-            override val packageName: String get() = "com.example.myassistant"
-            override val packageManager: PackageManager get() = error("unused")
-            override val contentResolver: ContentResolver get() = error("unused")
-            override val applicationContext: Context get() = this
-            override fun getExternalFilesDir(type: String?): File? = null
-            override fun startActivity(intent: Intent) = error("unused")
-            override fun <T> getSystemService(serviceClass: Class<T>): T? = null
-            override fun getSystemService(name: String): Any? = null
-            override fun checkPermission(permission: String, pid: Int, uid: Int): Int = PackageManager.PERMISSION_GRANTED
-            override fun registerComponentCallbacks(callbacks: ComponentCallbacks) {}
-            override fun unregisterComponentCallbacks(callbacks: ComponentCallbacks) {}
-        }
+        override val appContext: Context = android.content.ContextWrapper(null)
     }
 }

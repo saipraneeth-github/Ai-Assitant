@@ -10,26 +10,34 @@ class ContactMatcherTest {
     private val bob = Contact("Bob", listOf(ContactNumber("444", "work")))
     private val contacts = listOf(mom, mona, bob)
 
+    @Test fun duplicate_call_names_require_an_unambiguous_choice() {
+        val choices = ContactMatcher.rank("Mom", listOf(mom, mom.copy(numbers = bob.numbers)))
+        assertEquals(null, ContactMatcher.chooseCallContact("Mom", choices))
+        assertEquals(null, ContactMatcher.chooseCallContact("!", choices))
+        assertEquals(null, ContactMatcher.chooseCallContact("third", choices))
+        assertEquals(choices[1], ContactMatcher.chooseCallContact("option two", choices))
+    }
+
     @Test fun exact_match_scores_1() {
         val r = ContactMatcher.rank("mom", contacts)
         assertEquals("Mom", r[0].contact.name)
         assertEquals(1.0f, r[0].score)
     }
 
-    @Test fun contains_scores_0_7() {
+    @Test fun contains_scores_below_an_exact_match() {
         val r = ContactMatcher.rank("mon", contacts)   // Mona contains "mon"
         assertEquals("Mona", r[0].contact.name)
-        assertEquals(0.7f, r[0].score)
+        assertEquals(0.78f, r[0].score)
     }
 
-    @Test fun levenshtein_1_scores_0_5() {
+    @Test fun one_typo_scores_above_two() {
         val r = ContactMatcher.rank("momm", listOf(mom)) // "momm" vs "mom" distance 1
-        assertEquals(0.5f, r[0].score)
+        assertEquals(0.6f, r[0].score)
     }
 
-    @Test fun levenshtein_2_scores_0_4() {
+    @Test fun two_typos_still_match_a_long_enough_query() {
         val r = ContactMatcher.rank("mona", listOf(mom)) // "mona" vs "mom" distance 2
-        assertEquals(0.4f, r[0].score)
+        assertEquals(0.45f, r[0].score)
     }
 
     @Test fun levenshtein_3_excluded() {
@@ -77,5 +85,12 @@ class ContactMatcherTest {
     @Test fun case_insensitive() {
         val r = ContactMatcher.rank("MOM", contacts)
         assertEquals(1.0f, r[0].score)
+    }
+
+    @Test fun nickname_can_match_exactly() {
+        val contact = Contact("Maya Rao", emptyList(), aliases = listOf("Maya Home"))
+        val result = ContactMatcher.rank("maya home", listOf(contact, mom)).single()
+        assertEquals(contact, result.contact)
+        assertEquals(1.0f, result.score)
     }
 }

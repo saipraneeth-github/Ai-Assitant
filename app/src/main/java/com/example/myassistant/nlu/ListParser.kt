@@ -2,7 +2,7 @@ package com.example.myassistant.nlu
 
 /** A parsed list command. [listName] defaults to "shopping"; [item] is set for ADD/REMOVE. */
 data class ListCommand(val op: Op, val listName: String = "shopping", val item: String = "") {
-    enum class Op { ADD, REMOVE, READ, CLEAR }
+    enum class Op { ADD, REMOVE, READ, CLEAR, CHECK, REMAINING }
 }
 
 /** Pure parser for shopping/to-do list phrases (no Android types). See docs/SPEC_INTENTS.md. */
@@ -14,6 +14,12 @@ object ListParser {
 
     fun parse(text: String): ListCommand? {
         val t = text.trim()
+        if (t in setOf("i'm at the store", "i am at the store", "what do i still need to buy")) {
+            return ListCommand(ListCommand.Op.REMAINING)
+        }
+        checkPattern.matchEntire(t)?.let {
+            return ListCommand(ListCommand.Op.CHECK, listName(it.groupValues[2]), it.groupValues[1])
+        }
         addPattern.find(t)?.let { m ->
             val item = m.groupValues[1].trim()
             if (item.isNotEmpty()) return ListCommand(ListCommand.Op.ADD, listName(m.groupValues[2]), item)
@@ -32,4 +38,5 @@ object ListParser {
     }
 
     private fun listName(raw: String): String = raw.trim().ifEmpty { "shopping" }
+    private val checkPattern = Regex("""^check off (.+?) (?:on|from) (?:my )?(.*?)\s*list$""")
 }

@@ -4,33 +4,34 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import com.example.myassistant.MyAssistantApp
 import com.example.myassistant.voice.HeadsetTrigger
 
 /**
- * Launcher activity. Compose draws the whole UI; the platform theme only styles the window
- * before Compose loads. The ViewModel reads the object graph from MyAssistantApp.container.
- *
- * External triggers (Quick Settings tile / home-screen widget) launch this activity with
- * [ACTION_ASSIST_TRIGGER]; we defer onTalk() to onResume so the mic starts only while visible (T-034).
- * The headset play/pause button is wired to a foreground MediaSession (T-035).
+ * Launcher and Default Digital Assistant activity.
+ * External triggers (Quick Settings tile, home-screen widget, Default Assistant gesture, and
+ * Bluetooth headset ACTION_VOICE_COMMAND / ACTION_ASSIST / MediaButtonReceiver) launch this
+ * activity and immediately start listening on resume.
  */
 class MainActivity : ComponentActivity() {
 
     private val viewModel: AssistantViewModel by viewModels()
     private lateinit var headsetTrigger: HeadsetTrigger
-    private var pendingTrigger = false
+    private var pendingTrigger: String? = null
+    private var resumed = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         headsetTrigger = HeadsetTrigger(this) { viewModel.onTalk() }
         setContent {
             MyAssistantTheme {
                 AssistantScreen(viewModel)
             }
         }
-        handleTrigger(intent)
+        if (savedInstanceState == null) handleTrigger(intent)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -40,16 +41,29 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleTrigger(intent: Intent?) {
-        if (intent?.action == ACTION_ASSIST_TRIGGER) pendingTrigger = true
+        val action = intent?.action ?: return
+        if (action == ACTION_ASSIST_TRIGGER ||
+            action == Intent.ACTION_ASSIST ||
+            action == Intent.ACTION_VOICE_COMMAND
+        ) {
+            pendingTrigger = action
+            intent.action = null
+            dispatchTrigger()
+        }
     }
 
     override fun onResume() {
         super.onResume()
+        resumed = true
         headsetTrigger.start()
-        if (pendingTrigger) {
-            pendingTrigger = false
-            viewModel.onTalk()
-        }
+        dispatchTrigger()
+    }
+
+    private fun dispatchTrigger() {
+        if (!resumed) return
+        val action = pendingTrigger ?: return
+        pendingTrigger = null
+        if (action == Intent.ACTION_ASSIST) viewModel.onSystemAssist() else viewModel.onTalk()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -58,6 +72,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        resumed = false
         super.onPause()
         headsetTrigger.stop()
         (application as MyAssistantApp).container.setClipboardFocused(false)
