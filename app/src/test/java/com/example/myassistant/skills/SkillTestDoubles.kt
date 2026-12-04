@@ -44,7 +44,13 @@ class TestReminderDao : ReminderDao {
         return id
     }
     override suspend fun pending(): List<ReminderEntity> = rows.filter { !it.fired }.sortedBy { it.triggerAt }
+    override suspend fun between(start: Long, end: Long): List<ReminderEntity> =
+        rows.filter { it.triggerAt in start until end }.sortedBy { it.triggerAt }
     override suspend fun byId(id: Long): ReminderEntity? = rows.firstOrNull { it.id == id }
+    override fun observeById(id: Long): kotlinx.coroutines.flow.Flow<ReminderEntity?> = error("Unexpected observation")
+    override suspend fun claimDelivery(id: Long, triggerAt: Long): Int = error("Unexpected delivery")
+    override suspend fun postpone(id: Long, oldTime: Long, newTime: Long): Int = error("Unexpected postpone")
+    override suspend fun close(id: Long, triggerAt: Long): Int = error("Unexpected close")
     override suspend fun markFired(id: Long): Int {
         val index = rows.indexOfFirst { it.id == id }
         if (index < 0) return 0

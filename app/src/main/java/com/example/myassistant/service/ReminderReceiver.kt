@@ -1,70 +1,133 @@
-package com.example.myassistant.service
+﻿package com.example.myassistant.service
 
+import android.Manifest
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.util.Log
 import androidx.core.app.NotificationCompat
-import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import com.example.myassistant.MyAssistantApp
 import com.example.myassistant.R
-import com.example.myassistant.data.AppDatabase
+import com.example.myassistant.data.ReminderEntity
+import com.example.myassistant.nlu.ReminderParser
+import com.example.myassistant.ui.ReminderReplyActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
-/** Fires a reminder notification when its alarm goes off, and marks it fired in Room. */
+/** Claims the expected Room row before posting the alert or speaking its task. */
 class ReminderReceiver : BroadcastReceiver() {
-
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != ACTION_FIRE) return
-        val id = intent.getLongExtra(EXTRA_ID, -1L)
-        val text = intent.getStringExtra(EXTRA_TEXT) ?: "Reminder"
-
-        createChannel(context)
-        showNotification(context, id, text)
-
-        // Mark fired in the database off the main thread; keep the receiver alive until done.
-        val pending = goAsync()
-        val receiverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        receiverScope.launch {
+        if (intent.action !in setOf(ACTION_FIRE, ACTION_CLOSE)) return
+        val id = intent.getLongExtra(EXTRA_ID, -1)
+        if (id < 1) return
+        val expectedTime = intent.getLongExtra(EXTRA_TRIGGER_AT, -1)
+        val result = goAsync()
+        val app = context.applicationContext as MyAssistantApp
+        CoroutineScope(Dispatchers.IO).launch {
             try {
-                if (id >= 0) AppDatabase.get(context).reminderDao().markFired(id)
+                val dao = app.container.database.reminderDao()
+                if (intent.action == ACTION_CLOSE) {
+                    if (dao.close(id, expectedTime) != 0) clearAlert(app, id)
+                    return@launch
+                }
+                val reminder = dao.byId(id) ?: return@launch
+                if (expectedTime >= 0 && reminder.triggerAt != expectedTime) return@launch
+                if (reminder.triggerAt > System.currentTimeMillis()) return@launch
+                if (ReminderParser.missingTask(reminder.text)) return@launch
+                if (dao.claimDelivery(id, reminder.triggerAt) == 0) return@launch
+                showAlert(app, reminder)
+                val opened = withContext(Dispatchers.Main.immediate) {
+                    app.container.openDueReminder?.invoke(reminder) == true
+                }
+                if (!opened) {
+                    val service = Intent(app, ReminderAnnouncementService::class.java).apply {
+                        putExtra(EXTRA_ID, id)
+                        putExtra(EXTRA_TRIGGER_AT, reminder.triggerAt)
+                    }
+                    try {
+                        ContextCompat.startForegroundService(app, service)
+                    } catch (_: IllegalStateException) {
+                        // An inexact alarm may be unable to start a foreground service.
+                        withTimeoutOrNull(7_000) { app.container.voicePlayback.speakReminder(announcement(reminder)) }
+                    } catch (_: SecurityException) {
+                        withTimeoutOrNull(7_000) { app.container.voicePlayback.speakReminder(announcement(reminder)) }
+                    }
+                }
+            } catch (e: RuntimeException) {
+                Log.w("ReminderReceiver", "Delivery failed (${e.javaClass.simpleName})")
             } finally {
-                receiverScope.cancel()
-                pending.finish()
+                result.finish()
             }
         }
     }
 
-    private fun showNotification(context: Context, id: Long, text: String) {
-        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle("Reminder")
-            .setContentText(text)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-            .setAutoCancel(true)
-            .build()
-        // If POST_NOTIFICATIONS is denied this is a no-op / SecurityException; never crash.
-        try {
-            NotificationManagerCompat.from(context).notify(id.toInt(), notification)
-        } catch (e: SecurityException) {
-            // Permission not granted; the reminder is still marked fired.
-        }
-    }
-
-    private fun createChannel(context: Context) {
-        val channel = NotificationChannel(CHANNEL_ID, "Reminders", NotificationManager.IMPORTANCE_HIGH)
-        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.createNotificationChannel(channel)
-    }
-
     companion object {
         const val ACTION_FIRE = "com.example.myassistant.action.FIRE_REMINDER"
+        private const val ACTION_CLOSE = "com.example.myassistant.action.CLOSE_REMINDER"
         const val EXTRA_ID = "reminder_id"
-        const val EXTRA_TEXT = "reminder_text"
+        const val EXTRA_TRIGGER_AT = "reminder_trigger_at"
         const val CHANNEL_ID = "reminders"
+        private const val PLAYBACK_CHANNEL = "reminder_playback"
+
+        internal fun announcement(reminder: ReminderEntity): String =
+            "Hey Sai, you asked me to remind you about ${reminder.text}. Say postpone or close."
+
+        internal fun clearAlert(context: Context, id: Long) {
+            context.getSystemService(NotificationManager::class.java)?.cancel("reminder", id.toInt())
+        }
+
+        private fun showAlert(context: Context, reminder: ReminderEntity) {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) return
+            val nm = context.getSystemService(NotificationManager::class.java) ?: return
+            nm.createNotificationChannel(NotificationChannel(CHANNEL_ID, "Reminders", NotificationManager.IMPORTANCE_HIGH))
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            val reply = PendingIntent.getActivity(
+                context, reminder.id.toInt(), ReminderReplyActivity.intent(context, reminder, announce = false), flags,
+            )
+            val close = PendingIntent.getBroadcast(context, reminder.id.toInt(), Intent(context, ReminderReceiver::class.java).apply {
+                action = ACTION_CLOSE
+                putExtra(EXTRA_ID, reminder.id)
+                putExtra(EXTRA_TRIGGER_AT, reminder.triggerAt)
+            }, flags)
+            val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_launcher_foreground)
+                .setContentTitle("Reminder")
+                .setContentText(reminder.text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(reminder.text))
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                .setContentIntent(reply)
+                .addAction(0, "Speak reply", reply)
+                .addAction(0, "Close", close)
+                .build()
+            try {
+                nm.notify("reminder", reminder.id.toInt(), notification)
+            } catch (_: SecurityException) {
+                // Notification permission may be revoked after the check.
+            }
+        }
+
+        internal fun playbackNotification(context: Context): Notification {
+            context.getSystemService(NotificationManager::class.java)?.createNotificationChannel(
+                NotificationChannel(PLAYBACK_CHANNEL, "Spoken reminder playback", NotificationManager.IMPORTANCE_LOW),
+            )
+            return NotificationCompat.Builder(context, PLAYBACK_CHANNEL)
+                .setSmallIcon(R.drawable.ic_launcher_foreground)
+                .setContentTitle("Reading a reminder")
+                .setSilent(true)
+                .build()
+        }
     }
 }

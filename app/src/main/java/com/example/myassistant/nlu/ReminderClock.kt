@@ -53,13 +53,16 @@ internal data class ReminderClock(
             return ReminderClock(hour, minute, period.ifEmpty { null }, before.ifEmpty { after }.ifEmpty { null })
         }
 
-        fun ambiguousRequest(text: String): Pair<String, ReminderClock>? {
+        fun requestClock(text: String): Pair<String, ReminderClock>? {
             val trailing = trailingTime.matchEntire(text)
             val leading = leadingTime.matchEntire(text)
             val task = trailing?.groupValues?.get(1) ?: leading?.groupValues?.get(2) ?: return null
             val time = trailing?.groupValues?.get(2) ?: leading?.groupValues?.get(1) ?: return null
-            val clock = parse(time)?.takeIf { it.needsPeriod } ?: return null
+            val clock = parse(time) ?: return null
             return task to clock
         }
+
+        fun ambiguousRequest(text: String): Pair<String, ReminderClock>? =
+            requestClock(text)?.takeIf { it.second.needsPeriod }
     }
 }

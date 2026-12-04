@@ -6,6 +6,9 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.text.format.Formatter
+import com.example.myassistant.data.AppStorage
+import com.example.myassistant.data.readAppStorage
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
@@ -1438,7 +1441,10 @@ private fun SettingsTabContent(
                     android.widget.Toast.makeText(context, "Open Android Settings and search for Default apps.", android.widget.Toast.LENGTH_LONG).show()
                 }
             }) { Text("Choose default assistant") }
-            Text("Select MyAssistant as your digital assistant. In your phone's power-button settings, choose the assistant shortcut if available.", style = MaterialTheme.typography.bodySmall)
+            Text(
+                "Use the MyAssistant Quick Settings tile or home-screen widget to talk. Choose Power menu in your phone’s power-button settings to restore restart and shutdown. Select MyAssistant as the digital assistant for supported headset voice buttons.",
+                style = MaterialTheme.typography.bodySmall,
+            )
             Text("Assistant name", style = MaterialTheme.typography.labelLarge)
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1481,6 +1487,7 @@ private fun SettingsTabContent(
                     add(Manifest.permission.RECORD_AUDIO to "Microphone (voice & interpreter)")
                     add(Manifest.permission.READ_CONTACTS to "Contacts (find who to call or text)")
                     add(Manifest.permission.CALL_PHONE to "Phone (place calls directly)")
+                    add(Manifest.permission.SEND_SMS to "SMS (send a confirmed text)")
                     if (Build.VERSION.SDK_INT >= 33) {
                         add(Manifest.permission.POST_NOTIFICATIONS to "Notifications (reminders)")
                     }
@@ -1497,6 +1504,10 @@ private fun SettingsTabContent(
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
             )
+            OutlinedButton(onClick = {
+                val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.fromParts("package", context.packageName, null))
+                runCatching { context.startActivity(intent) }
+            }) { Text("Exact reminder alarms") }
             requiredPermissions.forEach { (perm, label) ->
                 val granted = remember(permTick, perm) {
                     ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
@@ -1544,17 +1555,6 @@ private fun SettingsTabContent(
                 shape = RoundedCornerShape(12.dp),
             ) {
                 Text("Open Android App Settings", fontSize = 12.sp)
-            }
-            Button(
-                onClick = {
-                    val intent = Intent(Settings.ACTION_VOICE_INPUT_SETTINGS)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    runCatching { context.startActivity(intent) }
-                },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
-                shape = RoundedCornerShape(12.dp),
-            ) {
-                Text("Set as Default Digital Assistant", fontSize = 12.sp)
             }
         }
 
@@ -1760,6 +1760,53 @@ private fun SettingsNavigationRow(
 }
 
 @Composable
+private fun AppStorageCard() {
+    val context = LocalContext.current.applicationContext
+    var storage by remember { mutableStateOf<AppStorage?>(null) }
+    var refresh by remember { mutableStateOf(0) }
+    LaunchedEffect(context, refresh) {
+        storage = readAppStorage(context)
+    }
+    PrototypeCard {
+        Text("Storage on this phone", style = MaterialTheme.typography.titleMedium)
+        val result = storage
+        if (result == null) {
+            Text("Measuring storage…")
+        } else {
+            val android = result.android
+            if (android != null) {
+                Text("Android total  ${Formatter.formatFileSize(context, android.appBytes + android.dataBytes)}")
+                StorageRows(
+                    context, listOf(
+                        "Installed app and native libraries" to android.appBytes,
+                        "User data excluding cache" to (android.dataBytes - android.cacheBytes).coerceAtLeast(0),
+                        "Cache included in Android total" to android.cacheBytes,
+                    ),
+                )
+            }
+            HorizontalDivider()
+            Text("Files measured by MyAssistant", style = MaterialTheme.typography.labelLarge)
+            StorageRows(context, result.groups)
+            if (result.bundles.isNotEmpty()) {
+                Text("Model files within the totals above", style = MaterialTheme.typography.labelLarge)
+                StorageRows(context, result.bundles)
+            }
+            OutlinedButton(onClick = { refresh++ }) { Text("Refresh storage") }
+        }
+    }
+}
+
+@Composable
+private fun StorageRows(context: android.content.Context, rows: List<Pair<String, Long>>) {
+    rows.forEach { (label, bytes) ->
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, modifier = Modifier.weight(1f).padding(end = 8.dp), style = MaterialTheme.typography.bodySmall)
+            Text(Formatter.formatFileSize(context, bytes), style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
 private fun ModelTabContent(
     viewModel: AssistantViewModel,
     state: AssistantState,
@@ -1890,6 +1937,8 @@ private fun ModelTabContent(
                 }
             }
         }
+
+        AppStorageCard()
 
         if (!BuildConfig.DEBUG) run.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
         if (BuildConfig.DEBUG) {

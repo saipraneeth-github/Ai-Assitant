@@ -6,11 +6,14 @@ import android.content.pm.PackageManager
 import android.provider.ContactsContract
 import android.provider.ContactsContract.CommonDataKinds.Nickname
 import android.provider.ContactsContract.CommonDataKinds.Phone
+import android.telephony.PhoneNumberUtils
+import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
 import com.example.myassistant.core.PermissionNeeded
+import java.util.Locale
 
 /** One phone number on a contact, with a spoken-friendly type label. */
-data class ContactNumber(val number: String, val type: String)
+data class ContactNumber(val number: String, val type: String, val canonical: String = "")
 
 /** A contact with one or more numbers and optional nicknames/aliases. */
 data class Contact(
@@ -45,8 +48,22 @@ object ContactMatcher {
             if (best > 0f) ScoredContact(c, best) else null
         }.sortedWith(
             compareByDescending<ScoredContact> { it.score }.thenBy { it.contact.name },
-        ).take(3)
+        ).distinctBy { entry ->
+            normalize(entry.contact.name) to entry.contact.numbers.map(::numberKey).toSet()
+        }.take(3)
     }
+
+    internal fun numberKey(number: ContactNumber): String =
+        number.canonical.ifBlank { number.number.filter { it.isDigit() || it in "+*#,;" } }
+
+    internal fun callChoices(ranked: List<ScoredContact>): List<ScoredContact> =
+        ranked.flatMap { entry ->
+            entry.contact.numbers.sortedBy { it.type != "mobile" }.map {
+                entry.copy(contact = entry.contact.copy(numbers = listOf(it)))
+            }
+        }.distinctBy { entry ->
+            normalize(entry.contact.name) to numberKey(entry.contact.numbers.single())
+        }.take(3)
 
     internal fun chooseCallContact(reply: String, choices: List<ScoredContact>): ScoredContact? {
         val query = normalize(reply).removePrefix("option ")
@@ -55,6 +72,12 @@ object ContactMatcher {
             "1", "one", "first" -> return choices.getOrNull(0)
             "2", "two", "second" -> return choices.getOrNull(1)
             "3", "three", "third" -> return choices.getOrNull(2)
+        }
+        val ending = Regex("""(?:ending in )?(\d{4})""").matchEntire(query)?.groupValues?.get(1)
+        if (ending != null) {
+            return choices.singleOrNull {
+                preferredNumber(it.contact)?.number?.filter(Char::isDigit)?.endsWith(ending) == true
+            }
         }
         val exact = choices.filter { normalize(it.contact.name) == query }
         if (exact.isNotEmpty()) return exact.singleOrNull()
@@ -149,23 +172,30 @@ class ContactResolver(private val context: Context) {
 
     private fun queryContacts(): List<Contact> {
         val nicknamesByContactId = queryNicknames()
-        val projection = arrayOf(Phone.CONTACT_ID, Phone.DISPLAY_NAME, Phone.NUMBER, Phone.TYPE)
+        val projection = arrayOf(Phone.CONTACT_ID, Phone.DISPLAY_NAME, Phone.NUMBER, Phone.TYPE, Phone.NORMALIZED_NUMBER)
+        val country = runCatching { context.getSystemService(TelephonyManager::class.java)?.simCountryIso }
+            .getOrNull().orEmpty().ifBlank { Locale.getDefault().country }.uppercase(Locale.ROOT)
         val byId = LinkedHashMap<Long, Pair<String, MutableList<ContactNumber>>>()
         context.contentResolver.query(Phone.CONTENT_URI, projection, null, null, null)?.use { cursor ->
             val idIdx = cursor.getColumnIndex(Phone.CONTACT_ID)
             val nameIdx = cursor.getColumnIndex(Phone.DISPLAY_NAME)
             val numberIdx = cursor.getColumnIndex(Phone.NUMBER)
             val typeIdx = cursor.getColumnIndex(Phone.TYPE)
+            val normalizedIdx = cursor.getColumnIndex(Phone.NORMALIZED_NUMBER)
             while (cursor.moveToNext()) {
                 val contactId = if (idIdx >= 0) cursor.getLong(idIdx) else -1L
                 val name = cursor.getString(nameIdx)?.trim().orEmpty()
                 val number = cursor.getString(numberIdx)?.trim().orEmpty()
                 if (name.isEmpty() || number.isEmpty()) continue
                 val type = typeLabel(cursor.getInt(typeIdx))
+                val canonical = cursor.getString(normalizedIdx).orEmpty().ifBlank {
+                    PhoneNumberUtils.formatNumberToE164(number, country).orEmpty()
+                }
+                val contactNumber = ContactNumber(number, type, canonical)
                 val key = if (contactId >= 0L) contactId else name.hashCode().toLong()
                 val entry = byId.getOrPut(key) { name to mutableListOf() }
-                if (entry.second.none { it.number == number }) {
-                    entry.second.add(ContactNumber(number, type))
+                if (entry.second.none { ContactMatcher.numberKey(it) == ContactMatcher.numberKey(contactNumber) }) {
+                    entry.second.add(contactNumber)
                 }
             }
         }

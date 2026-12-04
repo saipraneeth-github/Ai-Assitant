@@ -1,33 +1,35 @@
 package com.example.myassistant.service
 
+import android.app.AlarmManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.example.myassistant.data.AppDatabase
+import com.example.myassistant.nlu.ReminderParser
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
- * Re-schedules pending reminders after the phone reboots (alarms are cleared on reboot).
- * Reminders whose time passed while the phone was off are marked fired (v1 behavior).
+ * Re-arms persisted reminders after reboot, package replacement, or an exact-alarm grant.
  */
 class BootReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+        if (intent.action !in setOf(
+                Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED,
+                AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED,
+            )
+        ) return
         val pending = goAsync()
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 val dao = AppDatabase.get(context).reminderDao()
                 val now = System.currentTimeMillis()
                 for (reminder in dao.pending()) {
-                    if (reminder.triggerAt > now) {
-                        ReminderScheduler.schedule(context, reminder.id, reminder.text, reminder.triggerAt)
-                    } else {
-                        dao.markFired(reminder.id)
-                    }
+                    if (ReminderParser.missingTask(reminder.text)) continue
+                    ReminderScheduler.scheduleDelivery(context, reminder.id, reminder.triggerAt, maxOf(reminder.triggerAt, now + 2_000))
                 }
             } finally {
                 pending.finish()

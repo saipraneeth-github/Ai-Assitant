@@ -1,5 +1,6 @@
 package com.example.myassistant.skills
 
+import android.app.KeyguardManager
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -11,6 +12,7 @@ import android.media.AudioManager
 import android.os.Build
 import com.example.myassistant.core.AnswerOrigin
 import com.example.myassistant.core.AssistantResponse
+import com.example.myassistant.core.Confirm
 import com.example.myassistant.core.LlmEngine
 import com.example.myassistant.core.Match
 import com.example.myassistant.core.Skill
@@ -127,22 +129,19 @@ class DeviceSkill(private val llm: LlmEngine? = null) : Skill {
             compareByDescending<Pair<InstalledApp, Float>> { it.second }.thenBy { it.first.displayLabel.length },
         )
 
-        val directHit = when {
-            scored.isEmpty() -> null
-            scored.first().second >= 0.90f -> scored.first().first
-            scored.size == 1 && scored.first().second >= 0.55f -> scored.first().first
-            else -> null
+        val exact = installed.filter {
+            normalizeAppLabel(it.activityLabel) == query || normalizeAppLabel(it.appLabel) == query ||
+                it.packageName.equals(appName, ignoreCase = true)
         }
+        if (exact.size == 1) return launchApp(context, pm, exact.single())
 
-        if (directHit != null) {
-            return launchApp(context, pm, directHit)
-        }
-
-        // Stage 2: Let on-device Gemma pick the best installed app semantically (e.g. "my music player",
-        // "Tune" -> InnerTune/ViTune, "cab app" -> Uber/Rapido) from the live installed app list.
-        val aiPick = resolveWithGemma(appName, installed)
-        if (aiPick != null) {
-            return launchApp(context, pm, aiPick)
+        if (exact.isEmpty()) {
+            if (query == "whatsapp" || query == "whatsappbusiness") {
+                return AssistantResponse("I couldn't find $appName on this phone.")
+            }
+            val proposed = scored.singleOrNull()?.first ?: if (scored.isEmpty()) resolveWithGemma(appName, installed) else null
+            if (proposed != null) return AssistantResponse("Did you mean ${proposed.displayLabel}?",
+                pending = Confirm(onYes = { launchApp(context, pm, proposed) }))
         }
 
         if (scored.size > 1) {
@@ -183,6 +182,9 @@ class DeviceSkill(private val llm: LlmEngine? = null) : Skill {
     }
 
     private fun launchApp(context: Context, pm: PackageManager, app: InstalledApp): AssistantResponse {
+        if (context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == true) {
+            return AssistantResponse("Unlock your phone to open ${app.displayLabel}.", origin = AnswerOrigin.LOCAL)
+        }
         val pkg = app.packageName
         val launchIntent = pm.getLaunchIntentForPackage(pkg)
             ?: Intent(Intent.ACTION_MAIN)

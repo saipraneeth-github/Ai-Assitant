@@ -273,5 +273,6 @@ internal fun looksLikeCapture(text: String): Boolean {
     val match = Regex("""^(.+?)\s+remind me\s+(.+)$""").find(text) ?: return false
     val statement = match.groupValues[1].trim().removePrefix("note that ").removePrefix("note ").trim()
     return statement.length >= 8 && statement.split(Regex("\\s+")).size >= 3 &&
+        !Regex("""^(?:i (?:told|asked) you|did i|did you|why|what|when)\b""").containsMatchIn(statement) &&
         !Regex("""^(?:set|start|call|text|send|open|play|navigate|delete|timer|alarm|remind)\b""").containsMatchIn(statement)
 }

@@ -75,6 +75,18 @@ class SpeechSessionTest {
     }
 
     @Test
+    fun interpreter_returns_its_first_final_without_opening_a_second_microphone_session() = runTest {
+        val recognizer = FakeRecognizer(stitch = false)
+        val turn = async { recognizer.session.listen(confirmation = false) }
+        runCurrent()
+        recognizer.arms.single().emit(RecognitionEvent.Final("one sentence"))
+        runCurrent()
+        assertEquals(SttResult.Text("one sentence"), turn.await())
+        assertEquals(1, recognizer.arms.size)
+        assertEquals(0, recognizer.active)
+    }
+
+    @Test
     fun confirmation_waits_for_a_final_and_does_not_open_a_stitch_segment() = runTest {
         val recognizer = FakeRecognizer()
         val turn = async { recognizer.session.listen(confirmation = true) }
@@ -176,12 +188,12 @@ class SpeechSessionTest {
 
     private class Arm(val emit: (RecognitionEvent) -> Boolean)
 
-    private class FakeRecognizer {
+    private class FakeRecognizer(stitch: Boolean = true) {
         val arms = mutableListOf<Arm>()
         var active = 0
             private set
 
-        val session = SpeechSession {
+        val session = SpeechSession(stitch) {
             callbackFlow {
                 assertEquals(0, active)
                 active++

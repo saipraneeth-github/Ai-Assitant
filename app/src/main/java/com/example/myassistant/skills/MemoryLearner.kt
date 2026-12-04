@@ -1,14 +1,20 @@
 package com.example.myassistant.skills
 
+import com.example.myassistant.core.LlmEngine
 import com.example.myassistant.data.PersonalMemoryStore
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Lightweight, privacy-safe post-chat learner that extracts durable personal facts and preferences
- * from user messages and appends them (deduplicated) into `files/memory.md`.
- *
- * Runs locally without blocking the response and skips transient commands, passwords, or secrets.
+ * Continual personal memory learner (`files/memory.md`).
+ * 1. Instant deterministic extraction for explicit personal statements ("I live in...", "I prefer...").
+ * 2. Background on-device Gemma reflection (only when Gemma is already loaded in RAM) to capture
+ *    subtle personal preferences, projects, and goals that regexes miss—making the AI smarter over
+ *    time without slowing down replies or leaking sensitive credentials.
  */
-internal class MemoryLearner(private val store: PersonalMemoryStore) {
+internal class MemoryLearner(
+    private val store: PersonalMemoryStore,
+    private val llm: LlmEngine? = null,
+) {
 
     suspend fun learnFromUserMessage(rawMessage: String): Boolean {
         val text = rawMessage.trim().replace(Regex("\\s+"), " ")
@@ -16,8 +22,30 @@ internal class MemoryLearner(private val store: PersonalMemoryStore) {
         if (text.endsWith("?")) return false
         if (sensitivePattern.containsMatchIn(text)) return false
 
-        val candidate = extractFact(text) ?: return false
-        return store.rememberIfNew(candidate)
+        val deterministic = extractFact(text)
+        if (deterministic != null) {
+            return store.rememberIfNew(deterministic)
+        }
+
+        // Only run background LLM reflection when Gemma is already loaded and the message sounds personal.
+        val engine = llm ?: return false
+        if (!engine.isLoaded || !personalSignal.containsMatchIn(text)) return false
+
+        val prompt = """
+            Extract AT MOST ONE short, enduring personal fact or preference about the user from this message (e.g. "Prefers concise answers", "Building an Android voice assistant", "Lives in Hyderabad").
+            Ignore temporary commands, questions, passwords, or small talk.
+            If there is no lasting personal fact to remember, reply with ONLY: NONE
+
+            Message: $text
+            Fact:
+        """.trimIndent()
+        val raw = runCatching {
+            withTimeoutOrNull(6_000L) { engine.generate(prompt, maxTokens = 40) }
+        }.getOrNull()?.lineSequence()?.firstOrNull()?.trim()?.trim('-', '*', '"', ' ') ?: return false
+        if (raw.isBlank() || raw.equals("NONE", ignoreCase = true) || sensitivePattern.containsMatchIn(raw)) {
+            return false
+        }
+        return store.rememberIfNew(raw)
     }
 
     private fun extractFact(text: String): String? {
@@ -36,6 +64,10 @@ internal class MemoryLearner(private val store: PersonalMemoryStore) {
     private companion object {
         val sensitivePattern = Regex(
             """\b(?:password|passcode|pin|otp|cvv|card number|ssn|aadhaar|pan number|secret key|api key)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+        val personalSignal = Regex(
+            """\b(?:i'm|i am|my |i work|i study|i prefer|i like|i love|i hate|i usually|i always|i never|remind me|my project|my goal)\b""",
             RegexOption.IGNORE_CASE,
         )
 

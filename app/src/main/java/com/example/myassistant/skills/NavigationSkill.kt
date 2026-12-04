@@ -21,8 +21,8 @@ class NavigationSkill(
     override val id = "navigate"
 
     override fun match(utterance: Utterance): Match? {
-        val destination = NavigationParser.parse(utterance.text) ?: return null
-        return Match(1.0f, mapOf("destination" to destination))
+        val request = NavigationParser.command(utterance.raw) ?: return null
+        return Match(1.0f, mapOf("destination" to request.destination, "app" to request.app))
     }
 
     override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match): AssistantResponse {
@@ -37,8 +37,21 @@ class NavigationSkill(
         }
         val encoded = Uri.encode(destination)
         val flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        val app = match.slots["app"].orEmpty()
+        val pkg = when {
+            app.isBlank() -> null
+            app.equals("Maps", true) || app.equals("Google Maps", true) -> "com.google.android.apps.maps"
+            else -> {
+                val matches = findLaunchableApps(ctx.appContext, app)
+                if (matches.size != 1) return AssistantResponse(
+                    if (matches.isEmpty()) "I couldn't find $app on this phone." else "More than one app matches $app.",
+                )
+                matches.single().packageName
+            }
+        }
 
         val navigation = Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=$encoded")).addFlags(flags)
+            .setPackage(pkg)
         try {
             ctx.appContext.startActivity(navigation)
             return AssistantResponse("Starting navigation to $destination.")
@@ -46,7 +59,7 @@ class NavigationSkill(
             // Google Maps not installed — fall back to a generic geo search.
         }
 
-        val geo = Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$encoded")).addFlags(flags)
+        val geo = Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$encoded")).addFlags(flags).setPackage(pkg)
         return try {
             ctx.appContext.startActivity(geo)
             AssistantResponse("Opening maps for $destination.")

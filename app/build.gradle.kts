@@ -31,6 +31,9 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        if (providers.gradleProperty("arm64Only").orNull == "true") {
+            ndk.abiFilters += "arm64-v8a"
+        }
     }
 
     buildTypes {
@@ -113,6 +116,7 @@ dependencies {
 
     implementation(libs.datastore.preferences)
     implementation(libs.litert.lm)
+    implementation(libs.onnx.runtime)
     implementation(libs.okhttp)
     implementation(libs.jsoup)
     implementation(libs.readability4j)

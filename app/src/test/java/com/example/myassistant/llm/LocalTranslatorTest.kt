@@ -35,6 +35,14 @@ class LocalTranslatorTest {
         assertEquals(Translation.Ok("నమస్కారం"), result)
     }
 
+    @Test fun odia_uses_its_android_locale_and_names_the_script_in_the_prompt() {
+        val odia = InterpreterLanguage.ODIA
+        assertEquals("or-IN", odia.tag)
+        val prompt = translator().prompt("How much is the ticket?", InterpreterLanguage.ENGLISH, odia)
+        assertTrue(prompt.contains("Translate from English to Odia (Oriya, ଓଡ଼ିଆ)"))
+        assertTrue(prompt.contains("Odia translation in its native script"))
+    }
+
     @Test fun same_language_returns_the_source_unchanged() = runTest {
         val result = translator().translate("Hello", InterpreterLanguage.ENGLISH, InterpreterLanguage.ENGLISH)
         assertEquals(Translation.Ok("Hello"), result)

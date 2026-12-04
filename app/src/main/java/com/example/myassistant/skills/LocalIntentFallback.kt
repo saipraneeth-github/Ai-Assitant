@@ -10,6 +10,7 @@ import com.example.myassistant.core.SkillContext
 import com.example.myassistant.core.Utterance
 import com.example.myassistant.nlu.IntentProposal
 import com.example.myassistant.nlu.ReminderClock
+import com.example.myassistant.nlu.ReminderParser
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
@@ -29,6 +30,7 @@ internal class LocalIntentFallback(
     private val onContextCleared: () -> Unit = {},
 ) {
     private val recent = ArrayDeque<String>()
+    private val refinement = IntentRefinement(llm)
     private val registry = LocalToolRegistry(
         LocalTool(
             name = "set_timer",
@@ -37,7 +39,8 @@ internal class LocalIntentFallback(
             keywords = setOf("timer", "countdown", "minutes", "seconds", "hours", "wake"),
             example = """Give me five minutes to stretch → {"intent":"set_timer","duration":"five minutes"}""",
             decode = { IntentProposal.Timer(it.slot("duration")) },
-            handler = ::handleTimer,
+            verify = { utterance, proposal -> validTimer(normalize(utterance.raw), proposal) },
+            handler = { ctx, utterance, _, proposal -> handleTimer(ctx, utterance, proposal) },
         ),
         LocalTool(
             name = "reminder",
@@ -49,7 +52,8 @@ internal class LocalIntentFallback(
                 json.slot("text")?.takeIf { it.length in 1..160 }
                     ?.let { IntentProposal.Reminder(it, json.slot("time")) }
             },
-            handler = ::handleReminder,
+            verify = { utterance, proposal -> validReminder(normalize(utterance.raw), proposal) },
+            handler = { ctx, utterance, _, proposal -> handleReminder(ctx, utterance, proposal) },
         ),
         *additionalTools.toTypedArray(),
         policies = policies,
@@ -75,9 +79,8 @@ internal class LocalIntentFallback(
         val allowed = tools.mapTo(mutableSetOf()) { it.name }
         val prompt = gemmaToolPrompt(tools, recent.toList(), utterance.raw) + if (allowQuestion)
             "\nIf one detail is missing use {\"intent\":\"clarify\",\"question\":\"...\"}." else "\nDo not ask another question."
-        fun prepareQuestion(output: String): (suspend () -> AssistantResponse?)? {
+        fun prepareQuestion(json: JSONObject): (suspend () -> AssistantResponse?)? {
             if (!allowQuestion) return null
-            val json = com.example.myassistant.nlu.IntentProposalParser.parse(output) ?: return null
             if (json.opt("intent") != "clarify" || json.length() != 2) return null
             val question = (json.opt("question") as? String)?.trim()?.takeIf {
                 it.length in 3..160 && it.endsWith('?') && it.none(Char::isISOControl)
@@ -92,10 +95,8 @@ internal class LocalIntentFallback(
         }
         val action = try {
             withTimeoutOrNull(if (llm.isLoaded) 45_000L else 120_000L) {
-                val first = llm.generate(prompt, maxTokens = 128)
-                prepareQuestion(first) ?: registry.prepare(first, ctx, utterance, request, allowed) ?: run {
-                    val retry = llm.generate("$prompt\nFormat retry. Return only one allowed JSON object.", maxTokens = 128)
-                    prepareQuestion(retry) ?: registry.prepare(retry, ctx, utterance, request, allowed)
+                refinement.prepare(prompt) { proposal ->
+                    prepareQuestion(proposal) ?: registry.prepare(proposal, ctx, utterance, request, allowed)
                 }
             }
         } catch (_: LlmException) {
@@ -107,29 +108,42 @@ internal class LocalIntentFallback(
         return response
     }
 
+    private fun validTimer(request: String, proposal: IntentProposal.Timer): Boolean {
+        if (!timerRequest.containsMatchIn(request) || negativeTimerWords.containsMatchIn(request)) return false
+        val duration = proposal.duration ?: return true
+        val seconds = timerSeconds(duration) ?: return false
+        return containsSlot(request, duration) && seconds == DurationParser.parseSeconds(request)
+    }
+
+    private fun validReminder(request: String, proposal: IntentProposal.Reminder): Boolean {
+        val task = proposal.text
+        if (!reminderRequest.containsMatchIn(request) || ReminderParser.missingTask(task) ||
+            !containsSlot(request, task)
+        ) return false
+        val time = proposal.time ?: return true
+        val outsideTask = (" $request ").replace(" ${normalize(task)} ", " ")
+        if (!containsSlot(outsideTask, time)) return false
+        val remainder = outsideTask.replace(" ${normalize(time)} ", " ")
+        if (calendarWords.containsMatchIn(remainder)) return false
+        val normalizedTime = normalize(time)
+        return if (normalizedTime.startsWith("in ")) {
+            timerSeconds(normalizedTime.removePrefix("in ")) != null
+        } else ReminderClock.parse(normalizedTime) != null
+    }
+
     private suspend fun handleTimer(
-        ctx: SkillContext, utterance: Utterance, request: String, proposal: IntentProposal.Timer,
+        ctx: SkillContext, utterance: Utterance, proposal: IntentProposal.Timer,
     ): AssistantResponse? {
-        if (!timerRequest.containsMatchIn(request) || negativeTimerWords.containsMatchIn(request)) return null
         val duration = proposal.duration ?: return askDuration(ctx, utterance)
-        if (!containsSlot(request, duration)) return null
         val seconds = timerSeconds(duration) ?: return null
-        if (seconds != DurationParser.parseSeconds(request)) return null
         return startTimer(ctx, utterance, seconds)
     }
 
     private suspend fun handleReminder(
-        ctx: SkillContext, utterance: Utterance, request: String, proposal: IntentProposal.Reminder,
+        ctx: SkillContext, utterance: Utterance, proposal: IntentProposal.Reminder,
     ): AssistantResponse? {
-        if (!reminderRequest.containsMatchIn(request)) return null
-        val task = proposal.text
-        if (!containsSlot(request, task)) return null
-        val time = proposal.time ?: return askReminderTime(ctx, utterance, task)
-        val outsideTask = (" $request ").replace(" ${normalize(task)} ", " ")
-        if (!containsSlot(outsideTask, time)) return null
-        val remainder = outsideTask.replace(" ${normalize(time)} ", " ")
-        if (calendarWords.containsMatchIn(remainder)) return null
-        return scheduleReminder(ctx, utterance, task, time)
+        val time = proposal.time ?: return askReminderTime(ctx, utterance, proposal.text)
+        return scheduleReminder(ctx, utterance, proposal.text, time)
     }
 
     private fun timerSeconds(duration: String): Int? =

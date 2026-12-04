@@ -54,7 +54,11 @@ import com.example.myassistant.skills.WriteAssistSkill
 import com.example.myassistant.skills.additionalAssistantTools
 import com.example.myassistant.skills.looksLikeCapture
 import com.example.myassistant.voice.AndroidSttEngine
+import com.example.myassistant.voice.EnglishCommandSpeechRecognizer
+import com.example.myassistant.service.VoiceForegroundService
 import com.example.myassistant.voice.AndroidTtsEngine
+import com.example.myassistant.voice.IndicSpeechRecognizer
+import com.example.myassistant.voice.IndicVoiceEngine
 import com.example.myassistant.voice.AudioSessionManager
 import com.example.myassistant.web.BraveSearch
 import com.example.myassistant.web.ConnectivityChecker
@@ -96,11 +100,19 @@ class AppContainer(application: Context) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     val database: AppDatabase = AppDatabase.get(appContext)
+    internal var openDueReminder: ((com.example.myassistant.data.ReminderEntity) -> Boolean)? = null
     internal val toolPolicyStore: ToolPolicyStore = ToolPolicyStore(database.toolPolicyDao())
     private fun guarded(skill: Skill): Skill = PolicyEnforcedSkill(skill, toolPolicyStore)
     val settings: SettingsStore = SettingsStore(appContext)
-    val stt: AndroidSttEngine = AndroidSttEngine(appContext) { settings.speechPreferences.first().locale() }
+    internal val indicSpeechRecognition = IndicSpeechRecognizer(appContext)
+    internal val englishCommandSpeechRecognition = EnglishCommandSpeechRecognizer(appContext)
+    val stt: AndroidSttEngine = AndroidSttEngine(appContext, localSpeech = { locale, onRms ->
+        val language = locale.language
+        if (indicSpeechRecognition.isInstalled(language)) indicSpeechRecognition.listen(language, onRms) else null
+    }, englishCommandSpeech = englishCommandSpeechRecognition::listen,
+        stitchDictation = { settings.speechPreferences.first().stitchDictation }) { settings.speechPreferences.first().locale() }
     internal val voicePlayback = AndroidTtsEngine(appContext) { settings.speechPreferences.first() }
+    internal val indicVoicePlayback = IndicVoiceEngine(appContext.filesDir.resolve("voices"))
     val tts: TtsEngine = voicePlayback
 
     /** Local, app-private persistent multi-session chat history. */
@@ -228,7 +240,7 @@ class AppContainer(application: Context) {
     }
 
     val personalMemoryStore = PersonalMemoryStore(appContext.filesDir)
-    private val memoryLearner = MemoryLearner(personalMemoryStore)
+    private val memoryLearner = MemoryLearner(personalMemoryStore, modelManager.llm)
     private val modelInstalled = { modelManager.isInstalled(modelManager.active) }
     private val captureSkill = CaptureSkill(modelManager.llm, guardedNotes, guardedReminder, modelInstalled)
     private val personalSearchSkill = PersonalSearchSkill(
@@ -253,11 +265,14 @@ class AppContainer(application: Context) {
 
     // Order matters: specific skills before the web catch-all (ARCHITECTURE §7).
     val skills: List<Skill> = listOf(
+        guarded(com.example.myassistant.skills.ReminderStatusSkill(database.reminderDao())),
         guarded(CapabilitySkill(contactResolver)),
+        guarded(com.example.myassistant.skills.ActivityPatternsSkill({ database.actionLogDao().latest(256) })),
         guarded(captureSkill),
         guardedTimer,
         guarded(AlarmSkill()),
         guardedReminder,
+        guarded(com.example.myassistant.skills.CalendarSkill()),
         guardedNotes,
         guarded(UndoSkill(database)),
         guarded(PersonalMemorySkill(personalMemoryStore)),
@@ -268,13 +283,13 @@ class AppContainer(application: Context) {
         guarded(WhatsAppSkill(contactResolver::resolve)),
         guarded(WhatsAppReplySkill()),
         guarded(NotificationSkill()),
+        guarded(mediaSkill),
         guardedDevice,
         guarded(BriefingSkill(database.reminderDao(), database.noteDao(), database.listItemDao(), weatherSkill) { settings.homeCity.first() }),
         guarded(routineSkill),
         guarded(UnitConvertSkill()),
-        guarded(CallSkill(contactResolver)),
+        guarded(CallSkill(contactResolver, modelManager.llm)),
         guardedSms,
-        guarded(mediaSkill),
         guarded(CalculatorSkill(modelManager.llm, toolPolicyStore)),
         guarded(ClipboardSummarizeSkill(privatePipeline, isFocused = { clipboardFocused })),
         guarded(writeAssistSkill),
@@ -288,6 +303,7 @@ class AppContainer(application: Context) {
         lookupsEnabled = ::lookupsEnabled,
         lookup = webSkill::offerLookup,
         personalMemories = personalMemoryStore::all,
+        upcomingReminders = { database.reminderDao().pending().take(6).map { it.text } },
         homeCity = { settings.homeCity.first() },
         assistantName = { settings.assistantName.first() },
         onStreamUpdate = { streamSink(it) },
@@ -303,8 +319,19 @@ class AppContainer(application: Context) {
         skills,
         localFallback = localIntentFallback::handle,
         offlineAnswer = offlineAnswer::answer,
-        isCombinedSearch = WhatsAppParser::isCombinedSearch,
+        isCombinedSearch = { request ->
+            WhatsAppParser.isCombinedSearch(request) ||
+                com.example.myassistant.nlu.MediaParser.isAppHandoff(request) ||
+                com.example.myassistant.nlu.NavigationParser.isAppHandoff(request)
+        },
         isCapture = ::looksLikeCapture,
+        corrections = com.example.myassistant.core.CommandCorrections(settings::commandCorrections, settings::updateCorrection),
+        onFailure = { reason ->
+            database.actionLogDao().insert(com.example.myassistant.data.ActionLogEntity(
+                opType = reason, timestampMs = System.currentTimeMillis(),
+                outcome = com.example.myassistant.data.ActionLogEntity.OUTCOME_FAILED,
+            ))
+        },
         onTurnCompleted = { userText, response ->
             if (response.origin != com.example.myassistant.core.AnswerOrigin.GEMMA) {
                 val summary = buildString {
@@ -319,6 +346,7 @@ class AppContainer(application: Context) {
         },
     )
     val orchestrator = Orchestrator(stt, tts, router, skillContext, scope, audioSession).also { orch ->
+        orch.onVoicePhase = VoiceForegroundService::transitionTo
         streamSink = orch::updateStreamingResponse
     }
 

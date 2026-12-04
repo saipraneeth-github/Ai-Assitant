@@ -1,6 +1,6 @@
 package com.example.myassistant.nlu
 
-enum class MediaAction { NEXT, PREVIOUS, PAUSE, RESUME, SEARCH }
+enum class MediaAction { NEXT, PREVIOUS, PAUSE, RESUME, PLAY, SEARCH }
 
 data class MediaCommand(val action: MediaAction, val query: String = "", val appName: String = "")
 
@@ -11,12 +11,27 @@ object MediaParser {
     )
     private val previous = Regex("""(?:previous (?:song|track)|go back (?:a|one) (?:song|track))""", RegexOption.IGNORE_CASE)
     private val pause = Regex("""pause(?: (?:the )?(?:music|playback|song))?""", RegexOption.IGNORE_CASE)
-    private val resume = Regex("""(?:resume(?: (?:the )?(?:music|playback|song))?|(?:continue|play) (?:the )?music)""", RegexOption.IGNORE_CASE)
+    private val resume = Regex("""(?:resume(?: (?:the )?(?:music|playback|song))?|continue (?:the )?music)""", RegexOption.IGNORE_CASE)
+    private val anyMusic = Regex("""(?:(?:some|the|any) )?music""", RegexOption.IGNORE_CASE)
+    private val politePrefix = Regex("""^(?:(?:please|could you|can you|would you) )+""", RegexOption.IGNORE_CASE)
     private val play = Regex("""play(?: (.+))?""", RegexOption.IGNORE_CASE)
     private val namedApp = Regex("""(.+?) (?:in app (.+)|(?:on|in) (Spotify|YouTube Music|Apple Music|Amazon Music|Deezer|Tidal))""", RegexOption.IGNORE_CASE)
+    private val openAndPlay = Regex("""(?:open|launch) (?:the app )?(.+?) (?:and (?:then )?|then )play(?: (.+))?""", RegexOption.IGNORE_CASE)
+    private val songPrefix = Regex("""^(?:the )?(?:song|track)(?: called| named)? (?=\S)""", RegexOption.IGNORE_CASE)
+
+    internal fun isAppHandoff(text: String): Boolean = openAndPlay.matches(clean(text))
+
+    private fun clean(text: String): String = text.trim().trimEnd('?', '!', '.').trim()
+        .replace(Regex("""\s+"""), " ").replaceFirst(politePrefix, "")
 
     fun parse(text: String): MediaCommand? {
-        val command = text.trim().trimEnd('?', '!', '.').trim().replace(Regex("""\s+"""), " ")
+        val command = clean(text)
+        openAndPlay.matchEntire(command)?.let {
+            val query = it.groupValues[2].replaceFirst(songPrefix, "")
+            val app = it.groupValues[1]
+            return if (query.isEmpty() || anyMusic.matches(query)) MediaCommand(MediaAction.PLAY, appName = app)
+            else MediaCommand(MediaAction.SEARCH, query, app)
+        }
         return when {
             next.matches(command) -> MediaCommand(MediaAction.NEXT)
             previous.matches(command) -> MediaCommand(MediaAction.PREVIOUS)
@@ -24,9 +39,11 @@ object MediaParser {
             resume.matches(command) -> MediaCommand(MediaAction.RESUME)
             else -> {
                 val query = play.matchEntire(command)?.groupValues?.get(1) ?: return null
-                val target = namedApp.matchEntire(query) ?: return MediaCommand(MediaAction.SEARCH, query)
-                val app = target.groupValues[2].ifEmpty { target.groupValues[3] }
-                MediaCommand(MediaAction.SEARCH, target.groupValues[1], app)
+                val target = namedApp.matchEntire(query)
+                val content = (target?.groupValues?.get(1) ?: query).replaceFirst(songPrefix, "")
+                val app = target?.let { it.groupValues[2].ifEmpty { it.groupValues[3] } }.orEmpty()
+                if (anyMusic.matches(content)) MediaCommand(MediaAction.PLAY, appName = app)
+                else MediaCommand(MediaAction.SEARCH, content, app)
             }
         }
     }

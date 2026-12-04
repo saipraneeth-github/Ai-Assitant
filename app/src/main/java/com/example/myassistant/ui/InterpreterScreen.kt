@@ -62,7 +62,7 @@ import com.example.myassistant.llm.InterpreterLanguage
  * - Top half: Sender language (with optional 180-degree flip for across-the-table conversations).
  * - Center divider bar: Back, Swap languages, Flip top half, live phase status, Clear/Stop.
  * - Bottom half: Receiver language.
- * Powered directly by on-device Gemma—no Android language packs required.
+ * Gemma translates text locally. Android supplies offline recognition and voices.
  */
 @Composable
 fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () -> Unit) {

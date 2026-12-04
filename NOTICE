@@ -2,8 +2,8 @@ MyAssistant
 Copyright 2026 the MyAssistant owner.
 
 This product includes third-party software. Versions are tracked in gradle/libs.versions.toml.
-Licenses below were verified against each project's repository/README on 2026-11-28; re-check when
-bumping. The coverage checklist at the bottom maps EVERY catalog entry to a license section.
+Licenses below were verified against the linked project sources. Re-check when changing versions.
+The coverage checklist at the bottom maps every catalog entry to a license section.
 
 ================================================================================
 Apache License 2.0  (shipped in the app)
@@ -35,6 +35,25 @@ MIT License  (shipped in the app)
 - Jsoup
   Copyright (c) Jonathan Hedley. Licensed under the MIT License.
   https://jsoup.org/license
+- ONNX Runtime for Android 1.24.3
+  Copyright (c) Microsoft Corporation. Licensed under the MIT License.
+  https://central.sonatype.com/artifact/com.microsoft.onnxruntime/onnxruntime-android/1.24.3
+- The optional Hey Echo pack uses the openWakeWord feature extractor. Its shared audio
+  embedding backbone is based on Google's TF Hub speech embedding model (Apache 2.0).
+  The installer creates pronunciation examples from Windows' offline voices.
+  https://github.com/dscripka/openWakeWord#model-architecture
+- The English wake-command pack uses Moonshine Tiny and the ONNX Community conversion
+  (both MIT). The weights are installed separately from the APK.
+  https://huggingface.co/moonshine-ai/moonshine-tiny
+  https://huggingface.co/onnx-community/moonshine-tiny-ONNX
+- Portions of the local voice inference code are based on Indic Tiny TTS by Sulabh Katiyar (MIT).
+  https://huggingface.co/sulabhkatiyar/indic-tiny-tts-odia/blob/main/LICENSE.md
+- The optional Odia and Telugu recognition packs use the AI4Bharat IndicConformer models (MIT),
+  converted to ONNX by OpenVoiceOS, and the ONNX ASR 0.12.0 NeMo audio preprocessing graph
+  by Ilya Stupakov (MIT). The setup script fetches the files separately from the APK.
+  https://huggingface.co/OpenVoiceOS/ai4bharat-indicconformer-or-onnx
+  https://huggingface.co/OpenVoiceOS/ai4bharat-indicconformer-te-onnx
+  https://github.com/istupakov/onnx-asr/blob/main/LICENSE
 
 ================================================================================
 Build-time only  (not shipped in the APK)
@@ -72,6 +91,10 @@ Side-loaded model  (NOT redistributed by this app)
   or this repository. It is governed by the Gemma Terms of Use, not the app's license. The owner is
   responsible for accepting those terms. https://ai.google.dev/gemma/terms
   LiteRT-LM community model releases: https://huggingface.co/litert-community
+- Indic Tiny TTS by Sulabh Katiyar. The setup script stages publisher-provided model files in
+  app-private storage and includes each pack's original LICENSE.md. Acoustic models are CC BY 4.0.
+  The Vocos vocoder is MIT. See the model cards for dataset attribution, including AI4Bharat Rasa.
+  https://huggingface.co/sulabhkatiyar/indic-tiny-tts-odia
 
 --------------------------------------------------------------------------------
 Full license texts: Apache-2.0 (https://www.apache.org/licenses/LICENSE-2.0),
@@ -85,10 +108,15 @@ https://en.wikipedia.org/wiki/Wikipedia:Copyrights
 Note: GPL-licensed reference projects (e.g. Stypox/dicio-android) were studied for architecture
 ideas only; no GPL code is copied into this app.
 
+Google Research Harness² (Apache-2.0) is the design reference for Nova's Kotlin intent refinement.
+The Android app implements the task-level pattern using its own code.
+https://github.com/google-research/harness2
+
 ================================================================================
 Coverage checklist — every gradle/libs.versions.toml [libraries] entry
 ================================================================================
 litert-lm ............................ Apache-2.0 (shipped)
+onnx-runtime ......................... MIT (shipped)
 androidx-core-ktx .................... Apache-2.0 (shipped)
 androidx-lifecycle-runtime ........... Apache-2.0 (shipped)
 androidx-lifecycle-viewmodel-compose . Apache-2.0 (shipped)

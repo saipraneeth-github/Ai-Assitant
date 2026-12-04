@@ -88,15 +88,19 @@ private fun toMillis(value: String, zone: ZoneId): Long? {
     return time.toInstant(offset).toEpochMilli()
 }
 
-private fun openCalendar(ctx: SkillContext, draft: CalendarDraft): AssistantResponse {
-    val intent = Intent(Intent.ACTION_INSERT, CalendarContract.Events.CONTENT_URI)
-        .putExtra(CalendarContract.Events.TITLE, draft.title)
-        .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, draft.beginMs)
-        .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, draft.endMs)
+private fun openCalendar(ctx: SkillContext, draft: CalendarDraft): AssistantResponse =
+    openCalendarDraft(ctx, draft.title, draft.beginMs, draft.endMs)
+
+internal fun openCalendarDraft(ctx: SkillContext, title: String, beginMs: Long, endMs: Long): AssistantResponse {
+    val intent = Intent(Intent.ACTION_INSERT)
+        .setDataAndType(CalendarContract.Events.CONTENT_URI, "vnd.android.cursor.dir/event")
+        .putExtra(CalendarContract.Events.TITLE, title)
+        .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, beginMs)
+        .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, endMs)
         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     return try {
         ctx.appContext.startActivity(intent)
-        AssistantResponse("Opening the calendar draft for ${draft.title}.")
+        AssistantResponse("Opening the calendar draft for $title. Tap Save in your calendar.")
     } catch (_: ActivityNotFoundException) {
         AssistantResponse(Spoken.failed("open your calendar"))
     }

@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
@@ -35,6 +36,7 @@ class Orchestrator(
 ) {
     private val _state = MutableStateFlow(AssistantState.IDLE)
     val state: StateFlow<AssistantState> = _state
+    internal var onVoicePhase: (VoicePhase) -> Unit = {}
     private val _approval = MutableStateFlow<ApprovalPrompt?>(null)
     val approval: StateFlow<ApprovalPrompt?> = _approval
     private val _liveTranscript = MutableStateFlow("")
@@ -77,6 +79,14 @@ class Orchestrator(
                 runConversation()
             }
         }
+    }
+
+    internal fun onWakeWord(): Job? {
+        if (job?.isCompleted == false || _state.value != AssistantState.IDLE || _approval.value != null) return null
+        permissionAction = null
+        return scope.launch {
+            runConversation(greeting = "Hey Sai. What's on your mind? Listening.", wakeTriggered = true)
+        }.also { job = it }
     }
 
     /** A system assistant invocation starts a fresh turn after the greeting finishes. */
@@ -145,6 +155,7 @@ class Orchestrator(
             } finally {
                 _streamingResponse.value = ""
                 _state.value = AssistantState.IDLE
+                onVoicePhase(VoicePhase.IDLE_WAKEWORD)
             }
         }
     }
@@ -172,6 +183,7 @@ class Orchestrator(
             } finally {
                 _streamingResponse.value = ""
                 _state.value = AssistantState.IDLE
+                onVoicePhase(VoicePhase.IDLE_WAKEWORD)
             }
         }
     }
@@ -188,50 +200,80 @@ class Orchestrator(
             previous?.join()
             try {
                 _state.value = AssistantState.THINKING
+                onVoicePhase(VoicePhase.PROCESSING)
                 val response = when {
                     !granted -> AssistantResponse(if (permission == "android.permission.CALL_PHONE")
                         "Phone permission was not granted. The call was cancelled." else "That permission was not granted.")
                     action.requestedAt.elapsedNow() >= 45.seconds ->
                         AssistantResponse(if (permission == "android.permission.CALL_PHONE")
                             "Phone permission enabled. Ask me to call again." else "Permission enabled. Please ask again.")
-                    else -> action.run()
+                    else -> {
+                        onVoicePhase(VoicePhase.EXECUTING)
+                        action.run()
+                    }
                 }
-                _events.emit(AssistantEvent.Responded(response))
+                publishResponse(response)
                 if (response.spoken.isNotBlank()) speak(response.spoken)
             } finally {
                 _streamingResponse.value = ""
                 _state.value = AssistantState.IDLE
+                onVoicePhase(VoicePhase.IDLE_WAKEWORD)
             }
         }
     }
 
-    private suspend fun runConversation(greeting: String? = null) {
+    private suspend fun runConversation(greeting: String? = null, wakeTriggered: Boolean = false) {
         try {
-            audio?.prepare()
             if (greeting != null) {
                 _events.emit(AssistantEvent.Responded(AssistantResponse(greeting)))
                 speak(greeting)
             }
             var again = true
             var retriedConfirmation = false
+            var wakeCommand = wakeTriggered
+            var retriedWakeCommand = false
             while (again) {
                 if (confirmationExpired()) clearPending()
-                _state.value = AssistantState.LISTENING
+                onVoicePhase(VoicePhase.LISTENING_STT)
                 val isConfirming = pending is Confirm
-                val result = if (isConfirming) stt.listenForConfirmation() else listenWithTranscript()
+                val afterWake = wakeCommand && !isConfirming
+                wakeCommand = false
+                val result = try {
+                    // Keep the wake microphone route so capture can start as soon as "Listening" ends.
+                    if (!afterWake) audio?.prepare()
+                    _state.value = AssistantState.LISTENING
+                    when {
+                        isConfirming -> stt.listenForConfirmation()
+                        afterWake -> withContext(WakeCommandCapture) { listenWithTranscript() }
+                        else -> listenWithTranscript()
+                    }
+                } finally {
+                    if (!afterWake) audio?.release()
+                }
                 if (isConfirming && confirmationExpired()) {
                     clearPending()
-                    promptConfirmation("That confirmation expired. Ask again to start over.")
+                    speakPrompt("That confirmation expired. Ask again to start over.")
                     break
                 }
                 when (result) {
                     is SttResult.Failure -> {
+                        if (afterWake && (result.reason == SttFailure.NO_MATCH || result.reason == SttFailure.TIMEOUT)) {
+                            if (!retriedWakeCommand) {
+                                retriedWakeCommand = true
+                                wakeCommand = true
+                                speakPrompt("Please say that again. Listening.")
+                                continue
+                            }
+                            speakPrompt("I didn't catch a command. Say Hey Echo to try again.")
+                            clearPending()
+                            break
+                        }
                         if (pending is Confirm && !confirmationExpired()) {
                             // Never auto-cancel an active confirmation card on STT failure/timeout:
                             // retry voice once, then leave the on-screen Confirm/Cancel buttons active!
                             if (!retriedConfirmation && result.reason in retryableSpeechFailures) {
                                 retriedConfirmation = true
-                                promptConfirmation("Say yes to confirm, no to cancel, or tap a button on screen.")
+                                speakPrompt("Say yes to confirm, no to cancel, or tap a button on screen.")
                                 continue
                             }
                             again = false
@@ -254,10 +296,10 @@ class Orchestrator(
             _events.emit(AssistantEvent.PermissionNeeded(e.permission))
             speak(Spoken.needPermission("use your Bluetooth headset"))
         } finally {
-            audio?.release()
             _voiceLevel.value = 0f
             _streamingResponse.value = ""
             _state.value = AssistantState.IDLE
+            onVoicePhase(VoicePhase.IDLE_WAKEWORD)
         }
     }
 
@@ -283,24 +325,27 @@ class Orchestrator(
         clearPending()
         _streamingResponse.value = ""
         _state.value = AssistantState.THINKING
+        onVoicePhase(VoicePhase.PROCESSING)
         _events.emit(AssistantEvent.Heard(text))
         val response = try {
-            router.handle(ctx, utterance, toResume)
+            router.handle(ctx, utterance, toResume) { onVoicePhase(VoicePhase.EXECUTING) }
         } finally {
             _streamingResponse.value = ""
         }
+        val unclear = toResume is Confirm && !YesNo.isYes(utterance.text) && !YesNo.isNo(utterance.text)
+        publishResponse(response, previousConfirmation.takeIf { unclear })
+        if (voice && response.spoken.isNotBlank()) speak(response.spoken)
+        return pending != null && response.needsPermission == null
+    }
+
+    private suspend fun publishResponse(response: AssistantResponse, existingApproval: Confirmation? = null) {
         pending = response.pending
-        if (pending is Confirm) {
-            val unclear = toResume is Confirm && !YesNo.isYes(utterance.text) && !YesNo.isNo(utterance.text)
-            showApproval(previousConfirmation.takeIf { unclear } ?: Confirmation(response.display, clock.markNow()))
-        }
+        if (pending is Confirm) showApproval(existingApproval ?: Confirmation(response.display, clock.markNow()))
         _events.emit(AssistantEvent.Responded(response))
         response.needsPermission?.let { permission ->
             permissionAction = response.afterPermissionGranted?.let { PermissionAction(permission, clock.markNow(), it) }
             _events.emit(AssistantEvent.PermissionNeeded(permission))
         }
-        if (voice && response.spoken.isNotBlank()) speak(response.spoken)
-        return pending != null && response.needsPermission == null
     }
 
     private fun showApproval(details: Confirmation) {
@@ -329,13 +374,14 @@ class Orchestrator(
         hideApproval()
     }
 
-    private suspend fun promptConfirmation(text: String) {
+    private suspend fun speakPrompt(text: String) {
         _events.emit(AssistantEvent.Responded(AssistantResponse(text)))
         speak(text)
     }
 
     private suspend fun speak(text: String) {
         _state.value = AssistantState.SPEAKING
+        onVoicePhase(VoicePhase.SPEAKING)
         tts.speak(text)
     }
 

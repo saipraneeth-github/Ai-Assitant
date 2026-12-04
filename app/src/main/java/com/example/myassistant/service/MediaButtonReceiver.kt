@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import com.example.myassistant.voice.HeadsetKeys
 import android.view.KeyEvent
 import com.example.myassistant.ui.MainActivity
 
@@ -23,15 +24,16 @@ class MediaButtonReceiver : BroadcastReceiver() {
         } ?: return
 
         if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0) return
-        val supported = event.keyCode == KeyEvent.KEYCODE_HEADSETHOOK ||
-            event.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ||
-            event.keyCode == KeyEvent.KEYCODE_VOICE_ASSIST
-        if (!supported) return
+        if (!HeadsetKeys.supports(event.keyCode) || !HeadsetKeys.claim()) return
 
         val launch = Intent(context, MainActivity::class.java).apply {
             action = MainActivity.ACTION_ASSIST_TRIGGER
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
-        runCatching { context.startActivity(launch) }
+        try {
+            context.startActivity(launch)
+        } catch (_: RuntimeException) {
+            android.util.Log.w("AssistantHeadset", "Android rejected receiver launch")
+        }
     }
 }

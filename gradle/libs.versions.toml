@@ -2,6 +2,7 @@
 # AGP 9.x uses built-in Kotlin: do NOT apply org.jetbrains.kotlin.android (see docs/ARCHITECTURE build note).
 [versions]
 litertLm = "0.18.0"
+onnxRuntime = "1.24.3"
 agp = "9.5.3"                     # dl.google.com maven-metadata (latest stable 9.5.x)
 kotlin = "2.4.21"                 # github.com/JetBrains/kotlin releases (latest stable)
 ksp = "2.3.14"                    # github.com/google/ksp releases (KSP2, >=2.3.6 required by AGP 9)
@@ -25,6 +26,7 @@ orgJson = "20260814"              # repo1.maven.org maven-metadata (Public Domai
 
 [libraries]
 litert-lm = { module = "com.google.ai.edge.litertlm:litertlm-android", version.ref = "litertLm" }
+onnx-runtime = { module = "com.microsoft.onnxruntime:onnxruntime-android", version.ref = "onnxRuntime" }
 androidx-core-ktx = { module = "androidx.core:core-ktx", version.ref = "coreKtx" }
 androidx-lifecycle-runtime = { module = "androidx.lifecycle:lifecycle-runtime-ktx", version.ref = "lifecycle" }
 androidx-lifecycle-viewmodel-compose = { module = "androidx.lifecycle:lifecycle-viewmodel-compose", version.ref = "lifecycle" }

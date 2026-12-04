@@ -5,12 +5,14 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Languages supported natively by on-device Gemma—no Android language pack downloads required.
+ * Interpreter languages. Text uses Gemma, and microphone and playback availability depend on Android.
  */
 enum class InterpreterLanguage(val tag: String, val label: String, val nativeLabel: String) {
     TELUGU("te-IN", "Telugu", "తెలుగు"),
     ENGLISH("en-IN", "English", "English"),
+    ODIA("or-IN", "Odia", "ଓଡ଼ିଆ"),
     HINDI("hi-IN", "Hindi", "हिन्दी"),
+    BENGALI("bn-IN", "Bengali", "বাংলা"),
     TAMIL("ta-IN", "Tamil", "தமிழ்"),
     KANNADA("kn-IN", "Kannada", "ಕನ್ನಡ"),
     SPANISH("es-ES", "Spanish", "Español"),
@@ -32,9 +34,7 @@ sealed interface Translation {
 }
 
 /**
- * Fully offline AI translation powered directly by on-device Gemma—no Android language packs
- * required. Handles both native script AND phonetic/Romanized speech (e.g. "ela unnavu" -> Telugu
- * to English) so even if Android STT captures speech phonetically, Gemma translates accurately.
+ * Translates text locally with Gemma. Input can be in native script or transliterated.
  */
 class LocalTranslator(
     private val llm: LlmEngine,
@@ -63,14 +63,17 @@ class LocalTranslator(
     }
 
     internal fun prompt(source: String, from: InterpreterLanguage, to: InterpreterLanguage): String = """
-        Translate from ${from.label} to ${to.label} using natural, everyday language.
+        Translate from ${from.promptName} to ${to.promptName} using natural, everyday language.
         The input may be in native ${from.label} script OR written phonetically in English letters (transliteration from speech recognition). Understand the spoken meaning and translate it accurately into natural ${to.label}.
         Preserve names, prices, dates, and negation. Keep every number exact.
-        Reply with ONLY the ${to.label} translation—no commentary, no markdown, no quotes.
+        Reply with ONLY the ${to.label} translation in its native script—no commentary, no markdown, no quotes.
 
         <text>$source</text>
         Translation (${to.label}):
     """.trimIndent()
+
+    private val InterpreterLanguage.promptName: String
+        get() = if (this == InterpreterLanguage.ODIA) "Odia (Oriya, ଓଡ଼ିଆ)" else label
 
     private companion object {
         fun sanitize(raw: String): String {

@@ -13,12 +13,35 @@ import com.example.myassistant.core.SpeechPreferences
 import java.io.IOException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 
 private val Context.settingsDataStore by preferencesDataStore(name = "settings")
 
 /** User settings persisted with DataStore (T-029). Values survive an app restart. */
 class SettingsStore(private val context: Context) {
+
+    suspend fun commandCorrections(): Map<String, String> =
+        decodeCorrections(context.settingsDataStore.data.first()[CORRECTIONS])
+
+    suspend fun updateCorrection(phrase: String, command: String?): Boolean {
+        var changed = false
+        edit { preferences ->
+            val entries = decodeCorrections(preferences[CORRECTIONS]).toMutableMap()
+            changed = when {
+                command == null -> entries.remove(phrase) != null
+                phrase in entries || entries.size < 64 -> { entries[phrase] = command; true }
+                else -> false
+            }
+            if (changed) preferences[CORRECTIONS] = org.json.JSONObject(entries).toString()
+        }
+        return changed
+    }
+
+    private fun decodeCorrections(encoded: String?): Map<String, String> {
+        val json = org.json.JSONObject(encoded ?: "{}")
+        return json.keys().asSequence().associateWith { json.getString(it) }
+    }
 
     val assistantName: Flow<String> = context.settingsDataStore.data
         .map { it[ASSISTANT_NAME]?.trim()?.takeIf { n -> n.isNotEmpty() } ?: DEFAULT_ASSISTANT_NAME }
@@ -36,6 +59,7 @@ class SettingsStore(private val context: Context) {
             SpeechPreferences(
                 languageTag = it[SPEECH_LANGUAGE].orEmpty(),
                 voiceId = it[TTS_VOICE].orEmpty(),
+                stitchDictation = it[STITCH_DICTATION] ?: false,
                 rate = it[SPEECH_RATE] ?: 1f,
             ).normalized()
         }
@@ -64,6 +88,7 @@ class SettingsStore(private val context: Context) {
             it[SPEECH_LANGUAGE] = saved.languageTag
             it[TTS_VOICE] = saved.voiceId
             it[SPEECH_RATE] = saved.rate
+            it[STITCH_DICTATION] = saved.stitchDictation
         }
     }
     suspend fun setGeminiEnabled(enabled: Boolean) = edit { it[GEMINI_ENABLED] = enabled }
@@ -84,6 +109,8 @@ class SettingsStore(private val context: Context) {
         private val MODE = stringPreferencesKey("mode")
         private val INTERNET_LOOKUPS = stringPreferencesKey("internet_lookups")
         private val HOME_CITY = stringPreferencesKey("home_city")
+        private val CORRECTIONS = stringPreferencesKey("command_corrections")
+        private val STITCH_DICTATION = booleanPreferencesKey("stitch_dictation")
         private val SPEECH_RATE = floatPreferencesKey("speech_rate")
         private val SPEECH_LANGUAGE = stringPreferencesKey("speech_language")
         private val TTS_VOICE = stringPreferencesKey("tts_voice")

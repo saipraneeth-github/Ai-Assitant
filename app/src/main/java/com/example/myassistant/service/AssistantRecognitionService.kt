@@ -7,22 +7,45 @@ import android.speech.RecognitionListener
 import android.speech.RecognitionService
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** The assistant role requires a recognition service. Delegate to Android's on-device engine. */
 class AssistantRecognitionService : RecognitionService() {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var session: Job? = null
     private var active: SpeechRecognizer? = null
 
     override fun onStartListening(intent: Intent, listener: Callback) {
-        fun deliver(block: () -> Unit) {
-            try { block() } catch (_: RemoteException) { release() }
+        if (session?.isCompleted == false) {
+            runCatching { listener.error(SpeechRecognizer.ERROR_RECOGNIZER_BUSY) }
+            return
         }
-        try {
-            if (!SpeechRecognizer.isOnDeviceRecognitionAvailable(this)) {
-                deliver { listener.error(SpeechRecognizer.ERROR_CLIENT) }
-                return
-            }
-            val engine = SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
-            active = engine
+        session = scope.launch {
+            VoiceForegroundService.withMicrophone { recognize(intent, listener) }
+        }
+    }
+
+    private suspend fun recognize(intent: Intent, listener: Callback) {
+        val finished = CompletableDeferred<() -> Unit>()
+        fun deliver(block: () -> Unit) {
+            if (finished.isCompleted) return
+            try { block() } catch (_: RemoteException) { finished.complete {} }
+        }
+        val engine = runCatching { VoiceForegroundService.newOfflineRecognizer(this) }.getOrNull()
+        if (engine == null) {
+            deliver { listener.error(SpeechRecognizer.ERROR_CLIENT) }
+            return
+        }
+        active = engine
+        val terminal: () -> Unit = try {
             engine.setRecognitionListener(object : RecognitionListener {
                 override fun onReadyForSpeech(params: Bundle?) = deliver { listener.readyForSpeech(params ?: Bundle()) }
                 override fun onBeginningOfSpeech() = deliver { listener.beginningOfSpeech() }
@@ -31,30 +54,38 @@ class AssistantRecognitionService : RecognitionService() {
                 override fun onEndOfSpeech() = deliver { listener.endOfSpeech() }
                 override fun onPartialResults(results: Bundle?) = deliver { listener.partialResults(results ?: Bundle()) }
                 override fun onResults(results: Bundle?) {
-                    if (active !== engine) return
-                    release()
-                    deliver { listener.results(results ?: Bundle()) }
+                    finished.complete { listener.results(results ?: Bundle()) }
                 }
                 override fun onError(error: Int) {
-                    if (active !== engine) return
-                    release()
-                    deliver { listener.error(error) }
+                    finished.complete { listener.error(error) }
                 }
                 override fun onEvent(eventType: Int, params: Bundle?) = Unit
             })
             engine.startListening(Intent(intent).putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true))
+            withTimeoutOrNull(15_000) { finished.await() } ?: { listener.error(SpeechRecognizer.ERROR_SPEECH_TIMEOUT) }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: RuntimeException) {
-            release()
-            deliver { listener.error(SpeechRecognizer.ERROR_CLIENT) }
+            { listener.error(SpeechRecognizer.ERROR_CLIENT) }
+        } finally {
+            active = null
+            runCatching { engine.destroy() }
         }
+        try { terminal() } catch (_: RemoteException) { }
     }
 
-    override fun onStopListening(listener: Callback) { active?.stopListening() }
-    override fun onCancel(listener: Callback) = release()
-    override fun onDestroy() { release(); super.onDestroy() }
-    private fun release() {
+    override fun onStopListening(listener: Callback) {
         val engine = active
-        active = null
-        engine?.destroy()
+        if (engine != null) {
+            runCatching { engine.stopListening() }
+        } else {
+            session?.cancel()
+            runCatching { listener.error(SpeechRecognizer.ERROR_CLIENT) }
+        }
+    }
+    override fun onCancel(listener: Callback) { session?.cancel() }
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
     }
 }

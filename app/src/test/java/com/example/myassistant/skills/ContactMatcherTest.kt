@@ -24,6 +24,16 @@ class ContactMatcherTest {
         assertEquals(1.0f, r[0].score)
     }
 
+    @Test fun duplicate_records_share_one_choice_but_different_numbers_remain() {
+        val name = "Alex"
+        val first = Contact(name, listOf(ContactNumber("01234 567890", "mobile", "+441234567890")))
+        val duplicate = Contact(name, listOf(ContactNumber("+44 1234 567890", "home", "+441234567890")))
+        val other = Contact(name, listOf(ContactNumber("01234 567891", "work", "+441234567891")))
+        val choices = ContactMatcher.callChoices(ContactMatcher.rank(name, listOf(first, duplicate, other)))
+        assertEquals(2, choices.size)
+        assertEquals(other, ContactMatcher.chooseCallContact("ending in 7891", choices)?.contact)
+    }
+
     @Test fun contains_scores_below_an_exact_match() {
         val r = ContactMatcher.rank("mon", contacts)   // Mona contains "mon"
         assertEquals("Mona", r[0].contact.name)

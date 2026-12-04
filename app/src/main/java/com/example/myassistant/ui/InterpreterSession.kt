@@ -139,7 +139,7 @@ class InterpreterSession(
                 when (result) {
                     is SttResult.Text -> result.text.trim()
                     is SttResult.Failure -> {
-                        sttFailure(result.reason)
+                        sttFailure(result.reason, speaker)
                         return
                     }
                 }
@@ -155,7 +155,7 @@ class InterpreterSession(
                     _turns.value = _turns.value + Turn(speaker, target, source, translation.text)
                     _phase.value = Phase.SPEAKING
                     if (voiceAvailable(target)) speak(translation.text, target)
-                    else _message.value = "Install an offline voice for playback. Your translation is shown above."
+                    else _message.value = "No offline voice for ${target.label}. You can read the translation above."
                 }
                 Translation.Timeout -> _message.value = "Gemma took too long to translate. Tap mic to retry."
                 Translation.Empty -> _message.value = "Couldn't translate that phrase. Try speaking clearly or typing."
@@ -177,12 +177,15 @@ class InterpreterSession(
         }
     }
 
-    private fun sttFailure(reason: SttFailure) {
+    private fun sttFailure(reason: SttFailure, language: InterpreterLanguage) {
         _message.value = when (reason) {
             SttFailure.NO_PERMISSION -> "Microphone permission is needed. Allow it in Settings."
-            SttFailure.NO_MATCH, SttFailure.TIMEOUT -> "Didn't catch that. Retry with the mic or type instead."
+            SttFailure.NO_MATCH, SttFailure.TIMEOUT ->
+                "No complete ${language.label} transcript. Retry with the mic or type it."
             SttFailure.BUSY -> "Microphone is busy. Wait a second and tap again."
-            SttFailure.UNAVAILABLE, SttFailure.NETWORK, SttFailure.OTHER ->
+            SttFailure.UNAVAILABLE, SttFailure.NETWORK ->
+                "Offline speech recognition for ${language.label} is unavailable. Type instead using the keyboard icon."
+            SttFailure.OTHER ->
                 "Couldn't capture speech right now. Type instead using the keyboard icon."
         }
     }

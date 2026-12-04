@@ -1,6 +1,10 @@
 package com.example.myassistant.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -37,12 +41,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.example.myassistant.R
 import com.example.myassistant.core.SpeechPreferences
+import com.example.myassistant.service.VoiceForegroundService
 import com.example.myassistant.voice.AndroidTtsEngine
 import java.io.IOException
 import java.util.Locale
@@ -109,6 +118,8 @@ internal fun VoiceSettingsScreen(viewModel: AssistantViewModel, onClose: () -> U
                 return@Column
             }
 
+            WakeWordSetting()
+
             var draft by remember(initial) { mutableStateOf(initial) }
             var voices by remember(draft.languageTag) {
                 mutableStateOf<List<AndroidTtsEngine.OfflineVoice>?>(null)
@@ -135,11 +146,20 @@ internal fun VoiceSettingsScreen(viewModel: AssistantViewModel, onClose: () -> U
                         VoiceSettingMenu(draft.languageTag, languages, !saving) { tag ->
                             if (tag != draft.languageTag) draft = draft.copy(languageTag = tag, voiceId = "")
                         }
+                        Text(
+                            "Recognition language: ${draft.locale().toLanguageTag()}. AI Chat uses an installed Nova speech pack or Android’s offline recognizer. Use English for device commands.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
                     }
 
                     HorizontalDivider(color = colors.outlineVariant)
 
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("ANDROID SPEECH CAPTURE", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                        VoiceSettingMenu(draft.stitchDictation.toString(), listOf(
+                            "false" to "Command (first final phrase)", "true" to "Dictation (allow pauses)",
+                        ), !saving) { draft = draft.copy(stitchDictation = it.toBoolean()) }
                         Text("OFFLINE VOICE", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                         val installed = voices
                         val options = listOf("" to "Automatic") + installed.orEmpty().map {
@@ -217,6 +237,44 @@ internal fun VoiceSettingsScreen(viewModel: AssistantViewModel, onClose: () -> U
             ) {
                 Text(if (saving) "Saving…" else "Save changes")
             }
+        }
+    }
+}
+
+@Composable
+private fun WakeWordSetting() {
+    val context = LocalContext.current
+    val status by VoiceForegroundService.wakeStatus.collectAsState()
+    var permissionDenied by remember { mutableStateOf(false) }
+    val requestPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        permissionDenied = !granted
+        if (granted) VoiceForegroundService.enable(context)
+    }
+    val enabled = status == VoiceForegroundService.WakeStatus.Enabled
+    val starting = status == VoiceForegroundService.WakeStatus.Starting
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(stringResource(R.string.wake_word_title), style = MaterialTheme.typography.titleSmall)
+        Text(
+            when {
+                permissionDenied -> stringResource(R.string.wake_word_permission)
+                status is VoiceForegroundService.WakeStatus.Error -> (status as VoiceForegroundService.WakeStatus.Error).message
+                enabled -> stringResource(R.string.wake_word_notification)
+                starting -> stringResource(R.string.wake_word_starting)
+                else -> stringResource(R.string.wake_word_description)
+            },
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Button(enabled = !starting, onClick = {
+            permissionDenied = false
+            if (enabled) {
+                VoiceForegroundService.disable(context)
+            } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                VoiceForegroundService.enable(context)
+            } else {
+                requestPermission.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }) {
+            Text(stringResource(if (enabled) R.string.wake_word_stop else R.string.wake_word_start))
         }
     }
 }

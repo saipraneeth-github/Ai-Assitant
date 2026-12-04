@@ -174,7 +174,7 @@ class CapabilitySkill(private val contactResolver: ContactResolver) : Skill {
 
     private companion object {
         val contactsAccessQuery = Regex(
-            """\b(?:do you have|can you|have you got)\s+(?:access to\s+)?(?:my\s+)?contacts?\b|\bcontacts?\s+permission\b""",
+            """\b(?:do you have|can you|have you got|do u have)\s+(?:access(?:\s+to)?\s+|read\s+|see\s+|view\s+|use\s+)?(?:my\s+)?contacts?\b|\bcontacts?\s+permission\b""",
             RegexOption.IGNORE_CASE,
         )
         val permissionsQuery = Regex(

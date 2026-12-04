@@ -6,6 +6,12 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class AlarmSkillTest {
+    @Test fun a_question_about_a_missed_alarm_never_sets_another_alarm() {
+        val question = com.example.myassistant.core.Utterance("Why didn't the 10:30 alarm go off?")
+        org.junit.Assert.assertNull(AlarmSkill().match(question))
+        org.junit.Assert.assertTrue(ReminderStatusSkill.isStatusQuestion(question.text))
+    }
+
     private val skill = AlarmSkill()
     private fun slots(s: String) = skill.match(Utterance(s))?.slots
 

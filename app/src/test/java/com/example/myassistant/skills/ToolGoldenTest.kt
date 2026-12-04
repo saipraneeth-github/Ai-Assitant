@@ -70,6 +70,41 @@ class ToolGoldenTest {
     }
 
     @Test
+    fun a_valid_json_timer_with_a_fabricated_duration_is_revised_before_dispatch() = runTest {
+        val env = Environment(
+            """{"intent":"set_timer","duration":"one hour"}""",
+            """{"intent":"set_timer","duration":"five minutes"}""",
+        )
+        env.router.handle(stubContext, Utterance("Give me five minutes to stretch"))
+        assertEquals(listOf("timer"), env.calls)
+        assertEquals(2, env.model.prompts.size)
+        assertTrue(env.model.prompts.last().contains("Validation retry"))
+        assertFalse(env.model.prompts.last().contains("one hour"))
+    }
+
+    @Test
+    fun a_revised_message_still_requires_confirmation() = runTest {
+        val env = Environment(
+            """{"intent":"send_sms_draft","recipient":"Sam","body":"Wrong message"}""",
+            """{"intent":"send_sms_draft","recipient":"Sam","body":"Running late"}""",
+        )
+        val response = env.router.handle(stubContext, Utterance("Tell Sam Running late"))
+        assertEquals(2, env.model.prompts.size)
+        assertTrue(env.calls.isEmpty())
+        env.router.handle(stubContext, Utterance("no"), checkNotNull(response.pending))
+        assertTrue(env.calls.isEmpty())
+    }
+
+    @Test
+    fun explicit_decline_ends_refinement_without_another_model_call() = runTest {
+        val env = Environment("""{"intent":"none"}""")
+        val response = env.router.handle(stubContext, Utterance("Give me five minutes to stretch"))
+        assertEquals("unmatched", response.spoken)
+        assertEquals(1, env.model.prompts.size)
+        assertTrue(env.calls.isEmpty())
+    }
+
+    @Test
     fun polite_note_requests_accept_only_the_complete_note_text() = runTest {
         val request = Utterance("Could you jot down Buy batteries and tape")
         val complete = Environment("""{"intent":"add_note","text":"Buy batteries and tape"}""")

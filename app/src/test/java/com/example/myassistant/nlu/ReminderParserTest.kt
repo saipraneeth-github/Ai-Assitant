@@ -27,6 +27,16 @@ class ReminderParserTest {
         assertEquals(now + 20 * 60 * 1000L, c.triggerAtEpochMs)
     }
 
+    @Test fun natural_set_reminder_with_spoken_duration() {
+        val c = p("please set a reminder for taking medicine in five minutes")!!
+        assertEquals("taking medicine", c.text)
+        assertEquals(now + 300_000, c.triggerAtEpochMs)
+        assertEquals("in the kitchen", p("remind me to check in the kitchen in one minute")!!.text.removePrefix("check "))
+        val clock = p("set reminder for checking the oven at six pm")!!
+        assertEquals("checking the oven", clock.text)
+        assertEquals(18, localDateTime(clock.triggerAtEpochMs).hour)
+    }
+
     @Test fun absolute_after_text() {
         val c = p("remind me to call dad at 6 pm")!!
         assertEquals("call dad", c.text)
@@ -72,6 +82,10 @@ class ReminderParserTest {
 
     // negatives
     @Test fun no_time() = assertNull(p("remind me to stretch"))
+    @Test fun bare_clock_is_not_a_reminder_task() {
+        assertNull(p("set a reminder for 10:30"))
+        assertEquals("10:30", ReminderParser.timeOnly("10:30"))
+    }
     @Test fun not_reminder() = assertNull(p("call mom"))
     @Test fun note_not_reminder() = assertNull(p("note buy milk"))
     @Test fun empty_text() = assertNull(p("remind me in 20 minutes"))

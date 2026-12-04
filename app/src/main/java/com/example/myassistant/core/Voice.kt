@@ -37,11 +37,11 @@ interface TtsEngine {
 }
 
 /**
- * Routes audio for one assistant turn (e.g. to a Bluetooth headset). The Orchestrator calls
- * [prepare] before listening and [release] when the turn ends. [prepare] may throw
+ * Routes audio for one capture (e.g. to a Bluetooth headset). The Orchestrator calls
+ * [prepare] before listening and [release] before dispatch and playback. [prepare] may throw
  * [PermissionNeeded] to request BLUETOOTH_CONNECT lazily; without a headset it is a no-op.
  */
 interface AudioSession {
-    fun prepare()
+    suspend fun prepare()
     fun release()
 }

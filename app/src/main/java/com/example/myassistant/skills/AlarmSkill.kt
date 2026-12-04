@@ -22,8 +22,7 @@ class AlarmSkill : Skill {
 
     override fun match(utterance: Utterance): Match? {
         val t = utterance.text
-        val isAlarm = "alarm" in t || "wake me" in t || "wake up" in t
-        if (!isAlarm) return null
+        if (!setAlarm.containsMatchIn(t)) return null
         val parsed = TimeParser.parse(t) ?: return null
         return Match(
             1.0f,
@@ -32,6 +31,12 @@ class AlarmSkill : Skill {
                 "minute" to parsed.minute.toString(),
                 "dayOffset" to parsed.dayOffset.toString(),
             ),
+        )
+    }
+
+    private companion object {
+        val setAlarm = Regex(
+            """^(?:(?:please|can you|could you|would you) )*(?:(?:(?:set|create|add|start) (?:an? |my )?)?alarm\b|wake me(?: up)?\b|wake up at\b)""",
         )
     }
 

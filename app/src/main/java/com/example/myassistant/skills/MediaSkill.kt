@@ -1,14 +1,18 @@
 package com.example.myassistant.skills
 
+import android.app.KeyguardManager
 import android.app.SearchManager
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.browse.MediaBrowser
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.net.Uri
+import android.os.Bundle
 import android.provider.MediaStore
 import com.example.myassistant.core.AssistantResponse
 import com.example.myassistant.core.Match
@@ -18,6 +22,12 @@ import com.example.myassistant.core.Utterance
 import com.example.myassistant.nlu.MediaAction
 import com.example.myassistant.nlu.MediaParser
 import com.example.myassistant.service.NotificationAccessService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 class MediaSkill(
     private val preferredApp: suspend () -> String = { "" },
@@ -35,20 +45,64 @@ class MediaSkill(
     override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match): AssistantResponse {
         val context = ctx.appContext
         val action = MediaAction.valueOf(match.slots.getValue("action"))
-        return if (action == MediaAction.SEARCH) {
-            val named = match.slots.getValue("app")
-            playSearch(context, match.slots.getValue("query"), named.ifBlank { preferredApp() })
-        } else {
-            controlPlayback(context, action)
+        return when (action) {
+            MediaAction.PLAY -> {
+                val app = match.slots.getValue("app").ifBlank { preferredApp() }
+                val player = try {
+                    currentPlayer(context, app)
+                } catch (_: SecurityException) {
+                    null
+                }
+                val playActions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PLAY_PAUSE
+                when {
+                    player?.playbackState?.state == PlaybackState.STATE_PLAYING ->
+                        AssistantResponse("Music is already playing.")
+                    player != null && ((player.playbackState?.actions ?: 0L) and playActions) != 0L -> {
+                        try {
+                            player.transportControls.play()
+                            openPlayingApp(context, player.packageName)
+                            playbackResult(player)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: RuntimeException) {
+                            playSearch(context, "", app)
+                        }
+                    }
+                    else -> playSearch(context, "", app)
+                }
+            }
+            MediaAction.SEARCH ->
+                playSearch(context, match.slots.getValue("query"), match.slots.getValue("app").ifBlank { preferredApp() })
+            else -> controlPlayback(context, action)
         }
     }
 
-    private fun currentPlayer(context: Context): MediaController? {
-        val manager = context.getSystemService(MediaSessionManager::class.java) ?: return null
-        val players = manager.getActiveSessions(ComponentName(context, NotificationAccessService::class.java))
+    private fun activePlayers(context: Context): List<MediaController> {
+        val manager = context.getSystemService(MediaSessionManager::class.java) ?: return emptyList()
+        return manager.getActiveSessions(ComponentName(context, NotificationAccessService::class.java))
             .filter { it.packageName != context.packageName && it.playbackState != null }
+    }
+
+    private fun currentPlayer(context: Context, requested: String = ""): MediaController? {
+        var players = activePlayers(context)
+        if (requested.isNotBlank()) {
+            val packages = findLaunchableApps(context, requested).map { it.packageName }
+            players = players.filter { it.packageName.equals(requested, ignoreCase = true) || it.packageName in packages }
+        }
         return players.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
             ?: players.firstOrNull()
+    }
+
+    private fun openPlayingApp(context: Context, packageName: String) {
+        if (context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == true) return
+        val launch = context.packageManager.getLaunchIntentForPackage(packageName) ?: return
+        try {
+            context.startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: ActivityNotFoundException) {
+            // Playback was already sent through the media session.
+        } catch (_: SecurityException) {
+            // Android can restrict opening the player when the assistant is in the background.
+        }
     }
 
     private fun controlPlayback(context: Context, action: MediaAction): AssistantResponse {
@@ -63,7 +117,7 @@ class MediaSkill(
             MediaAction.PREVIOUS -> PlaybackState.ACTION_SKIP_TO_PREVIOUS
             MediaAction.PAUSE -> PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE
             MediaAction.RESUME -> PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PLAY_PAUSE
-            MediaAction.SEARCH -> error("Search uses a music app intent")
+            MediaAction.PLAY, MediaAction.SEARCH -> error("Expected a playback control")
         }
         val state = player.playbackState
         if (state == null || (state.actions and supported) == 0L) {
@@ -74,13 +128,12 @@ class MediaSkill(
             MediaAction.PREVIOUS -> player.transportControls.skipToPrevious()
             MediaAction.PAUSE -> player.transportControls.pause()
             MediaAction.RESUME -> player.transportControls.play()
-            MediaAction.SEARCH -> error("Search uses a music app intent")
+            MediaAction.PLAY, MediaAction.SEARCH -> error("Expected a playback control")
         }
         return AssistantResponse(spoken = "", display = "Playback command sent.")
     }
 
-    private fun playSearch(context: Context, query: String, appName: String): AssistantResponse {
-        if (query.isBlank()) return AssistantResponse("What would you like to play?")
+    private suspend fun playSearch(context: Context, query: String, appName: String): AssistantResponse {
         val intent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH)
             .putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
             .putExtra(SearchManager.QUERY, query)
@@ -93,9 +146,9 @@ class MediaSkill(
 
         val chosen = if (appName.isNotEmpty()) {
             val matches = apps.filter { it.loadLabel(pm).toString().equals(appName, ignoreCase = true) }
-            if (matches.isEmpty()) return AssistantResponse("I can't search and play in $appName on this phone.")
-            matches.singleOrNull()
-                ?: return AssistantResponse("More than one supported music app has that name.")
+                .ifEmpty { findLaunchableApps(context, appName) }
+            if (matches.isEmpty()) return AssistantResponse("I couldn't find $appName on this phone.")
+            matches.singleOrNull() ?: return AssistantResponse("More than one app matches $appName. Say its full name.")
         } else {
             if (apps.isEmpty()) return AssistantResponse("I couldn't find a music app that supports search and play.")
             val active = try {
@@ -107,16 +160,98 @@ class MediaSkill(
             apps.firstOrNull { it.packageName == active }
                 ?: apps.firstOrNull { it.packageName == default }
                 ?: apps.singleOrNull()
-                ?: return AssistantResponse("Say the song again with the music app name.")
+                ?: return AssistantResponse("Which music app should I use? Try asking again with the app name.")
         }
 
+        val pkg = chosen.packageName
+        val session = try {
+            activePlayers(context).firstOrNull {
+                it.packageName == pkg &&
+                    ((it.playbackState?.actions ?: 0L) and PlaybackState.ACTION_PLAY_FROM_SEARCH) != 0L
+            }
+        } catch (_: SecurityException) {
+            null
+        }
+        if (session != null && query.isNotBlank()) {
+            try {
+                session.transportControls.playFromSearch(query, Bundle())
+                return AssistantResponse("I sent the song request to ${chosen.loadLabel(pm)}.")
+            } catch (_: RuntimeException) {
+                // A player session can disappear between discovery and dispatch.
+            }
+        }
+        if (query.isBlank()) resumeFromService(context, pkg)?.let { return it }
+        if (context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == true) {
+            return AssistantResponse("Unlock your phone to open ${chosen.loadLabel(pm)} and start playback.")
+        }
+        val target = intent.setPackage(pkg).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        // The installed OpenTune build declares the media-play action with URI filters.
+        // Android's plain play-from-search intent cannot resolve those filters.
+        if (pkg == "com.Arturo254.opentune") {
+            target.data = if (query.isBlank()) Uri.parse("vnd.youtube:search")
+            else Uri.Builder().scheme("https").authority("music.youtube.com").appendPath("search")
+                .appendQueryParameter("q", query).build()
+        }
         return try {
-            context.startActivity(intent.setPackage(chosen.packageName))
+            context.startActivity(target)
             AssistantResponse(spoken = "", display = "Playback request sent to ${chosen.loadLabel(pm)}.")
         } catch (_: ActivityNotFoundException) {
-            AssistantResponse("That music app is unavailable.")
+            if (query.isBlank()) return AssistantResponse("${chosen.loadLabel(pm)} doesn’t accept play requests from Android.")
+            val search = Intent(MediaStore.INTENT_ACTION_MEDIA_SEARCH)
+                .setPackage(pkg)
+                .putExtra(SearchManager.QUERY, query)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            try {
+                context.startActivity(search)
+                AssistantResponse("I opened the search in ${chosen.loadLabel(pm)}.")
+            } catch (_: ActivityNotFoundException) {
+                AssistantResponse("${chosen.loadLabel(pm)} doesn’t accept play or search requests from Android.")
+            } catch (_: SecurityException) {
+                AssistantResponse("Android couldn't open that music app from here.")
+            }
         } catch (_: SecurityException) {
             AssistantResponse("Android couldn't open that music app from here.")
         }
+    }
+
+    private suspend fun resumeFromService(context: Context, packageName: String): AssistantResponse? =
+        withContext(Dispatchers.Main.immediate) {
+            val service = context.packageManager.queryIntentServices(
+                Intent("android.media.browse.MediaBrowserService").setPackage(packageName), 0,
+            ).map { it.serviceInfo }.firstOrNull { it.exported } ?: return@withContext null
+            val ready = CompletableDeferred<Boolean>()
+            val callback = object : MediaBrowser.ConnectionCallback() {
+                override fun onConnected() { ready.complete(true) }
+                override fun onConnectionFailed() { ready.complete(false) }
+                override fun onConnectionSuspended() { ready.complete(false) }
+            }
+            val browser = MediaBrowser(context, ComponentName(service.packageName, service.name), callback, null)
+            try {
+                browser.connect()
+                if (withTimeoutOrNull(2_000L) { ready.await() } != true || !browser.isConnected) return@withContext null
+                val player = MediaController(context, browser.sessionToken)
+                val actions = player.playbackState?.actions ?: 0L
+                if ((actions and (PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PLAY_PAUSE)) == 0L) {
+                    return@withContext null
+                }
+                player.transportControls.play()
+                openPlayingApp(context, packageName)
+                playbackResult(player)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: RuntimeException) {
+                null
+            } finally {
+                browser.disconnect()
+            }
+        }
+
+    private suspend fun playbackResult(player: MediaController): AssistantResponse {
+        val started = withTimeoutOrNull(2_500L) {
+            while (player.playbackState?.state != PlaybackState.STATE_PLAYING) delay(100)
+            true
+        } == true
+        return if (started) AssistantResponse(spoken = "", display = "Music is playing.")
+        else AssistantResponse("I sent the play request. The player hasn't started playback yet.")
     }
 }

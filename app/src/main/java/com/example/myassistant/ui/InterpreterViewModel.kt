@@ -5,6 +5,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.myassistant.MyAssistantApp
 import com.example.myassistant.llm.LocalTranslator
+import com.example.myassistant.service.VoiceForegroundService
 import java.util.Locale
 
 /**
@@ -21,14 +22,23 @@ class InterpreterViewModel(app: Application) : AndroidViewModel(app) {
 
     val session = InterpreterSession(
         listen = { language, onPartial, onRms ->
-            container.stt.listenIn(Locale.forLanguageTag(language.tag), onPartial, onRms)
+            val locale = Locale.forLanguageTag(language.tag)
+            container.stt.listenIn(locale, onPartial, onRms)
         },
         speak = { text, language ->
-            container.voicePlayback.speakIn(text, Locale.forLanguageTag(language.tag))
+            val locale = Locale.forLanguageTag(language.tag)
+            val played = VoiceForegroundService.withPlayback { container.indicVoicePlayback.speak(text, locale.language) }
+            if (!played) {
+                container.voicePlayback.speakIn(text, locale)
+            }
         },
         translator = translator,
         scope = viewModelScope,
-        voiceAvailable = { language -> container.voicePlayback.offlineVoices(Locale.forLanguageTag(language.tag)).isNotEmpty() },
+        voiceAvailable = { language ->
+            val locale = Locale.forLanguageTag(language.tag)
+            container.indicVoicePlayback.isInstalled(locale.language) ||
+                container.voicePlayback.offlineVoices(locale).isNotEmpty()
+        },
         cancelListening = container.stt::cancel,
         stopSpeaking = container.tts::stop,
     )

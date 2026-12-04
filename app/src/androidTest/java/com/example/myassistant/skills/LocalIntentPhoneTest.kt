@@ -23,6 +23,33 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class LocalIntentPhoneTest {
     @Test
+    fun gemma_revises_a_rejected_timer_without_dispatching_it() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<MyAssistantApp>()
+        val models = app.container.modelManager
+        assumeTrue("Stage Gemma before running the phone test", models.isInstalled(models.active))
+        val ctx = object : SkillContext { override val appContext = app }
+        val timer = RecordingSkill("timer")
+        var attempts = 0
+        val model = object : LlmEngine by models.llm {
+            override suspend fun generate(prompt: String, maxTokens: Int): String {
+                attempts++
+                if (attempts == 1) return """{"intent":"set_timer","duration":"one hour"}"""
+                assertTrue(timer.calls.isEmpty())
+                assertTrue(prompt.contains("Validation retry"))
+                return models.llm.generate(prompt, maxTokens)
+            }
+        }
+        val fallback = LocalIntentFallback(model, timer, RecordingSkill("reminder"))
+        try {
+            fallback.handle(ctx, Utterance("Give me five minutes to stretch"))
+            assertEquals(2, attempts)
+            assertEquals("300", timer.calls.singleOrNull()?.slots?.get("seconds"))
+        } finally {
+            models.llm.unload()
+        }
+    }
+
+    @Test
     fun gemma_maps_an_indirect_store_question_to_a_shopping_read() = runBlocking {
         val app = ApplicationProvider.getApplicationContext<MyAssistantApp>()
         val models = app.container.modelManager

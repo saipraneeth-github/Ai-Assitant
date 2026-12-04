@@ -17,7 +17,8 @@ internal class NotificationSkill : Skill {
     override val id = "notifications"
 
     override fun match(utterance: Utterance): Match? {
-        val match = command.matchEntire(utterance.text) ?: return null
+        val request = utterance.text.removePrefix("can you ").removePrefix("could you ").removePrefix("please ")
+        val match = command.matchEntire(request) ?: return null
         return Match(1f, mapOf("action" to match.groupValues[1], "app" to
             match.groupValues[3].ifBlank { match.groupValues[2] }.trim()))
     }

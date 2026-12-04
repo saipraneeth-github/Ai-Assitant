@@ -1,6 +1,7 @@
 package com.example.myassistant.voice
 
 import android.content.Context
+import android.media.AudioAttributes
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -10,6 +11,7 @@ import android.speech.tts.Voice
 import android.util.Log
 import com.example.myassistant.core.SpeechPreferences
 import com.example.myassistant.core.TtsEngine
+import com.example.myassistant.service.VoiceForegroundService
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -29,7 +31,13 @@ class AndroidTtsEngine(
 ) : TtsEngine {
 
     data class OfflineVoice(val id: String, val locale: Locale)
-    private data class Configuration(val locale: Locale, val voiceId: String, val rate: Float)
+    private data class Configuration(
+        val locale: Locale,
+        val voiceId: String,
+        val rate: Float,
+        val offlineOnly: Boolean = false,
+        val audioUsage: Int = AudioAttributes.USAGE_MEDIA,
+    )
 
     private val mutex = Mutex()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -71,24 +79,33 @@ class AndroidTtsEngine(
     }
 
     /** Interpreter playback (T-079): speaks in an explicit locale with any usable installed voice. */
-    suspend fun speakIn(text: String, locale: Locale) {
+    suspend fun speakIn(text: String, locale: Locale): Boolean {
         val preferences = speechPreferences().normalized()
-        speakWith(text, Configuration(locale, voiceId = "", rate = preferences.rate))
+        return speakWith(text, Configuration(locale, voiceId = "", rate = preferences.rate, offlineOnly = true))
     }
 
-    private suspend fun speakWith(text: String, configuration: Configuration) {
-        if (text.isBlank()) return
-        withContext(Dispatchers.Main.immediate) {
+    suspend fun speakReminder(text: String): Boolean {
+        val preferences = speechPreferences().normalized()
+        return speakWith(text, Configuration(
+            preferences.locale(), preferences.voiceId, preferences.rate,
+            offlineOnly = true, audioUsage = AudioAttributes.USAGE_ALARM,
+        ))
+    }
+
+    private suspend fun speakWith(text: String, configuration: Configuration): Boolean {
+        if (text.isBlank()) return false
+        return VoiceForegroundService.withPlayback {
             mutex.withLock {
-                val engine = ensureReady() ?: return@withLock
-                if (!configurePlayback(engine, configuration)) return@withLock
+                val engine = ensureReady() ?: return@withLock false
+                if (!configurePlayback(engine, configuration)) return@withLock false
                 val chunks = chunkText(text)
                 for (chunk in chunks) {
                     if (!speakChunk(engine, chunk, configuration.rate)) {
                         configured = null
-                        break
+                        return@withLock false
                     }
                 }
+                true
             }
         }
     }
@@ -142,11 +159,16 @@ class AndroidTtsEngine(
         if (configured == configuration) return true
         configured = null
         return try {
+            engine.setAudioAttributes(AudioAttributes.Builder()
+                .setUsage(configuration.audioUsage)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build())
             val voices = installedVoices(engine, configuration.locale)
             val ordered = voices.sortedBy { it.name != configuration.voiceId }
-            val voiceSelected = ordered.firstOrNull { engine.setVoice(it) == TextToSpeech.SUCCESS } != null ||
-                engine.setLanguage(configuration.locale) >= TextToSpeech.LANG_AVAILABLE ||
-                engine.setLanguage(Locale.getDefault()) >= TextToSpeech.LANG_AVAILABLE
+            val voiceSelected = ordered.any { engine.setVoice(it) == TextToSpeech.SUCCESS } ||
+                (!configuration.offlineOnly &&
+                    (engine.setLanguage(configuration.locale) >= TextToSpeech.LANG_AVAILABLE ||
+                        engine.setLanguage(Locale.getDefault()) >= TextToSpeech.LANG_AVAILABLE))
             if (!voiceSelected) {
                 Log.w(TAG, "No usable TTS voice for locale")
                 false

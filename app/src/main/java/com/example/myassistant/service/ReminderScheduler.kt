@@ -16,28 +16,34 @@ import android.content.Intent
 object ReminderScheduler {
 
     /** Returns true if an exact alarm was scheduled, false if it fell back to inexact. */
-    fun schedule(context: Context, id: Long, text: String, triggerAt: Long): Boolean {
+    fun schedule(context: Context, id: Long, text: String, triggerAt: Long): Boolean =
+        scheduleDelivery(context, id, triggerAt, triggerAt)
+
+    internal fun scheduleDelivery(context: Context, id: Long, triggerAt: Long, deliverAt: Long): Boolean {
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val pi = pendingIntent(context, id, text)
-        return if (am.canScheduleExactAlarms()) {
-            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
-            true
-        } else {
-            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
-            false
+        val pi = pendingIntent(context, id, triggerAt)
+        if (am.canScheduleExactAlarms()) {
+            try {
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, deliverAt, pi)
+                return true
+            } catch (_: SecurityException) {
+                // Special access can be revoked after the check.
+            }
         }
+        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, deliverAt, pi)
+        return false
     }
 
     fun cancel(context: Context, id: Long) {
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        am.cancel(pendingIntent(context, id, ""))
+        am.cancel(pendingIntent(context, id, -1L))
     }
 
-    private fun pendingIntent(context: Context, id: Long, text: String): PendingIntent {
+    private fun pendingIntent(context: Context, id: Long, triggerAt: Long): PendingIntent {
         val intent = Intent(context, ReminderReceiver::class.java).apply {
             action = ReminderReceiver.ACTION_FIRE
             putExtra(ReminderReceiver.EXTRA_ID, id)
-            putExtra(ReminderReceiver.EXTRA_TEXT, text)
+            putExtra(ReminderReceiver.EXTRA_TRIGGER_AT, triggerAt)
         }
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         return PendingIntent.getBroadcast(context, id.toInt(), intent, flags)

@@ -3,6 +3,7 @@ package com.example.myassistant.core
 import android.content.Context
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
@@ -10,6 +11,8 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Test
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TestTimeSource
@@ -53,6 +56,71 @@ val stubContext = object : SkillContext {
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class OrchestratorTest {
+    @Test
+    fun wake_turn_retries_one_missed_command_after_a_spoken_prompt() = runTest {
+        val stt = object : SttEngine {
+            var attempts = 0
+            override suspend fun listen(): SttResult {
+                assertNotNull(currentCoroutineContext()[WakeCommandCapture.Key])
+                attempts++
+                return if (attempts == 1) SttResult.Failure(SttFailure.TIMEOUT) else SttResult.Text("echo ready")
+            }
+            override fun cancel() = Unit
+        }
+        val tts = FakeTts()
+        val assistant = Orchestrator(stt, tts, SkillRouter(listOf(EchoSkill())), stubContext, this)
+        assistant.onWakeWord()?.join()
+        assertEquals(2, stt.attempts)
+        assertEquals(listOf("Hey Sai. What's on your mind? Listening.", "Please say that again. Listening.", "ready"), tts.spoken)
+    }
+
+    @Test
+    fun wake_turn_executes_in_order_and_rejects_a_second_wake_during_playback() = runTest {
+        val speaking = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val tts = object : TtsEngine {
+            override suspend fun speak(text: String) {
+                speaking.complete(Unit)
+                release.await()
+            }
+            override fun stop() = Unit
+        }
+        val stt = FakeStt(ArrayDeque(listOf(SttResult.Text("echo ready"))))
+        val assistant = Orchestrator(stt, tts, SkillRouter(listOf(EchoSkill())), stubContext, this)
+        val phases = mutableListOf(VoicePhase.IDLE_WAKEWORD)
+        assistant.onVoicePhase = { phases += it }
+
+        assertNotNull(assistant.onWakeWord())
+        speaking.await()
+        assertNull(assistant.onWakeWord())
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf(VoicePhase.IDLE_WAKEWORD, VoicePhase.SPEAKING, VoicePhase.LISTENING_STT, VoicePhase.PROCESSING,
+                VoicePhase.EXECUTING, VoicePhase.SPEAKING, VoicePhase.IDLE_WAKEWORD),
+            phases,
+        )
+    }
+
+    @Test
+    fun communication_route_releases_before_playback() = runTest {
+        val order = mutableListOf<String>()
+        val audio = object : AudioSession {
+            override suspend fun prepare() { order += "route" }
+            override fun release() { order += "release" }
+        }
+        val speech = object : TtsEngine {
+            override suspend fun speak(text: String) { order += text }
+            override fun stop() = Unit
+        }
+        val input = FakeStt(ArrayDeque(listOf(SttResult.Text("echo ready"))))
+        val orchestrator = Orchestrator(input, speech, SkillRouter(listOf(EchoSkill())), stubContext, this, audio)
+        orchestrator.onTrigger()
+        advanceUntilIdle()
+        assertEquals(listOf("route", "release", "ready"), order)
+    }
+
     @Test
     fun confirmed_call_resumes_once_after_phone_permission() = runTest {
         val tts = FakeTts()

@@ -5,6 +5,13 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class MediaParserTest {
+    @Test fun open_a_named_app_and_pass_the_song_title() {
+        assertEquals(
+            MediaCommand(MediaAction.SEARCH, "Pedhavi Chivaraney", "Tune"),
+            MediaParser.parse("Open Tune and then play song Pedhavi Chivaraney."),
+        )
+    }
+
     @Test fun skips_and_goes_back() {
         assertEquals(MediaCommand(MediaAction.NEXT), MediaParser.parse("Change the song!"))
         assertEquals(MediaCommand(MediaAction.NEXT), MediaParser.parse("skip this track"))
@@ -13,7 +20,8 @@ class MediaParserTest {
 
     @Test fun pauses_and_resumes() {
         assertEquals(MediaCommand(MediaAction.PAUSE), MediaParser.parse("pause the music"))
-        assertEquals(MediaCommand(MediaAction.RESUME), MediaParser.parse("play music"))
+        assertEquals(MediaCommand(MediaAction.PLAY), MediaParser.parse("play music"))
+        assertEquals(MediaCommand(MediaAction.PLAY, appName = "Spotify"), MediaParser.parse("Could you play some music on Spotify?"))
     }
 
     @Test fun searches_in_named_app() {

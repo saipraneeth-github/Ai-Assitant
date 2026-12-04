@@ -27,23 +27,61 @@ internal class WhatsAppSkill(
     private val open: (SkillContext, String, String) -> Boolean = { ctx, number, body ->
         openWhatsApp(ctx.appContext, number, body)
     },
+    private val share: (SkillContext, String) -> Boolean = { ctx, body ->
+        listOf("com.whatsapp", "com.whatsapp.w4b").any { pkg ->
+            val intent = Intent(Intent.ACTION_SEND).setType("text/plain").setPackage(pkg)
+                .putExtra(Intent.EXTRA_TEXT, body).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            try {
+                ctx.appContext.startActivity(intent)
+                true
+            } catch (_: ActivityNotFoundException) { false } catch (_: SecurityException) { false }
+        }
+    },
+    private val openHome: (SkillContext) -> Boolean = { ctx ->
+        val context = ctx.appContext
+        whatsappPackages.any { pkg ->
+            val intent = context.packageManager.getLaunchIntentForPackage(pkg)
+            intent != null && try {
+                context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                true
+            } catch (_: ActivityNotFoundException) {
+                false
+            } catch (_: SecurityException) {
+                false
+            }
+        }
+    },
 ) : Skill {
     override val id = "whatsapp"
 
     override fun match(utterance: Utterance): Match? = WhatsAppParser.parse(utterance.raw)?.let {
-        Match(1f, mapOf("recipient" to it.recipient, "draft" to it.draft.toString(), "body" to it.body))
+        Match(1f, mapOf("recipient" to it.recipient, "draft" to it.draft.toString(), "body" to it.body, "group" to it.group.toString()))
     }
 
     override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match): AssistantResponse {
         val name = match.slots.getValue("recipient")
         val draft = match.slots.getValue("draft").toBoolean()
         val body = match.slots.getValue("body")
+        if (match.slots["group"] == "true") return groupDraft(ctx, name, body)
         if (name.isBlank()) return AssistantResponse("Who should I open WhatsApp for?", pending = object : PendingAction {
             override suspend fun onReply(reply: Utterance) = if (YesNo.isNo(reply.text)) {
                 AssistantResponse(Spoken.CANCELLED)
             } else choose(ctx, reply.raw.trim(), draft, body)
         })
         return choose(ctx, name, draft, body)
+    }
+
+    private fun groupDraft(ctx: SkillContext, name: String, body: String): AssistantResponse {
+        if (body.isBlank()) return AssistantResponse("What should the WhatsApp message for $name say?", pending = object : PendingAction {
+            override suspend fun onReply(reply: Utterance) = if (reply.text in setOf("cancel", "stop", "never mind"))
+                AssistantResponse(Spoken.CANCELLED) else groupDraft(ctx, name, reply.raw.trim())
+        })
+        if (body.length > 2000) return AssistantResponse("Keep the WhatsApp draft under 2,001 characters.")
+        return AssistantResponse("Prepare this draft for $name? $body. You select the chat in WhatsApp.",
+            pending = Confirm(onYes = {
+                if (share(ctx, body)) AssistantResponse("Select $name in WhatsApp, review the draft, then tap Send.")
+                else AssistantResponse("I couldn't open the WhatsApp recipient picker. Check that WhatsApp is installed.")
+            }))
     }
 
     private suspend fun choose(ctx: SkillContext, name: String, draft: Boolean, body: String): AssistantResponse {
@@ -57,7 +95,14 @@ internal class WhatsAppSkill(
                 afterPermissionGranted = { choose(ctx, name, draft, body) },
             )
         }
-        val best = contacts.firstOrNull() ?: return AssistantResponse("I couldn't find $name in your phone contacts. Try their full name or international number.")
+        val best = contacts.firstOrNull() ?: return if (draft && body.isNotBlank()) groupDraft(ctx, name, body)
+        else AssistantResponse(
+            "I couldn't find $name in your phone contacts. Open WhatsApp so you can search there?",
+            pending = Confirm(onYes = {
+                if (openHome(ctx)) AssistantResponse("Search for $name in WhatsApp.")
+                else AssistantResponse("I couldn't open WhatsApp. Check that it's installed.")
+            }),
+        )
         val tied = contacts.takeWhile { it.score == best.score }
         if (tied.size == 1 && (best.score == 1f || contacts.size == 1)) return prepare(ctx, best.contact, draft, body)
         val names = contacts.mapIndexed { index, entry -> "${index + 1}, ${entry.contact.name}" }.joinToString(" or ")

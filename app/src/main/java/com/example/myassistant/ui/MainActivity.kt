@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import com.example.myassistant.MyAssistantApp
+import com.example.myassistant.core.AssistantState
 import com.example.myassistant.voice.HeadsetTrigger
 
 /**
@@ -56,6 +57,15 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         resumed = true
         headsetTrigger.start()
+        val container = (application as MyAssistantApp).container
+        container.openDueReminder = { reminder ->
+            if (hasWindowFocus() && container.orchestrator.state.value == AssistantState.IDLE &&
+                container.orchestrator.approval.value == null
+            ) {
+                startActivity(ReminderReplyActivity.intent(this, reminder, announce = true))
+                true
+            } else false
+        }
         dispatchTrigger()
     }
 
@@ -75,7 +85,9 @@ class MainActivity : ComponentActivity() {
         resumed = false
         super.onPause()
         headsetTrigger.stop()
-        (application as MyAssistantApp).container.setClipboardFocused(false)
+        val container = (application as MyAssistantApp).container
+        container.openDueReminder = null
+        container.setClipboardFocused(false)
     }
 
     override fun onDestroy() {

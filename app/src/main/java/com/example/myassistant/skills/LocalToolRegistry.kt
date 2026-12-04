@@ -86,8 +86,12 @@ internal class LocalToolRegistry(
 
     suspend fun prepare(
         output: String, ctx: SkillContext, utterance: Utterance, request: String, allowed: Set<String>,
+    ): (suspend () -> AssistantResponse?)? =
+        IntentProposalParser.parse(output)?.let { prepare(it, ctx, utterance, request, allowed) }
+
+    suspend fun prepare(
+        proposal: JSONObject, ctx: SkillContext, utterance: Utterance, request: String, allowed: Set<String>,
     ): (suspend () -> AssistantResponse?)? {
-        val proposal = IntentProposalParser.parse(output) ?: return null
         val name = proposal.opt("intent") as? String ?: return null
         // E2B sometimes echoes the intent name as the skill field. Accept only that exact
         // alternate shape. The normal schema, allowlist, parser and policy checks still apply.

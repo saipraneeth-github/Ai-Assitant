@@ -5,7 +5,6 @@ import android.content.Intent
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
-import android.os.SystemClock
 import android.view.KeyEvent
 
 /**
@@ -16,7 +15,6 @@ import android.view.KeyEvent
 class HeadsetTrigger(context: Context, private val onTrigger: () -> Unit) {
 
     private val session = MediaSession(context, "MyAssistantHeadset")
-    private var lastTriggerMs = 0L
 
     init {
         session.setCallback(object : MediaSession.Callback() {
@@ -30,13 +28,7 @@ class HeadsetTrigger(context: Context, private val onTrigger: () -> Unit) {
                     mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
                 } ?: return false
 
-                val supported = event.keyCode == KeyEvent.KEYCODE_HEADSETHOOK ||
-                    event.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ||
-                    event.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY ||
-                    event.keyCode == KeyEvent.KEYCODE_MEDIA_PAUSE ||
-                    event.keyCode == KeyEvent.KEYCODE_VOICE_ASSIST
-
-                if (!supported) return false
+                if (!HeadsetKeys.supports(event.keyCode)) return false
                 if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                     triggerDebounced()
                 }
@@ -47,10 +39,7 @@ class HeadsetTrigger(context: Context, private val onTrigger: () -> Unit) {
     }
 
     private fun triggerDebounced() {
-        val now = SystemClock.elapsedRealtime()
-        if (now - lastTriggerMs < 400L) return
-        lastTriggerMs = now
-        onTrigger()
+        if (HeadsetKeys.claim()) onTrigger()
     }
 
     fun start() {

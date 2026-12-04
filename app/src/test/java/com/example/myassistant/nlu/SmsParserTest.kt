@@ -7,6 +7,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SmsParserTest {
+    @Test fun explicit_send_keeps_original_message_text() {
+        val command = SmsParser.parse("Send an SMS to Mom: Meet at Gate B.")!!
+        assertTrue(command.send)
+        assertEquals("Mom", command.name)
+        assertEquals("Meet at Gate B.", command.body)
+        assertFalse(SmsParser.parse("Text Mom saying hello")!!.send)
+        assertNull(WhatsAppParser.parse("Send a text to Mom saying I'm on WhatsApp"))
+        assertTrue(WhatsAppParser.parse("Send a text to Mom on WhatsApp saying Hi")!!.draft)
+    }
     @Test fun text_with_body() {
         val c = SmsParser.parse("text mom saying i'm running late")!!
         assertEquals("mom", c.name)

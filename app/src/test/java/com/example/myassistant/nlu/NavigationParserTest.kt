@@ -5,6 +5,13 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class NavigationParserTest {
+    @Test fun open_maps_and_navigate_with_destination() {
+        assertEquals(
+            NavigationCommand("Madhapur", "Maps"),
+            NavigationParser.command("Open Maps and navigate to Madhapur."),
+        )
+    }
+
     @Test fun navigate_to() = assertEquals("the airport", NavigationParser.parse("navigate to the airport"))
     @Test fun directions_to() = assertEquals("home", NavigationParser.parse("directions to home"))
     @Test fun take_me_to() = assertEquals("work", NavigationParser.parse("take me to work"))

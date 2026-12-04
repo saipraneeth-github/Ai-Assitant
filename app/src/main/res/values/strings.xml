@@ -5,4 +5,11 @@
     <string name="widget_talk">Talk to MyAssistant</string>
     <string name="tile_label">Assistant</string>
     <string name="widget_label">MyAssistant</string>
+    <string name="wake_word_title">Hey Echo</string>
+    <string name="wake_word_notification">Say “Hey Echo”, then speak after you hear “Listening”.</string>
+    <string name="wake_word_description">Listen for “Hey Echo” on this device, including when the app is in the background.</string>
+    <string name="wake_word_start">Enable Hey Echo</string>
+    <string name="wake_word_stop">Stop Hey Echo</string>
+    <string name="wake_word_starting">Starting the offline wake detector…</string>
+    <string name="wake_word_permission">Allow microphone access to enable Hey Echo.</string>
 </resources>

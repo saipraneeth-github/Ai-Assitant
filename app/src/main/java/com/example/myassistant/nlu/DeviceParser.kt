@@ -9,7 +9,7 @@ data class DeviceCommand(val action: DeviceAction, val appName: String? = null)
 /** Pure parser for device-control phrases (no Android types). */
 object DeviceParser {
     private val politePrefix = Regex("""^(?:(?:please|hey|ok|okay|can you|could you|would you|will you)\s+)+""")
-    private val openApp = Regex("""^(?:open|launch|start|run)\s+(?:the\s+)?(?:app\s+)?(.+)$""")
+    private val openApp = Regex("""^(?:open|launch|start|run)\s+(?:the\s+|my\s+)?(?:app\s+)?(.+)$""")
 
     fun parse(text: String): DeviceCommand? {
         val t = text.trim().replace(politePrefix, "").trim()

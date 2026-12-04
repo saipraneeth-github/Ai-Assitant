@@ -9,6 +9,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.speech.RecognitionListener
+import android.speech.RecognitionSupport
+import android.speech.RecognitionSupportCallback
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.util.Log
@@ -16,9 +18,11 @@ import androidx.core.content.ContextCompat
 import com.example.myassistant.core.SttEngine
 import com.example.myassistant.core.SttFailure
 import com.example.myassistant.core.SttResult
+import com.example.myassistant.core.WakeCommandCapture
+import com.example.myassistant.service.VoiceForegroundService
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
-import kotlinx.coroutines.Dispatchers
+import kotlin.coroutines.resume
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.awaitClose
@@ -26,22 +30,22 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.job
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Speech-to-text engine tuned for responsive conversational AI:
- * - Prefers Android's on-device recognizer, and automatically retries with the standard system
- *   SpeechRecognizer when a language (e.g. Telugu te-IN) lacks a downloaded on-device pack.
+ * - Both modes use Android's on-device recognizer and can retry with an installed regional variant.
  * - Requests top-3 hypotheses and picks the highest-confidence non-blank transcript.
  * - Streams normalized microphone energy (0f..1f) for a live voice-reactive AI orb.
  */
 class AndroidSttEngine(
     private val context: Context,
+    private val localSpeech: suspend (Locale, (Float) -> Unit) -> SttResult? = { _, _ -> null },
+    private val englishCommandSpeech: suspend ((Float) -> Unit) -> SttResult? = { null },
+    private val stitchDictation: suspend () -> Boolean = { false },
     private val speechLocale: suspend () -> Locale = { Locale.getDefault() },
 ) : SttEngine {
-    private val mutex = Mutex()
     private val active = AtomicReference<Job?>()
     private val activeSession = AtomicReference<SpeechSession?>()
     private var nextSegment = 0L
@@ -57,6 +61,13 @@ class AndroidSttEngine(
     ): SttResult = listen(confirmation = false, onPartial = onPartial, onRmsChanged = onRmsChanged)
 
     override suspend fun listenForConfirmation(): SttResult = listen(confirmation = true)
+
+    suspend fun listenForReminderReply(waitingForTime: Boolean): SttResult =
+        withTimeoutOrNull(14_000L) {
+            val hints = if (waitingForTime) emptyList()
+            else listOf("close", "close it", "postpone", "snooze", "dismiss")
+            listen(confirmation = false, replyHints = hints)
+        } ?: SttResult.Failure(SttFailure.TIMEOUT)
 
     /** Interpreter capture (T-079): listens in an explicit locale instead of the assistant preference. */
     suspend fun listenIn(
@@ -75,49 +86,80 @@ class AndroidSttEngine(
         localeOverride: Locale? = null,
         onPartial: (String) -> Unit = {},
         onRmsChanged: (Float) -> Unit = {},
-    ): SttResult = withContext(Dispatchers.Main) {
-        mutex.withLock {
-            val job = currentCoroutineContext().job
-            active.set(job)
-            try {
-                val locale = localeOverride ?: speechLocale()
-                val primary = runSession(confirmation, locale, preferOnDevice = true, onPartial, onRmsChanged)
-                // If an explicit language pack (e.g. Telugu) isn't downloaded for on-device STT,
-                // transparently retry using the standard Android SpeechRecognizer.
-                val afterOnlineRetry = if (primary is SttResult.Failure &&
-                    primary.reason == SttFailure.UNAVAILABLE &&
-                    SpeechRecognizer.isRecognitionAvailable(context)
-                ) {
-                    runSession(confirmation, locale, preferOnDevice = false, onPartial, onRmsChanged)
-                } else {
-                    primary
+        replyHints: List<String>? = null,
+    ): SttResult = VoiceForegroundService.withMicrophone {
+        val job = currentCoroutineContext().job
+        active.set(job)
+        try {
+            val requested = localeOverride ?: speechLocale()
+            val shortEnglishReply = confirmation || replyHints != null
+            val locale = if (shortEnglishReply && requested.language != "en") Locale.forLanguageTag("en-IN") else requested
+            if (!shortEnglishReply) {
+                val wakeCommand = currentCoroutineContext()[WakeCommandCapture.Key] != null
+                if (locale.language == "en" && localeOverride == null && (wakeCommand || !stitchDictation())) {
+                    englishCommandSpeech(onRmsChanged)?.let { return@withMicrophone it }
                 }
-                // If an explicit language pack (e.g. Telugu) still isn't installed on the phone,
-                // fall back to the device's default recognizer so Gemma can translate phonetic speech.
-                if (afterOnlineRetry is SttResult.Failure &&
-                    (afterOnlineRetry.reason == SttFailure.UNAVAILABLE || afterOnlineRetry.reason == SttFailure.NETWORK) &&
-                    localeOverride != null &&
-                    localeOverride.language != Locale.getDefault().language
-                ) {
-                    runSession(confirmation, Locale.getDefault(), preferOnDevice = true, onPartial, onRmsChanged)
-                } else {
-                    afterOnlineRetry
-                }
-            } finally {
-                activeSession.set(null)
-                active.compareAndSet(job, null)
+                localSpeech(locale, onRmsChanged)?.let { return@withMicrophone it }
             }
+            val interpreter = localeOverride != null
+            val primary = runSession(confirmation, locale, interpreter, onPartial, onRmsChanged, replyHints)
+            if (!primary.needsRegionalFallback()) return@withMicrophone primary
+
+            val englishFallback = offlineEnglishFallback(locale)
+            if (englishFallback != null) {
+                val fallback = runSession(confirmation, englishFallback, interpreter, onPartial, onRmsChanged, replyHints)
+                if (!fallback.needsRegionalFallback()) return@withMicrophone fallback
+            }
+
+            val alternative = installedAlternative(locale, englishFallback) ?: return@withMicrophone primary
+            runSession(confirmation, alternative, interpreter, onPartial, onRmsChanged, replyHints)
+        } finally {
+            activeSession.set(null)
+            active.compareAndSet(job, null)
+        }
+    }
+
+    private suspend fun installedAlternative(locale: Locale, alreadyTried: Locale?): Locale? {
+        if (Build.VERSION.SDK_INT < 33 || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) return null
+        val recognizer = runCatching { VoiceForegroundService.newOfflineRecognizer(context) }.getOrNull() ?: return null
+        try {
+            val request = recognitionIntent(false, locale, interpreter = true)
+            return withTimeoutOrNull(1_500L) {
+                suspendCancellableCoroutine { continuation ->
+                    try {
+                        recognizer.checkRecognitionSupport(request, context.mainExecutor, object : RecognitionSupportCallback {
+                            override fun onSupportResult(support: RecognitionSupport) {
+                                if (continuation.isActive) {
+                                    continuation.resume(alternativeSpeechLocale(locale, support.installedOnDeviceLanguages, alreadyTried))
+                                }
+                            }
+
+                            override fun onError(error: Int) {
+                                if (continuation.isActive) continuation.resume(null)
+                            }
+                        })
+                    } catch (_: RuntimeException) {
+                        continuation.resume(null)
+                    }
+                }
+            }
+        } finally {
+            recognizer.destroy()
         }
     }
 
     private suspend fun runSession(
         confirmation: Boolean,
         locale: Locale,
-        preferOnDevice: Boolean,
+        interpreter: Boolean,
         onPartial: (String) -> Unit,
         onRmsChanged: (Float) -> Unit,
+        replyHints: List<String>?,
     ): SttResult {
-        val session = SpeechSession { confirm -> recognize(confirm, locale, preferOnDevice) }
+        val wakeCommand = currentCoroutineContext()[WakeCommandCapture.Key] != null
+        val session = SpeechSession(stitch = !wakeCommand && !confirmation && !interpreter && replyHints == null && stitchDictation()) { confirm ->
+            recognize(confirm, locale, interpreter, replyHints)
+        }
         activeSession.set(session)
         return session.listen(confirmation, onPartial, onRmsChanged)
     }
@@ -131,7 +173,7 @@ class AndroidSttEngine(
     }
 
     @SuppressLint("MissingPermission") // Permission is checked before each arm.
-    private fun recognize(confirmation: Boolean, locale: Locale, preferOnDevice: Boolean) = callbackFlow {
+    private fun recognize(confirmation: Boolean, locale: Locale, interpreter: Boolean, replyHints: List<String>?) = callbackFlow {
         fun finish(event: RecognitionEvent) {
             trySend(event)
             close()
@@ -146,13 +188,7 @@ class AndroidSttEngine(
 
         val id = ++nextSegment
         val rec = try {
-            when {
-                preferOnDevice && SpeechRecognizer.isOnDeviceRecognitionAvailable(context) ->
-                    SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-                SpeechRecognizer.isRecognitionAvailable(context) ->
-                    SpeechRecognizer.createSpeechRecognizer(context)
-                else -> null
-            }
+            VoiceForegroundService.newOfflineRecognizer(context)
         } catch (_: SecurityException) {
             finish(RecognitionEvent.Error(SttFailure.NO_PERMISSION))
             return@callbackFlow
@@ -182,6 +218,7 @@ class AndroidSttEngine(
                 if (ready || started) return
                 ready = true
                 val now = SystemClock.elapsedRealtime()
+                Log.i("MyAssistant", "recognizer=ready mode=stt locale=${locale.toLanguageTag()}")
                 Log.d(TAG, "segment=$id readyAtMs=$now armToReadyMs=${now - armedAt}")
                 trySend(RecognitionEvent.Ready)
             }
@@ -203,12 +240,13 @@ class AndroidSttEngine(
             }
 
             override fun onError(error: Int) {
-                Log.d(TAG, "segment=$id error=$error")
+                Log.i("MyAssistant", "recognizer=ended mode=stt status=error code=$error speech_started=$started")
                 finish(mapError(error))
             }
 
             override fun onResults(results: Bundle?) {
                 val text = results.bestTranscript()
+                Log.i("MyAssistant", "recognizer=ended mode=stt status=result usable=${text != null}")
                 finish(if (text == null) RecognitionEvent.Error(SttFailure.NO_MATCH) else RecognitionEvent.Final(text))
             }
 
@@ -226,7 +264,7 @@ class AndroidSttEngine(
 
         try {
             rec.setRecognitionListener(listener)
-            rec.startListening(recognitionIntent(confirmation, locale, preferOnDevice))
+            rec.startListening(recognitionIntent(confirmation, locale, interpreter, replyHints))
         } catch (_: SecurityException) {
             finish(RecognitionEvent.Error(SttFailure.NO_PERMISSION))
         } catch (e: RuntimeException) {
@@ -234,22 +272,26 @@ class AndroidSttEngine(
             finish(RecognitionEvent.Error(SttFailure.OTHER, retryable = true))
         }
         awaitClose {
+            runCatching { rec.cancel() }
             runCatching { rec.destroy() }
         }
     }.buffer(64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
-    private fun recognitionIntent(confirmation: Boolean, locale: Locale, preferOnDevice: Boolean) =
+    private fun recognitionIntent(confirmation: Boolean, locale: Locale, interpreter: Boolean, replyHints: List<String>? = null) =
         Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale.toLanguageTag())
-            if (preferOnDevice) {
-                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-            }
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, if (confirmation) 2 else 3)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, !confirmation)
+            if (replyHints != null) {
+                if (Build.VERSION.SDK_INT >= 33 && replyHints.isNotEmpty()) {
+                    putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, ArrayList(replyHints))
+                }
+                return@apply
+            }
+            if (interpreter) return@apply
             if (!confirmation) {
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1_900L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1_300L)
                 if (Build.VERSION.SDK_INT >= 33) {
                     putExtra(RecognizerIntent.EXTRA_ENABLE_FORMATTING, RecognizerIntent.FORMATTING_OPTIMIZE_QUALITY)
                     putStringArrayListExtra(
@@ -302,4 +344,20 @@ class AndroidSttEngine(
     private companion object {
         const val TAG = "AndroidSttEngine"
     }
+}
+
+private fun SttResult.needsRegionalFallback(): Boolean =
+    this is SttResult.Failure && (reason == SttFailure.UNAVAILABLE || reason == SttFailure.NETWORK)
+
+// Some on-device services time out when asked about an unavailable regional English model.
+// Arm US English directly once before probing for any other installed regional variants.
+internal fun offlineEnglishFallback(requested: Locale): Locale? =
+    Locale.US.takeIf { requested.language == it.language && requested != it }
+
+internal fun alternativeSpeechLocale(requested: Locale, installedTags: List<String>, alreadyTried: Locale? = null): Locale? {
+    val alternatives = installedTags.map(Locale::forLanguageTag).filter { candidate ->
+        candidate != requested && candidate != alreadyTried && candidate.language == requested.language &&
+            (requested.script.isEmpty() || candidate.script.isEmpty() || requested.script == candidate.script)
+    }
+    return alternatives.firstOrNull { it == Locale.getDefault() } ?: alternatives.firstOrNull()
 }

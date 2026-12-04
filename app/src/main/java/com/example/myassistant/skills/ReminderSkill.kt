@@ -9,7 +9,6 @@ import androidx.room.withTransaction
 import com.example.myassistant.core.AssistantResponse
 import com.example.myassistant.core.Match
 import com.example.myassistant.core.PendingAction
-import com.example.myassistant.core.PermissionNeeded
 import com.example.myassistant.core.Skill
 import com.example.myassistant.core.SkillContext
 import com.example.myassistant.core.Spoken
@@ -41,31 +40,63 @@ class ReminderSkill(
 
     // Routing is stable for a given phrase; the trigger time is computed at match time (≈ run time).
     override fun match(utterance: Utterance): Match? {
-        ReminderClock.ambiguousRequest(utterance.text)?.let {
+        val request = ReminderParser.normalizeRequest(utterance.text) ?: return null
+        ReminderParser.timeOnly(request.removePrefix("remind me "))?.let {
+            return Match(1f, mapOf("timeOnly" to it))
+        }
+        ReminderClock.ambiguousRequest(request)?.let {
             return Match(1.0f, mapOf("clarify" to "true"))
         }
-        val cmd = ReminderParser.parse(utterance.text, nowMillis()) ?: return null
+        val cmd = ReminderParser.parse(utterance.text, nowMillis()) ?: return Match(
+            1f, mapOf("task" to request.removePrefix("remind me ").removePrefix("to ")),
+        )
         return Match(1.0f, mapOf("text" to cmd.text, "triggerAt" to cmd.triggerAtEpochMs.toString()))
     }
 
     override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match): AssistantResponse {
+        match.slots["timeOnly"]?.let { time ->
+            return AssistantResponse("What should I remind you about?", pending = object : PendingAction {
+                override suspend fun onReply(reply: Utterance): AssistantResponse {
+                    if (reply.text in setOf("cancel", "stop", "no")) return AssistantResponse(Spoken.CANCELLED)
+                    if (ReminderParser.missingTask(reply.text)) {
+                        return AssistantResponse("I still need the task. What should I remind you about?", pending = this)
+                    }
+                    val timeReply = checkNotNull(askTime(ctx, reply.raw.trim()).pending)
+                    return timeReply.onReply(Utterance(time))
+                }
+            })
+        }
         if (match.slots["clarify"] == "true") {
-            val (text, clock) = ReminderClock.ambiguousRequest(utterance.text)
+            val (text, clock) = ReminderParser.normalizeRequest(utterance.text)?.let(ReminderClock::ambiguousRequest)
                 ?: return AssistantResponse(Spoken.DIDNT_CATCH)
             return clarifyReminderPeriod(clock, nowMillis) { trigger ->
                 run(ctx, utterance, Match(1f, mapOf("text" to text, "triggerAt" to trigger.toString())))
             }
+        }
+        if ("task" in match.slots) {
+            val task = match.slots.getValue("task")
+            if (task.isBlank()) return AssistantResponse("What should I remind you about?", pending = object : PendingAction {
+                override suspend fun onReply(reply: Utterance): AssistantResponse =
+                    if (reply.text in setOf("cancel", "stop", "no")) AssistantResponse(Spoken.CANCELLED)
+                    else askTime(ctx, reply.raw.trim())
+            })
+            return askTime(ctx, task)
         }
         // Notifications need POST_NOTIFICATIONS on Android 13+; ask via the UI if missing.
         if (Build.VERSION.SDK_INT >= 33 &&
             ContextCompat.checkSelfPermission(ctx.appContext, Manifest.permission.POST_NOTIFICATIONS) !=
             PackageManager.PERMISSION_GRANTED
         ) {
-            throw PermissionNeeded(Manifest.permission.POST_NOTIFICATIONS)
+            return AssistantResponse(
+                "Allow notifications so I can alert you when this reminder is due.",
+                needsPermission = Manifest.permission.POST_NOTIFICATIONS,
+                afterPermissionGranted = { run(ctx, utterance, match) },
+            )
         }
 
         val text = match.slots.getValue("text")
         val triggerAt = match.slots.getValue("triggerAt").toLong()
+        if (triggerAt <= nowMillis()) return askTime(ctx, text)
         var reminderId = 0L
         var logId = 0L
         database.withTransaction {
@@ -100,7 +131,28 @@ class ReminderSkill(
             AssistantResponse("Okay, I'll remind you around $whenPhrase (exact alarms are off).")
         }
     }
+
+    private fun askTime(ctx: SkillContext, task: String): AssistantResponse =
+        askReminderTime("When should I remind you?", nowMillis) { trigger ->
+            run(ctx, Utterance(task), Match(1f, mapOf("text" to task, "triggerAt" to trigger.toString())))
+        }
 }
+
+internal fun askReminderTime(
+    prompt: String,
+    nowMillis: () -> Long = System::currentTimeMillis,
+    schedule: suspend (Long) -> AssistantResponse,
+): AssistantResponse = AssistantResponse(prompt, pending = object : PendingAction {
+    override suspend fun onReply(reply: Utterance): AssistantResponse {
+        if (reply.text in setOf("cancel", "stop", "close", "never mind")) return AssistantResponse(Spoken.CANCELLED)
+        ReminderParser.relativeSeconds(reply.text)?.let { return schedule(nowMillis() + it * 1000L) }
+        val clock = ReminderClock.parse(reply.text)
+            ?: return askReminderTime("Say a time, like in ten minutes or at 6 P.M.", nowMillis, schedule)
+        if (clock.needsPeriod) return clarifyReminderPeriod(clock, nowMillis, schedule)
+        return clock.triggerAt(nowMillis())?.let { schedule(it) }
+            ?: askReminderTime("That time has passed. What time should I use?", nowMillis, schedule)
+    }
+})
 
 internal fun clarifyReminderPeriod(
     clock: ReminderClock,
