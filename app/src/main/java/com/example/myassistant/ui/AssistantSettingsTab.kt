@@ -141,6 +141,8 @@ internal fun PrototypeCard(content: @Composable ColumnScope.() -> Unit) {
 internal fun SettingsTabContent(
     assistantName: String,
     onSaveAssistantName: (String) -> Unit,
+    userDisplayName: String = "",
+    onSaveUserDisplayName: (String) -> Unit = {},
     internetLookups: InternetLookups,
     onInternetLookupsChange: (InternetLookups) -> Unit,
     homeCity: String,
@@ -165,6 +167,7 @@ internal fun SettingsTabContent(
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
     var nameDraft by remember(assistantName) { mutableStateOf(assistantName) }
+    var userNameDraft by remember(userDisplayName) { mutableStateOf(userDisplayName) }
     var cityDraft by remember(homeCity) { mutableStateOf(homeCity) }
     var permTick by remember { mutableStateOf(0) }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -203,29 +206,22 @@ internal fun SettingsTabContent(
                 "Use the MyAssistant Quick Settings tile or home-screen widget to talk. Choose Power menu in your phone’s power-button settings to restore restart and shutdown. Select MyAssistant as the digital assistant for supported headset voice buttons.",
                 style = MaterialTheme.typography.bodySmall,
             )
-            Text("Assistant name", style = MaterialTheme.typography.labelLarge)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OutlinedTextField(
-                    value = nameDraft,
-                    onValueChange = { nameDraft = it.take(32) },
-                    modifier = Modifier.weight(1f),
-                    placeholder = { Text("e.g. Nova, Jarvis, MyAssistant") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                )
-                Button(
-                    enabled = nameDraft.trim().isNotEmpty() && nameDraft.trim() != assistantName,
-                    onClick = { onSaveAssistantName(nameDraft) },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.heightIn(min = 52.dp),
-                ) {
-                    Text("Save")
-                }
-            }
+            SettingsTextSaveField(
+                label = "Assistant name",
+                value = nameDraft,
+                onValueChange = { nameDraft = it.take(32) },
+                placeholder = "e.g. Nova, Jarvis, MyAssistant",
+                saveEnabled = nameDraft.trim().isNotEmpty() && nameDraft.trim() != assistantName,
+                onSave = { onSaveAssistantName(nameDraft) },
+            )
+            SettingsTextSaveField(
+                label = "Your name (greetings & reminders)",
+                value = userNameDraft,
+                onValueChange = { userNameDraft = it.take(32) },
+                placeholder = "e.g. Sai (leave blank for neutral)",
+                saveEnabled = userNameDraft.trim() != userDisplayName,
+                onSave = { onSaveUserDisplayName(userNameDraft) },
+            )
             Text("Connectivity mode", style = MaterialTheme.typography.labelLarge)
             Text(
                 "In Auto mode, the AI stays offline for local/personal tasks and only checks the web when live info is needed.",
@@ -519,6 +515,40 @@ internal fun SettingsTabContent(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SettingsTextSaveField(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    saveEnabled: Boolean,
+    onSave: () -> Unit,
+) {
+    Text(label, style = MaterialTheme.typography.labelLarge)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = Modifier.weight(1f),
+            placeholder = { Text(placeholder) },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+        )
+        Button(
+            enabled = saveEnabled,
+            onClick = onSave,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.heightIn(min = 52.dp),
+        ) {
+            Text("Save")
         }
     }
 }

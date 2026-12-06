@@ -44,6 +44,10 @@ class TestReminderDao : ReminderDao {
         return id
     }
     override suspend fun pending(): List<ReminderEntity> = rows.filter { !it.fired }.sortedBy { it.triggerAt }
+    override fun observeAll(): kotlinx.coroutines.flow.Flow<List<ReminderEntity>> =
+        kotlinx.coroutines.flow.flowOf(rows.sortedWith(compareBy<ReminderEntity> { it.fired }.thenBy { it.triggerAt }))
+    override suspend fun all(): List<ReminderEntity> =
+        rows.sortedWith(compareBy<ReminderEntity> { it.fired }.thenBy { it.triggerAt })
     override suspend fun between(start: Long, end: Long): List<ReminderEntity> =
         rows.filter { it.triggerAt in start until end }.sortedBy { it.triggerAt }
     override suspend fun byId(id: Long): ReminderEntity? = rows.firstOrNull { it.id == id }
@@ -61,6 +65,11 @@ class TestReminderDao : ReminderDao {
         val before = rows.size
         rows.removeAll { it.id == id }
         return before - rows.size
+    }
+    override suspend fun deleteAll(): Int {
+        val before = rows.size
+        rows.clear()
+        return before
     }
 }
 

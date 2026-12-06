@@ -362,7 +362,12 @@ class AppContainer(application: Context) {
         listOf(
             guarded(com.example.myassistant.skills.IrSkill(irHardware, irRemoteStore) { sweepCat -> requestOpenIrRemote(sweepCat) }),
             guarded(com.example.myassistant.skills.TimeDateSkill()),
-            guarded(com.example.myassistant.skills.ReminderStatusSkill(database.reminderDao())),
+            guarded(
+                com.example.myassistant.skills.ReminderStatusSkill(database.reminderDao()) { id ->
+                    com.example.myassistant.service.ReminderScheduler.cancel(appContext, id)
+                    com.example.myassistant.service.ReminderReceiver.clearAlert(appContext, id)
+                },
+            ),
             guarded(CapabilitySkill(contactResolver)),
             guarded(com.example.myassistant.skills.ActivityPatternsSkill({ database.actionLogDao().latest(256) })),
             guarded(captureSkill),

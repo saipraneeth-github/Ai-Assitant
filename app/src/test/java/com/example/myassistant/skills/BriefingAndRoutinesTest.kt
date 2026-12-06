@@ -88,6 +88,8 @@ class BriefingAndRoutinesTest {
 
     private val reminders = object : ReminderDao {
         override suspend fun pending(): List<ReminderEntity> = emptyList()
+        override fun observeAll(): kotlinx.coroutines.flow.Flow<List<ReminderEntity>> = kotlinx.coroutines.flow.flowOf(emptyList())
+        override suspend fun all(): List<ReminderEntity> = emptyList()
         override suspend fun between(start: Long, end: Long): List<ReminderEntity> = error("Unexpected read")
         override suspend fun insert(reminder: ReminderEntity): Long = error("Unexpected write")
         override suspend fun byId(id: Long): ReminderEntity? = error("Unexpected read")
@@ -97,6 +99,7 @@ class BriefingAndRoutinesTest {
         override suspend fun close(id: Long, triggerAt: Long): Int = error("Unexpected close")
         override suspend fun markFired(id: Long): Int = error("Unexpected write")
         override suspend fun delete(id: Long): Int = error("Unexpected write")
+        override suspend fun deleteAll(): Int = error("Unexpected write")
     }
 
     private val notes = object : NoteDao {

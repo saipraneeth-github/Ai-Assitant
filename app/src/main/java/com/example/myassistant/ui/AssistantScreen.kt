@@ -133,10 +133,12 @@ private enum class AssistantTab(val label: String, val glyph: AssistantIcon) {
 fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     val state by viewModel.state.collectAsState()
     val assistantName by viewModel.assistantName.collectAsState()
+    val userDisplayName by viewModel.userDisplayName.collectAsState()
     val internetLookups by viewModel.internetLookups.collectAsState()
     val transcript by viewModel.transcript.collectAsState()
     val chatSessions by viewModel.chatSessions.collectAsState()
     val activeSessionId by viewModel.activeSessionId.collectAsState()
+    val reminders by viewModel.reminders.collectAsState()
     val history by viewModel.history.collectAsState()
     val toolPolicies by viewModel.toolPolicies.collectAsState()
     val speechPreferences by viewModel.speechPreferences.collectAsState(initial = SpeechPreferences())
@@ -239,6 +241,7 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                 AssistantTab.HISTORY -> HistoryTabContent(
                     chatSessions = chatSessions,
                     activeSessionId = activeSessionId,
+                    reminders = reminders,
                     actionEntries = history,
                     onOpenSession = { id ->
                         viewModel.openChatSession(id)
@@ -250,10 +253,14 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                     },
                     onDeleteSession = viewModel::deleteChatSession,
                     onClearChats = viewModel::clearChatHistory,
+                    onDeleteReminder = viewModel::deleteReminder,
+                    onClearReminders = viewModel::clearAllReminders,
                 )
                 AssistantTab.SETTINGS -> SettingsTabContent(
                     assistantName = assistantName,
                     onSaveAssistantName = viewModel::setAssistantName,
+                    userDisplayName = userDisplayName,
+                    onSaveUserDisplayName = viewModel::setUserDisplayName,
                     internetLookups = internetLookups,
                     onInternetLookupsChange = viewModel::setInternetLookups,
                     homeCity = homeCity,

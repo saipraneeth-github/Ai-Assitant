@@ -114,6 +114,7 @@ import com.example.myassistant.core.ApprovalPrompt
 import com.example.myassistant.core.AssistantState
 import com.example.myassistant.core.InternetLookups
 import com.example.myassistant.core.SpeechPreferences
+import com.example.myassistant.data.ReminderEntity
 import com.example.myassistant.data.SavedChatSession
 import com.example.myassistant.skills.ToolPermission
 import java.time.Instant
@@ -123,22 +124,29 @@ import java.util.Locale
 import kotlinx.coroutines.delay
 
 
+private enum class HistorySegment { CHATS, REMINDERS, ACTIONS }
+
 @Composable
 internal fun HistoryTabContent(
     chatSessions: List<SavedChatSession>,
     activeSessionId: String?,
+    reminders: List<ReminderEntity> = emptyList(),
     actionEntries: List<HistoryEntry>,
     onOpenSession: (String) -> Unit,
     onNewChat: () -> Unit,
     onDeleteSession: (String) -> Unit,
     onClearChats: () -> Unit,
+    onDeleteReminder: (Long) -> Unit = {},
+    onClearReminders: () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
-    var showChats by rememberSaveable { mutableStateOf(true) }
+    var segment by rememberSaveable { mutableStateOf(HistorySegment.CHATS) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var confirmClear by remember { mutableStateOf(false) }
+    var confirmClearReminders by remember { mutableStateOf(false) }
     val timeFormat = remember { DateTimeFormatter.ofPattern("HH:mm") }
     val dateFormat = remember { DateTimeFormatter.ofPattern("MMM d, HH:mm") }
+    val reminderFormat = remember { DateTimeFormatter.ofPattern("MMM d, h:mm a") }
 
     val filteredSessions = remember(chatSessions, searchQuery) {
         val q = searchQuery.trim()
@@ -161,7 +169,7 @@ internal fun HistoryTabContent(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("History", style = MaterialTheme.typography.titleLarge, color = colors.onBackground)
-                if (showChats) {
+                if (segment == HistorySegment.CHATS) {
                     Surface(
                         onClick = onNewChat,
                         shape = CircleShape,
@@ -192,10 +200,14 @@ internal fun HistoryTabContent(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Row(Modifier.padding(3.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf(true to "Chats (${chatSessions.size})", false to "Actions (${actionEntries.size})").forEach { (isChats, label) ->
-                        val active = showChats == isChats
+                    listOf(
+                        HistorySegment.CHATS to "Chats (${chatSessions.size})",
+                        HistorySegment.REMINDERS to "Reminders (${reminders.size})",
+                        HistorySegment.ACTIONS to "Actions (${actionEntries.size})",
+                    ).forEach { (tab, label) ->
+                        val active = segment == tab
                         Surface(
-                            onClick = { showChats = isChats },
+                            onClick = { segment = tab },
                             shape = CircleShape,
                             color = if (active) colors.primary else Color.Transparent,
                             modifier = Modifier.weight(1f),
@@ -209,6 +221,8 @@ internal fun HistoryTabContent(
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                                     color = if (active) colors.onPrimary else colors.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                         }
@@ -217,7 +231,7 @@ internal fun HistoryTabContent(
             }
         }
 
-        if (showChats) {
+        if (segment == HistorySegment.CHATS) {
             if (chatSessions.isNotEmpty()) {
                 item {
                     OutlinedTextField(
@@ -266,7 +280,112 @@ internal fun HistoryTabContent(
                         }
                     }
                 }
+            } else if (segment == HistorySegment.REMINDERS) {
+            if (reminders.isEmpty()) {
+                item {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        color = colors.surfaceVariant.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, colors.outlineVariant),
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .background(colors.primaryContainer.copy(alpha = 0.6f), CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AssistantGlyph(AssistantIcon.HISTORY, Modifier.size(20.dp), colors.onPrimaryContainer)
+                            }
+                            Text("No saved reminders", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+                            Text(
+                                "Ask the assistant to remind you, or delete old reminders here at any time.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                }
             } else {
+                val nowMs = System.currentTimeMillis()
+                items(reminders, key = { it.id }) { reminder ->
+                    val statusLabel = when {
+                        reminder.fired -> "Fired"
+                        reminder.triggerAt <= nowMs -> "Overdue"
+                        else -> "Scheduled"
+                    }
+                    val statusBg = if (reminder.fired) colors.surfaceVariant else colors.secondaryContainer
+                    val statusFg = if (reminder.fired) colors.onSurfaceVariant else colors.onSecondaryContainer
+                    val stamp = Instant.ofEpochMilli(reminder.triggerAt)
+                        .atZone(ZoneId.systemDefault())
+                        .format(reminderFormat)
+                    PrototypeCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = reminder.text,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .semantics { contentDescription = "Delete reminder" }
+                                    .clickable(role = Role.Button) { onDeleteReminder(reminder.id) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AssistantGlyph(AssistantIcon.DELETE, Modifier.size(15.dp), colors.onSurfaceVariant)
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Surface(color = statusBg, shape = RoundedCornerShape(8.dp)) {
+                                Text(
+                                    text = statusLabel,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = statusFg,
+                                )
+                            }
+                            Text(
+                                text = stamp,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = PrototypeMono,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                item {
+                    OutlinedButton(
+                        onClick = { confirmClearReminders = true },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, colors.error.copy(alpha = 0.45f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.error),
+                    ) {
+                        Text("Delete all reminders", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        } else {
                 items(filteredSessions, key = { it.id }) { session ->
                     val isCurrent = session.id == activeSessionId
                     val preview = session.messages.lastOrNull()?.text.orEmpty()
@@ -355,6 +474,111 @@ internal fun HistoryTabContent(
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.error),
                     ) {
                         Text("Clear all chat history", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        } else if (segment == HistorySegment.REMINDERS) {
+            if (reminders.isEmpty()) {
+                item {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        color = colors.surfaceVariant.copy(alpha = 0.45f),
+                        border = BorderStroke(1.dp, colors.outlineVariant),
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .background(colors.primaryContainer.copy(alpha = 0.6f), CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AssistantGlyph(AssistantIcon.HISTORY, Modifier.size(20.dp), colors.onPrimaryContainer)
+                            }
+                            Text("No saved reminders", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+                            Text(
+                                "Ask the assistant to remind you, or delete old reminders here at any time.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                }
+            } else {
+                val nowMs = System.currentTimeMillis()
+                items(reminders, key = { it.id }) { reminder ->
+                    val statusLabel = when {
+                        reminder.fired -> "Fired"
+                        reminder.triggerAt <= nowMs -> "Overdue"
+                        else -> "Scheduled"
+                    }
+                    val statusBg = if (reminder.fired) colors.surfaceVariant else colors.secondaryContainer
+                    val statusFg = if (reminder.fired) colors.onSurfaceVariant else colors.onSecondaryContainer
+                    val stamp = Instant.ofEpochMilli(reminder.triggerAt)
+                        .atZone(ZoneId.systemDefault())
+                        .format(reminderFormat)
+                    PrototypeCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = reminder.text,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = colors.onSurface,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(CircleShape)
+                                    .semantics { contentDescription = "Delete reminder" }
+                                    .clickable(role = Role.Button) { onDeleteReminder(reminder.id) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AssistantGlyph(AssistantIcon.DELETE, Modifier.size(15.dp), colors.onSurfaceVariant)
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Surface(color = statusBg, shape = RoundedCornerShape(8.dp)) {
+                                Text(
+                                    text = statusLabel,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = statusFg,
+                                )
+                            }
+                            Text(
+                                text = stamp,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = PrototypeMono,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                item {
+                    OutlinedButton(
+                        onClick = { confirmClearReminders = true },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, colors.error.copy(alpha = 0.45f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.error),
+                    ) {
+                        Text("Delete all reminders", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -475,6 +699,20 @@ internal fun HistoryTabContent(
                 ) { Text("Clear all") }
             },
             dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
+        )
+    }
+    if (confirmClearReminders) {
+        AlertDialog(
+            onDismissRequest = { confirmClearReminders = false },
+            title = { Text("Delete all reminders?") },
+            text = { Text("This deletes all saved reminders and cancels their scheduled alarms.") },
+            confirmButton = {
+                TextButton(
+                    onClick = { onClearReminders(); confirmClearReminders = false },
+                    colors = ButtonDefaults.textButtonColors(contentColor = colors.error),
+                ) { Text("Delete all") }
+            },
+            dismissButton = { TextButton(onClick = { confirmClearReminders = false }) { Text("Cancel") } },
         )
     }
 }

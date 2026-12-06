@@ -23,6 +23,12 @@ interface ReminderDao {
     @Query("SELECT * FROM reminders WHERE fired = 0 ORDER BY triggerAt")
     suspend fun pending(): List<ReminderEntity>
 
+    @Query("SELECT * FROM reminders ORDER BY fired ASC, triggerAt ASC")
+    fun observeAll(): Flow<List<ReminderEntity>>
+
+    @Query("SELECT * FROM reminders ORDER BY fired ASC, triggerAt ASC")
+    suspend fun all(): List<ReminderEntity>
+
     @Query("SELECT * FROM reminders WHERE triggerAt >= :start AND triggerAt < :end ORDER BY triggerAt")
     suspend fun between(start: Long, end: Long): List<ReminderEntity>
 
@@ -46,4 +52,7 @@ interface ReminderDao {
 
     @Query("DELETE FROM reminders WHERE id = :id")
     suspend fun delete(id: Long): Int
+
+    @Query("DELETE FROM reminders")
+    suspend fun deleteAll(): Int
 }

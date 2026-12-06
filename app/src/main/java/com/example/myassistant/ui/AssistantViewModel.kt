@@ -12,9 +12,12 @@ import com.example.myassistant.core.InternetLookups
 import com.example.myassistant.core.LlmException
 import com.example.myassistant.core.Source
 import com.example.myassistant.core.SpeechPreferences
+import com.example.myassistant.data.ReminderEntity
 import com.example.myassistant.data.SavedChatMessage
 import com.example.myassistant.data.SavedChatSession
 import com.example.myassistant.data.SettingsStore
+import com.example.myassistant.service.ReminderReceiver
+import com.example.myassistant.service.ReminderScheduler
 import com.example.myassistant.llm.GateL
 import com.example.myassistant.llm.GateLVerdict
 import com.example.myassistant.llm.ModelCatalog
@@ -96,6 +99,9 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     val assistantName: StateFlow<String> = container.settings.assistantName
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SettingsStore.DEFAULT_ASSISTANT_NAME)
 
+    val userDisplayName: StateFlow<String> = container.settings.userDisplayName
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+
     val internetLookups: StateFlow<InternetLookups> = container.settings.internetLookups
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), InternetLookups.AUTO)
 
@@ -112,6 +118,10 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setAssistantName(name: String) {
         viewModelScope.launch { container.settings.setAssistantName(name) }
+    }
+
+    fun setUserDisplayName(name: String) {
+        viewModelScope.launch { container.settings.setUserDisplayName(name) }
     }
 
     fun setPreferredMusicApp(app: String) {
@@ -290,6 +300,30 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
                 if (_chatSessions.value.any { it.id == _activeSessionId.value }) startNewChat()
                 _chatSessions.value = emptyList()
             }
+        }
+    }
+
+    val reminders: StateFlow<List<ReminderEntity>> = container.database.reminderDao().observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun deleteReminder(id: Long) {
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            ReminderScheduler.cancel(ctx, id)
+            ReminderReceiver.clearAlert(ctx, id)
+            container.database.reminderDao().delete(id)
+        }
+    }
+
+    fun clearAllReminders() {
+        viewModelScope.launch {
+            val ctx = getApplication<Application>()
+            val dao = container.database.reminderDao()
+            dao.all().forEach { reminder ->
+                ReminderScheduler.cancel(ctx, reminder.id)
+                ReminderReceiver.clearAlert(ctx, reminder.id)
+            }
+            dao.deleteAll()
         }
     }
 
