@@ -35,38 +35,63 @@ internal class ReminderStatusSkill(
         }
         val query = utterance.text
         val zone = ZoneId.systemDefault()
-        val day = if ("tomorrow" in query) "tomorrow" else "today"
-        val date = LocalDate.now(zone).plusDays(if (day == "tomorrow") 1 else 0)
-        val start = date.atStartOfDay(zone).toInstant().toEpochMilli()
-        val end = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
         val time = TimeParser.parse(query)
         val anyPeriod = !meridiem.containsMatchIn(query) && (time?.hour ?: -1) in 1..12
-        val rows = reminders.between(start, end).filter { row ->
+        val explicitDay = "today" in query || "tomorrow" in query
+        val day = if ("tomorrow" in query) "tomorrow" else "today"
+
+        val baseRows = if (explicitDay) {
+            val date = LocalDate.now(zone).plusDays(if (day == "tomorrow") 1 else 0)
+            val start = date.atStartOfDay(zone).toInstant().toEpochMilli()
+            val end = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+            reminders.between(start, end)
+        } else {
+            val pending = reminders.pending()
+            if (pending.isNotEmpty()) pending
+            else {
+                val date = LocalDate.now(zone)
+                val start = date.atStartOfDay(zone).toInstant().toEpochMilli()
+                val end = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+                reminders.between(start, end)
+            }
+        }
+        val rows = baseRows.filter { row ->
             val clock = Instant.ofEpochMilli(row.triggerAt).atZone(zone)
             time == null || (clock.minute == time.minute &&
                 (clock.hour == time.hour || (anyPeriod && clock.hour % 12 == time.hour % 12)))
         }
         if (rows.isEmpty()) {
             return AssistantResponse(
-                if ("alarm" in query) "I found no matching Nova reminder for $day. You can check system alarms in Clock."
-                else "I found no matching saved reminders for $day.",
+                when {
+                    "alarm" in query -> "I found no matching reminder for $day. You can check system alarms in Clock."
+                    explicitDay -> "I found no matching saved reminders for $day."
+                    else -> "You have no pending reminders."
+                },
             )
         }
-        val clock = DateTimeFormatter.ofPattern("h:mm a").withZone(zone)
+        val todayDate = LocalDate.now(zone)
+        val sameDayFmt = DateTimeFormatter.ofPattern("h:mm a").withZone(zone)
+        val dateTimeFmt = DateTimeFormatter.ofPattern("MMM d, h:mm a").withZone(zone)
         val now = System.currentTimeMillis()
         val lines = rows.take(8).map { row ->
-            val whenText = clock.format(Instant.ofEpochMilli(row.triggerAt))
+            val instant = Instant.ofEpochMilli(row.triggerAt)
+            val whenText = if (instant.atZone(zone).toLocalDate() == todayDate) {
+                sameDayFmt.format(instant)
+            } else {
+                dateTimeFmt.format(instant)
+            }
             if (ReminderParser.missingTask(row.text)) return@map "$whenText — Missing task. Ask me again with the task and time."
             val status = when {
-                row.fired -> "received by Nova"
+                row.fired -> "fired"
                 row.triggerAt <= now -> "overdue"
                 else -> "scheduled"
             }
             "$whenText — ${row.text} — $status"
         }
+        val header = if (explicitDay) "Saved reminders for $day" else "Pending reminders"
         return AssistantResponse(
-            "Your saved reminders for $day. ${lines.take(3).joinToString(". ")}.",
-            display = "Saved reminders for $day",
+            "$header. ${lines.take(3).joinToString(". ")}.",
+            display = header,
             keyPoints = lines,
         )
     }

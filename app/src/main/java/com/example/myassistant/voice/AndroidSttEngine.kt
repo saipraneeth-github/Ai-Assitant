@@ -48,6 +48,9 @@ class AndroidSttEngine(
     private val isOnline: () -> Boolean = { false },
     private val onListenStart: () -> Unit = {},
     private val onListenEnd: () -> Unit = {},
+    private val offlineSpeech: (suspend (Locale, Boolean, (String) -> Unit, (Float) -> Unit) -> SttResult?)? = null,
+    private val preferOffline: suspend () -> Boolean = { false },
+    private val finishOfflineSpeech: () -> Unit = {},
 ) : SttEngine {
     private val active = AtomicReference<Job?>()
     private val activeSession = AtomicReference<SpeechSession?>()
@@ -101,11 +104,10 @@ class AndroidSttEngine(
             val locale = if (shortEnglishReply && requested.language != "en") Locale.forLanguageTag("en-IN") else requested
             val wakeCommand = currentCoroutineContext()[WakeCommandCapture.Key] != null
             val canTryEnglishCommand = !shortEnglishReply && locale.language == "en" && localeOverride == null
+            val forceOffline = !isOnline() || preferOffline()
             var priorLocalFailure: SttResult.Failure? = null
             if (!shortEnglishReply) {
-                // On-device Android SpeechRecognizer handles Indian English, keyterms, and partials best;
-                // use Moonshine first only for fast post-wake commands or when on-device STT is absent.
-                if (canTryEnglishCommand && (wakeCommand || !SpeechRecognizer.isOnDeviceRecognitionAvailable(context))) {
+                if (wakeCommand && canTryEnglishCommand) {
                     val local = englishCommandSpeech(onRmsChanged)
                     if (local is SttResult.Text || (local is SttResult.Failure && local.reason == SttFailure.NO_PERMISSION)) {
                         return@withMicrophone local
@@ -118,30 +120,72 @@ class AndroidSttEngine(
                 }
                 if (indic is SttResult.Failure && priorLocalFailure == null) priorLocalFailure = indic
             }
+            // When offline (or in Offline-only mode), prefer on-device Silero VAD + Whisper/Moonshine
+            // directly instead of stalling on unavailable/silent platform on-device recognizers.
+            if (forceOffline && localeOverride == null && replyHints == null && !wakeCommand) {
+                offlineSpeech?.invoke(locale, confirmation, onPartial, onRmsChanged)?.let { local ->
+                    if (local is SttResult.Text ||
+                        (local is SttResult.Failure && local.reason in setOf(SttFailure.NO_MATCH, SttFailure.TIMEOUT, SttFailure.NO_PERMISSION))
+                    ) {
+                        return@withMicrophone local
+                    }
+                }
+                if (canTryEnglishCommand) {
+                    englishCommandSpeech(onRmsChanged)?.let { return@withMicrophone it }
+                }
+            }
+            if (!shortEnglishReply && canTryEnglishCommand && !wakeCommand && !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
+                val local = englishCommandSpeech(onRmsChanged)
+                if (local is SttResult.Text || (local is SttResult.Failure && local.reason == SttFailure.NO_PERMISSION)) {
+                    return@withMicrophone local
+                }
+                if (local is SttResult.Failure && priorLocalFailure == null) priorLocalFailure = local
+            }
             val interpreter = localeOverride != null
             val primary = runSession(confirmation, locale, interpreter, onPartial, onRmsChanged, replyHints, allowOnline = false)
             if (primary is SttResult.Text) return@withMicrophone primary
             if ((primary is SttResult.Failure && primary.reason in setOf(SttFailure.UNAVAILABLE, SttFailure.NETWORK, SttFailure.OTHER)) &&
-                isOnline() && SpeechRecognizer.isRecognitionAvailable(context)
+                !forceOffline && isOnline() && SpeechRecognizer.isRecognitionAvailable(context)
             ) {
                 onPartial("")
                 val online = runSession(confirmation, locale, interpreter, onPartial, onRmsChanged, replyHints, allowOnline = true)
                 if (online is SttResult.Text) return@withMicrophone online
             }
             if (!primary.needsRegionalFallback()) {
-                if (canTryEnglishCommand && !wakeCommand && primary is SttResult.Failure &&
+                if (!wakeCommand && primary is SttResult.Failure &&
                     primary.reason in setOf(SttFailure.BUSY, SttFailure.UNAVAILABLE)
                 ) {
-                    englishCommandSpeech(onRmsChanged)?.let { return@withMicrophone it }
+                    offlineSpeech?.invoke(locale, confirmation, onPartial, onRmsChanged)?.let { return@withMicrophone it }
+                    if (canTryEnglishCommand) {
+                        englishCommandSpeech(onRmsChanged)?.let { return@withMicrophone it }
+                    }
                 }
                 return@withMicrophone priorLocalFailure?.takeIf { primary is SttResult.Failure && primary.reason == SttFailure.UNAVAILABLE } ?: primary
+            }
+
+            // Before waiting 5s on a regional Android SpeechRecognizer fallback (which often misses
+            // speech on some devices), use our installed on-device Silero VAD + Whisper/Moonshine ASR.
+            if (localeOverride == null && replyHints == null && !wakeCommand) {
+                offlineSpeech?.invoke(locale, confirmation, onPartial, onRmsChanged)?.let { local ->
+                    if (local is SttResult.Text ||
+                        (local is SttResult.Failure && local.reason in setOf(SttFailure.NO_MATCH, SttFailure.TIMEOUT, SttFailure.NO_PERMISSION))
+                    ) {
+                        return@withMicrophone local
+                    }
+                }
             }
 
             val englishFallback = offlineEnglishFallback(locale)
             if (englishFallback != null) {
                 onPartial("")
                 val fallback = runSession(confirmation, englishFallback, interpreter, onPartial, onRmsChanged, replyHints, allowOnline = false)
-                if (fallback is SttResult.Text || !fallback.needsRegionalFallback()) return@withMicrophone fallback
+                if (fallback is SttResult.Text) return@withMicrophone fallback
+                if (!fallback.needsRegionalFallback()) {
+                    if (canTryEnglishCommand && !wakeCommand) {
+                        englishCommandSpeech(onRmsChanged)?.let { return@withMicrophone it }
+                    }
+                    return@withMicrophone fallback
+                }
             }
 
             val alternative = installedAlternative(locale, englishFallback)
@@ -215,6 +259,7 @@ class AndroidSttEngine(
 
     override fun finishListening() {
         activeSession.get()?.finishNow()
+        finishOfflineSpeech()
     }
 
     override fun cancel() {

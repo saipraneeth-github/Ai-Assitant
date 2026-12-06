@@ -173,6 +173,11 @@ class AppContainer(application: Context) {
             stitchDictation = { settings.speechPreferences.first().stitchDictation },
             speechLocale = { settings.speechPreferences.first().locale() },
             isOnline = connectivity::isOnline,
+            preferOffline = { settings.internetLookups.first() == InternetLookups.OFF },
+            offlineSpeech = { locale, confirmation, onPartial, onRms ->
+                stt.listenOfflineAlreadyLocked(locale, confirmation, onPartial, onRms)
+            },
+            finishOfflineSpeech = stt::finishListening,
             // Synchronize VoiceStateMachine and TTS echo-cooldown gating without altering AndroidSttEngine's recognition pipeline.
             onListenStart = {
                 stt.prepareForListen()

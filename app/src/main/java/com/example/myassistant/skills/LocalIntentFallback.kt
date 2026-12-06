@@ -108,7 +108,8 @@ internal class LocalIntentFallback(
             return { AssistantResponse(question, pending = object : PendingAction {
                 override suspend fun onReply(reply: Utterance): AssistantResponse {
                     if (com.example.myassistant.core.YesNo.isNo(reply.text)) return AssistantResponse("Cancelled.")
-                    return interpret(ctx, Utterance("${utterance.raw}\nAdditional detail: ${reply.raw}"), false)
+                    val combined = "Request: ${utterance.raw}\nClarifying question asked: $question\nUser reply: ${reply.raw}"
+                    return interpret(ctx, Utterance(combined), false)
                         ?: AssistantResponse("I couldn't work out the action from those details.")
                 }
             }) }

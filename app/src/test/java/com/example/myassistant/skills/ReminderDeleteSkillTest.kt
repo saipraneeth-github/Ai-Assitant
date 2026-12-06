@@ -2,6 +2,7 @@ package com.example.myassistant.skills
 
 import com.example.myassistant.core.Confirm
 import com.example.myassistant.core.Utterance
+import com.example.myassistant.core.YesNo
 import com.example.myassistant.core.stubContext
 import com.example.myassistant.data.ReminderEntity
 import java.time.LocalDate
@@ -89,5 +90,27 @@ class ReminderDeleteSkillTest {
         assertEquals("Deleted all 2 reminders.", confirmed.spoken)
         assertEquals(listOf(id1, id2), cancelled)
         assertTrue(dao.all().isEmpty())
+    }
+
+    @Test
+    fun lists_pending_reminders_across_dates_via_canonical_command() = runTest {
+        val dao = TestReminderDao()
+        val futureMs = System.currentTimeMillis() + 86_400_000L * 2
+        dao.insert(ReminderEntity(text = "pay rent", triggerAt = futureMs))
+        val skill = ReminderStatusSkill(dao)
+
+        val u = Utterance("show my reminders")
+        val m = skill.match(u)
+        assertNotNull(m)
+        val resp = skill.run(stubContext, u, m!!)
+        assertTrue(resp.spoken.contains("pay rent"))
+    }
+
+    @Test
+    fun yes_no_accepts_leading_yes_with_extra_words_unless_negated() {
+        assertTrue(YesNo.isYes("yes lets review it"))
+        assertTrue(YesNo.isYes("yes baby you know"))
+        assertTrue(!YesNo.isYes("yes no cancel"))
+        assertTrue(!YesNo.isYes("please"))
     }
 }

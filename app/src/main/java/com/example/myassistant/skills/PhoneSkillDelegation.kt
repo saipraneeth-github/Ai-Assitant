@@ -26,7 +26,7 @@ private val commandForms = mapOf(
     "notifications" to "read my notifications",
     "personal_search" to "search my notes for TOPIC",
     "reminder" to "remind me to TASK at TIME",
-    "reminder_status" to "show my reminders for today / what reminders do I have tomorrow",
+    "reminder_status" to "show my reminders / show my reminders for today / what reminders do I have tomorrow",
     "routine" to "focus mode for DURATION / start my commute / commute home / driving mode / start my day / good night / save my home address as ADDRESS",
     "sms" to "text NAME saying BODY",
     "time_date" to "what time is it / what is today's date",
@@ -47,6 +47,8 @@ private val dailyDriverKeywords = setOf(
     "play", "music", "song", "pause", "skip", "next", "weather", "volume", "mute", "flashlight",
     "battery", "alarm", "wake", "reminder", "reminders", "remember", "notifications", "eta",
     "tv", "television", "ac", "fan", "projector", "remote", "ir", "infrared", "flipper", "channel",
+    "pending", "item", "items", "task", "tasks", "todo", "due", "overdue", "upcoming", "review",
+    "check", "anything", "left", "saved", "status",
 )
 
 internal fun phoneSkillDelegation(skills: List<Skill>): LocalTool<Pair<Skill, String>> {
@@ -54,10 +56,10 @@ internal fun phoneSkillDelegation(skills: List<Skill>): LocalTool<Pair<Skill, St
     val forms = available.keys.joinToString("\n") { "$it: ${commandForms.getValue(it)}" }
     return LocalTool(
         name = "phone_skill",
-        description = "Interpret the user's meaning. Pick a skill and translate the request into one command it accepts. Preserve names, quantities and message text. Never invent details. Available forms:\n$forms",
+        description = "Interpret the user's meaning. Pick a skill and translate natural phrasing (including indirect queries about pending items, reviews, or schedule) into one command it accepts. Preserve names, quantities and message text. Never invent details. Available forms:\n$forms",
         slots = mapOf("skill" to false, "command" to false),
         keywords = dailyDriverKeywords,
-        example = """I'm in the grocery aisle, anything left to pick up? → {"intent":"phone_skill","skill":"list","command":"what do I still need to buy"}""",
+        example = """Any pending items? → {"intent":"phone_skill","skill":"reminder_status","command":"show my reminders"}""",
         decode = { json ->
             val command = json.getString("command").trim()
             val skill = available[json.getString("skill")]
@@ -71,6 +73,8 @@ internal fun phoneSkillDelegation(skills: List<Skill>): LocalTool<Pair<Skill, St
                 val readOnly = skill.id == "time_date" ||
                     skill.id == "reminder_status" ||
                     skill.id == "activity_patterns" ||
+                    skill.id == "notifications" ||
+                    skill.id == "personal_search" ||
                     (skill.id == "create_calendar_event" && match.slots.containsKey("agenda")) ||
                     (skill.id == "briefing" && match.slots["weather"] != "true") ||
                     (skill.id == "list" && match.slots["op"] in setOf("read", "remaining"))

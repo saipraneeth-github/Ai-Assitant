@@ -2,6 +2,7 @@ package com.example.myassistant.skills
 
 import com.example.myassistant.core.AssistantResponse
 import com.example.myassistant.core.FakeLlmEngine
+import com.example.myassistant.core.LlmEngine
 import com.example.myassistant.core.Match
 import com.example.myassistant.core.Skill
 import com.example.myassistant.core.SkillContext
@@ -11,11 +12,14 @@ import com.example.myassistant.core.stubContext
 import com.example.myassistant.nlu.ReminderClock
 import java.time.Instant
 import java.time.ZoneId
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.test.runTest
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LocalIntentFallbackTest {
@@ -131,6 +135,42 @@ class LocalIntentFallbackTest {
             assertEquals(7, clock.hour)
         }
         assertNull(ReminderClock.ambiguousRequest("remind me to bring the charger at 7 pm"))
+    }
+
+    @Test fun clarify_preserves_question_context_and_delegates_readonly_reminder_status() = runTest {
+        val statusSkill = RecordingSkill("reminder_status", exact = "show my reminders")
+        val model = QueuedLlm(
+            """{"intent":"clarify","question":"Would you like me to check your pending reminders?"}""",
+            """{"intent":"phone_skill","skill":"reminder_status","command":"show my reminders"}""",
+        )
+        val fallback = LocalIntentFallback(
+            model,
+            RecordingSkill("timer"),
+            RecordingSkill("reminder"),
+            additionalTools = listOf(phoneSkillDelegation(listOf(statusSkill))),
+        )
+        val router = SkillRouter(listOf(statusSkill), localFallback = fallback::handle)
+        val question = router.handle(stubContext, Utterance("Any pending items?"))
+        assertEquals("Would you like me to check your pending reminders?", question.spoken)
+        val result = router.handle(stubContext, Utterance("yes lets review it"), checkNotNull(question.pending))
+        assertNull(result.pending)
+        assertTrue(model.prompts.last().contains("Clarifying question asked: Would you like me to check your pending reminders?"))
+        assertEquals(1, statusSkill.calls.size)
+        assertEquals("Handled.", result.spoken)
+    }
+
+    private class QueuedLlm(vararg replies: String) : LlmEngine {
+        private val queue = ArrayDeque(replies.toList())
+        val prompts = mutableListOf<String>()
+        override var isLoaded: Boolean = false
+            private set
+        override suspend fun load() { isLoaded = true }
+        override fun generateStream(prompt: String, maxTokens: Int): Flow<String> = flow {
+            load()
+            prompts += prompt
+            emit(queue.removeFirst())
+        }
+        override fun unload() { isLoaded = false }
     }
 
     private class RecordingSkill(override val id: String, private val exact: String? = null) : Skill {

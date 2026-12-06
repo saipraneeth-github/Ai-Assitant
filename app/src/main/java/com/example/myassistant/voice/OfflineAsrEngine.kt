@@ -104,10 +104,14 @@ class OfflineAsrEngine(
                     if (target === moonshineBackend &&
                         (whisperBaseBackend.supports(request.languageCode) || whisperBackend.supports(request.languageCode))) {
                         val words = Utterance(text).text
+                        val tokenCount = if (words.isEmpty()) 0 else words.split(' ').size
                         val directCommand = request.mode == AsrMode.CODEMIX &&
                             (CallParser.parse(words) != null || DeviceParser.parse(words) != null ||
                                 MediaParser.parse(words) != null)
-                        if (!directCommand && !request.confirmation) {
+                        val shortYesNo = tokenCount in 1..4 &&
+                            (com.example.myassistant.core.YesNo.isYes(words) || com.example.myassistant.core.YesNo.isNo(words))
+                        val shortClip = samples16k.size <= 38_400 && tokenCount in 1..3
+                        if (!directCommand && !request.confirmation && !shortYesNo && !shortClip) {
                             commandModelText = text
                             continue
                         }

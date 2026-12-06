@@ -170,6 +170,48 @@ class UnifiedSpeechEngine(
     ).sttResult
 
     /**
+     * Runs Tier-2 offline Silero VAD + ONNX ASR (Whisper / Moonshine / IndicConformer) directly
+     * while the caller already holds [VoiceForegroundService.withMicrophone]. Returns `null` if no
+     * offline ONNX model is installed for [locale].
+     */
+    internal suspend fun listenOfflineAlreadyLocked(
+        locale: Locale,
+        confirmation: Boolean,
+        onPartial: (String) -> Unit,
+        onRmsChanged: (Float) -> Unit,
+    ): SttResult? {
+        val tag = locale.toLanguageTag().ifBlank { "en-IN" }
+        if (tier2Offline?.hasModelFor(tag) != true) return null
+        finishRequested.set(false)
+        _partialTranscript.value = ""
+        _isSpeechActive.value = false
+        _activeTier.value = AsrTier.OFFLINE_ONNX
+        Log.i(TAG, "offline_mic start lang=$tag confirmation=$confirmation")
+        return try {
+            val turn = runPcmVadSession(
+                request = SpeechRequest(
+                    mode = AsrMode.CODEMIX,
+                    languageCode = tag,
+                    preferOffline = true,
+                    silenceDurationMs = if (confirmation) 800 else 1_200,
+                    startTimeoutMs = if (confirmation) 6_000 else 9_000,
+                    maxUtteranceMs = if (confirmation) 7_000 else 25_000,
+                    confirmation = confirmation,
+                ),
+                useTier1 = false,
+                offlineLanguage = tag,
+                onPartial = onPartial,
+                onRmsChanged = onRmsChanged,
+            )
+            Log.i(TAG, "offline_mic done lang=$tag result=${turn?.sttResult}")
+            turn?.sttResult
+        } finally {
+            _isSpeechActive.value = false
+            onRmsChanged(0f)
+        }
+    }
+
+    /**
      * Full-featured speech turn entry point for Assistant, AI Chats, Interpreter, and Diagnostics.
      */
     suspend fun listenWithConfig(

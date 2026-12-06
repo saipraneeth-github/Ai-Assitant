@@ -336,4 +336,26 @@ class UnifiedSpeechCoreTest {
         assertEquals("పని పని", IndicConformerOnnxBackend.decodeCtcTokens(intArrayOf(1, 1, 2, 3, 1, 2, 0), vocab, 3))
         assertEquals("", IndicConformerOnnxBackend.decodeCtcTokens(intArrayOf(3, 3), vocab, 3))
     }
+
+    @Test
+    fun listen_offline_already_locked_returns_null_when_model_missing() = runTest {
+        val context = ContextWrapper(null)
+        val engine = UnifiedSpeechEngine(
+            context = context,
+            stateMachine = VoiceStateMachine(),
+            audioCapture = AudioCaptureManager(context),
+            vadFactory = { EnergyVadScorer() },
+            tier1Client = null,
+            tier2Offline = OfflineAsrEngine(modelFiles.newFolder()),
+            tier3Fallback = null,
+            isOnline = { false },
+        )
+        val res = engine.listenOfflineAlreadyLocked(
+            locale = java.util.Locale.forLanguageTag("en-IN"),
+            confirmation = false,
+            onPartial = {},
+            onRmsChanged = {},
+        )
+        assertNull(res)
+    }
 }
