@@ -12,6 +12,7 @@ import com.example.myassistant.core.VoiceState
 import com.example.myassistant.core.VoiceStateMachine
 import com.example.myassistant.data.AppDatabase
 import com.example.myassistant.data.ChatHistoryStore
+import com.example.myassistant.data.PersonalKnowledgeIndex
 import com.example.myassistant.data.PersonalMemoryStore
 import com.example.myassistant.data.PlacesStore
 import com.example.myassistant.data.Secrets
@@ -331,9 +332,22 @@ class AppContainer(application: Context) {
     private val memoryLearner by lazy { MemoryLearner(personalMemoryStore, modelManager.llm) }
     private val modelInstalled = { modelManager.isInstalled(modelManager.active) }
     private val captureSkill by lazy { CaptureSkill(modelManager.llm, guardedNotes, guardedReminder, modelInstalled) }
+    private val personalKnowledgeIndex by lazy {
+        PersonalKnowledgeIndex(
+            loadNotes = { database.noteDao().latest(200) },
+            loadReminders = { database.reminderDao().pending() },
+            loadMemories = { personalMemoryStore.all() },
+            loadChats = { chatHistoryStore.loadSessions() },
+        )
+    }
     private val personalSearchSkill by lazy {
         PersonalSearchSkill(
-            database.noteDao(), database.reminderDao(), personalMemoryStore, modelManager.llm, modelInstalled,
+            database.noteDao(),
+            database.reminderDao(),
+            personalMemoryStore,
+            modelManager.llm,
+            modelInstalled,
+            loadChats = { chatHistoryStore.loadSessions() },
         )
     }
     private val writeAssistSkill by lazy {
@@ -415,6 +429,7 @@ class AppContainer(application: Context) {
             homeCity = { settings.homeCity.first() },
             assistantName = { settings.assistantName.first() },
             onStreamUpdate = { streamSink(it) },
+            retrievePersonalContext = { query -> personalKnowledgeIndex.formatForGemma(query) },
         )
     }
     private val localIntentFallback by lazy {

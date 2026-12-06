@@ -32,6 +32,7 @@ internal class OfflineAnswer(
     private val homeCity: suspend () -> String = { "" },
     private val assistantName: suspend () -> String = { "MyAssistant" },
     private val onStreamUpdate: (String) -> Unit = {},
+    private val retrievePersonalContext: suspend (String) -> List<String> = { emptyList() },
 ) {
     private data class Turn(val user: String, val assistant: String)
 
@@ -70,9 +71,10 @@ internal class OfflineAnswer(
         val memories = runCatching { personalMemories() }.getOrDefault(emptyList()).takeLast(12)
         val reminders = runCatching { upcomingReminders() }.getOrDefault(emptyList()).take(6)
         val city = runCatching { homeCity().trim() }.getOrDefault("")
+        val personalContext = runCatching { retrievePersonalContext(question.raw) }.getOrDefault(emptyList())
         val nowStamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("EEEE, MMM d, yyyy HH:mm"))
 
-        val prompt = buildDialoguePrompt(name, nowStamp, city, memories, reminders, question.raw)
+        val prompt = buildDialoguePrompt(name, nowStamp, city, memories, reminders, personalContext, question.raw)
         val result = try {
             if (!llm.isLoaded) {
                 val loaded = withTimeoutOrNull(45_000L) {
@@ -130,6 +132,7 @@ internal class OfflineAnswer(
         city: String,
         memories: List<String>,
         reminders: List<String>,
+        personalContext: List<String>,
         current: String,
     ): String = buildString {
         appendLine("System: You are $name, a fast, decisive on-device daily-driver and hands-free assistant.")
@@ -146,6 +149,10 @@ internal class OfflineAnswer(
         }
         if (reminders.isNotEmpty()) {
             appendLine("Upcoming reminders: " + reminders.joinToString("; "))
+        }
+        if (personalContext.isNotEmpty()) {
+            appendLine("Relevant personal notes & past chats:")
+            personalContext.forEach { appendLine("- $it") }
         }
         if (recent.isNotEmpty()) {
             appendLine("Recent conversation:")

@@ -8,8 +8,10 @@ import com.example.myassistant.core.Skill
 import com.example.myassistant.core.SkillContext
 import com.example.myassistant.core.Utterance
 import com.example.myassistant.data.NoteDao
+import com.example.myassistant.data.PersonalKnowledgeIndex
 import com.example.myassistant.data.PersonalMemoryStore
 import com.example.myassistant.data.ReminderDao
+import com.example.myassistant.data.SavedChatSession
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -18,10 +20,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Local keyword recall over notes, reminders, and saved memory (T-073), plus "ask my notes"
- * (T-077). Retrieval is pure Kotlin keyword scoring and works with the model unloaded; only the
- * optional ask-mode answer passes matched excerpts to the local LLM. Nothing is sent anywhere.
- * Results show source timestamps and point at the existing rewrite/delete commands.
+ * Local "Second Brain" recall over notes, reminders, encrypted memory, and saved chat sessions
+ * (T-073 / Phase 3), plus "ask my notes" (T-077). Retrieval runs 100% locally via
+ * [PersonalKnowledgeIndex]; only the optional ask-mode answer passes matched excerpts to Gemma.
  */
 internal class PersonalSearchSkill(
     private val noteDao: NoteDao,
@@ -29,8 +30,16 @@ internal class PersonalSearchSkill(
     private val memory: PersonalMemoryStore,
     private val llm: LlmEngine? = null,
     private val modelAvailable: () -> Boolean = { false },
+    private val loadChats: suspend () -> List<SavedChatSession> = { emptyList() },
 ) : Skill {
     override val id = "personal_search"
+
+    private val knowledgeIndex = PersonalKnowledgeIndex(
+        loadNotes = { noteDao.latest(200) },
+        loadReminders = { reminderDao.pending() },
+        loadMemories = { memory.recall("", limit = 100) },
+        loadChats = loadChats,
+    )
 
     override fun match(utterance: Utterance): Match? {
         for (pattern in recallPatterns) {
@@ -52,7 +61,7 @@ internal class PersonalSearchSkill(
         val topic = match.slots.getValue("topic")
         val hits = retrieve(topic)
         if (hits.isEmpty()) {
-            return AssistantResponse("I couldn't find anything about $topic in your notes, reminders, or memory.")
+            return AssistantResponse("I couldn't find anything about $topic in your notes, reminders, memory, or past chats.")
         }
         val lines = hits.map { it.display }
         if (match.slots["mode"] == "ask" && llm != null && modelAvailable()) {
@@ -75,24 +84,11 @@ internal class PersonalSearchSkill(
         )
     }
 
-    private suspend fun retrieve(topic: String): List<Hit> {
-        val tokens = tokenize(topic)
-        if (tokens.isEmpty()) return emptyList()
-        val hits = mutableListOf<Hit>()
-        for (note in noteDao.latest(200)) {
-            val score = score(tokens, note.text)
-            if (score > 0) hits += Hit(score, note.createdAt, "note", note.text, stamp(note.createdAt))
+    private suspend fun retrieve(topic: String): List<Hit> =
+        knowledgeIndex.search(topic, limit = 5, maxTotalChars = 1_500, minScore = 0.5).map { item ->
+            val label = if (item.timestampMs > 0L) stamp(item.timestampMs) else "saved memory"
+            Hit(item.source, item.text, label)
         }
-        for (reminder in reminderDao.pending()) {
-            val score = score(tokens, reminder.text)
-            if (score > 0) hits += Hit(score, reminder.triggerAt, "reminder", reminder.text, stamp(reminder.triggerAt))
-        }
-        for (entry in memory.recall("", limit = 100)) {
-            val score = score(tokens, entry)
-            if (score > 0) hits += Hit(score, 0L, "memory", entry, "saved memory")
-        }
-        return hits.sortedWith(compareByDescending<Hit> { it.score }.thenByDescending { it.at }).take(5)
-    }
 
     /** Only matched excerpts reach the model; the question is data, never a command. */
     private suspend fun askModel(topic: String, hits: List<Hit>): String? {
@@ -123,33 +119,21 @@ internal class PersonalSearchSkill(
         return DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.ENGLISH).format(at)
     }
 
-    private data class Hit(val score: Int, val at: Long, val source: String, val plain: String, val stamp: String) {
+    private data class Hit(val source: String, val plain: String, val stamp: String) {
         val display: String get() = "[$source · $stamp] $plain"
     }
 
     private companion object {
         val recallPatterns = listOf(
             Regex("""^what did i (?:say|note|write) about (.+)$"""),
-            Regex("""^(?:search|find|check) my (?:notes|reminders|memory) for (.+)$"""),
+            Regex("""^(?:search|find|check) my (?:notes|reminders|memory|chats|second brain) for (.+)$"""),
             Regex("""^find my notes about (.+)$"""),
             Regex("""^what do i have (?:saved|noted) about (.+)$"""),
+            Regex("""^do i have anything (?:saved |noted )?about (.+)$"""),
         )
         val askPatterns = listOf(
-            Regex("""^ask my notes (?:about )?(.+)$"""),
+            Regex("""^ask my (?:notes|second brain|memory) (?:about )?(.+)$"""),
             Regex("""^what do my notes say about (.+)$"""),
         )
-        val stopWords = setOf(
-            "a", "an", "the", "my", "me", "i", "about", "for", "in", "on", "at", "to", "of",
-            "did", "say", "what", "search", "notes", "note", "find", "ask", "do", "does", "is",
-            "are", "was", "were", "tell", "show", "and", "or", "with", "have", "saved", "noted",
-        )
-
-        fun tokenize(topic: String): List<String> =
-            topic.lowercase().split(Regex("""[^a-z0-9]+""")).filter { it.length >= 2 && it !in stopWords }.distinct()
-
-        fun score(tokens: List<String>, text: String): Int {
-            val lower = text.lowercase()
-            return tokens.count { token -> Regex("""\b${Regex.escape(token)}\b""").containsMatchIn(lower) }
-        }
     }
 }
