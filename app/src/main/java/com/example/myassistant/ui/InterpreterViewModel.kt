@@ -4,10 +4,13 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.myassistant.MyAssistantApp
+import com.example.myassistant.data.NoteEntity
 import com.example.myassistant.llm.LocalTranslator
 import com.example.myassistant.service.VoiceForegroundService
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -58,6 +61,32 @@ class InterpreterViewModel(app: Application) : AndroidViewModel(app) {
     init {
         if (modelInstalled) {
             container.modelManager.preload()
+        }
+    }
+
+    /** Persists the current bilingual interpreter session into the local Room Notes database. */
+    fun saveTranscriptToNotes(onResult: (Boolean) -> Unit) {
+        val snapshot = session.turns.value
+        if (snapshot.isEmpty()) {
+            onResult(false)
+            return
+        }
+        val formatted = buildString {
+            appendLine("Interpreter (${session.pair.a.label} <-> ${session.pair.b.label})")
+            snapshot.forEach { turn ->
+                appendLine("${turn.speaker.label}: ${turn.source}")
+                appendLine("${turn.target.label}: ${turn.translated}")
+            }
+        }.trim()
+        viewModelScope.launch {
+            val ok = runCatching {
+                withContext(Dispatchers.IO) {
+                    container.database.noteDao().insert(
+                        NoteEntity(text = formatted, createdAt = System.currentTimeMillis()),
+                    )
+                }
+            }.isSuccess
+            onResult(ok)
         }
     }
 

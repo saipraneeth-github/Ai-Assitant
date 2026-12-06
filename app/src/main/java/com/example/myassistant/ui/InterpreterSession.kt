@@ -10,6 +10,7 @@ import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -17,7 +18,8 @@ import kotlinx.coroutines.launch
 /**
  * Split-screen two-speaker AI interpreter state machine.
  * Uses on-device Gemma directly—never blocks on Android language pack checks, lets users switch
- * or swap languages anytime, displays translations immediately, and speaks when TTS is available.
+ * or swap languages anytime, displays translations immediately, supports replay and optional
+ * continuous auto-turn handoff, and speaks when TTS is available.
  */
 class InterpreterSession(
     private val listen: suspend (InterpreterLanguage, (String) -> Unit, (Float) -> Unit) -> SttResult,
@@ -28,6 +30,7 @@ class InterpreterSession(
     private val cancelListening: () -> Unit = {},
     private val stopSpeaking: () -> Unit = {},
     initialPair: LanguagePair = LanguagePair(InterpreterLanguage.TELUGU, InterpreterLanguage.ENGLISH),
+    private val autoTurnDelayMs: Long = 450L,
 ) {
     enum class Phase { IDLE, LISTENING, TRANSLATING, SPEAKING }
 
@@ -54,9 +57,19 @@ class InterpreterSession(
     val message: StateFlow<String?> = _message
     private val _activeSpeaker = MutableStateFlow<InterpreterLanguage?>(null)
     val activeSpeaker: StateFlow<InterpreterLanguage?> = _activeSpeaker
+    private val _autoTurn = MutableStateFlow(false)
+    val autoTurn: StateFlow<Boolean> = _autoTurn
 
     private var job: Job? = null
     private var lastSpeaker: InterpreterLanguage? = null
+
+    fun setAutoTurn(enabled: Boolean) {
+        _autoTurn.value = enabled
+    }
+
+    fun toggleAutoTurn() {
+        _autoTurn.value = !_autoTurn.value
+    }
 
     fun setTopLanguage(lang: InterpreterLanguage) {
         if (_phase.value != Phase.IDLE) return
@@ -86,6 +99,34 @@ class InterpreterSession(
         if (_phase.value != Phase.IDLE || text.isBlank()) return false
         lastSpeaker = speaker
         return launchTurn(speaker, typed = text.trim())
+    }
+
+    /** Replays a previous translation aloud in its target language without re-translating. */
+    fun replay(turn: Turn): Boolean {
+        if (_phase.value != Phase.IDLE || turn.translated.isBlank()) return false
+        _message.value = null
+        _activeSpeaker.value = turn.target
+        _phase.value = Phase.SPEAKING
+        job = scope.launch {
+            val replayJob = coroutineContext[Job]
+            try {
+                if (voiceAvailable(turn.target)) {
+                    speak(turn.translated, turn.target)
+                } else {
+                    _message.value = "No offline voice for ${turn.target.label}."
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _message.value = "Couldn't replay audio right now."
+            } finally {
+                if (job === replayJob || job == null) {
+                    _phase.value = Phase.IDLE
+                    _activeSpeaker.value = null
+                }
+            }
+        }
+        return true
     }
 
     fun retry(): Boolean {
@@ -128,40 +169,69 @@ class InterpreterSession(
         return true
     }
 
-    private suspend fun runTurn(speaker: InterpreterLanguage, typed: String?) {
+    private suspend fun runTurn(initialSpeaker: InterpreterLanguage, initialTyped: String?) {
         val turnJob = coroutineContext[Job]
+        var speaker = initialSpeaker
+        var typed = initialTyped
         try {
-            val source = if (typed != null) {
-                typed
-            } else {
-                val result = listen(speaker, { _partial.value = it }, { _voiceLevel.value = it })
+            while (true) {
+                _activeSpeaker.value = speaker
+                _partial.value = ""
                 _voiceLevel.value = 0f
-                when (result) {
-                    is SttResult.Text -> result.text.trim()
-                    is SttResult.Failure -> {
-                        sttFailure(result.reason, speaker)
+                _phase.value = if (typed == null) Phase.LISTENING else Phase.TRANSLATING
+                val source = if (typed != null) {
+                    typed
+                } else {
+                    val result = listen(speaker, { _partial.value = it }, { _voiceLevel.value = it })
+                    _voiceLevel.value = 0f
+                    when (result) {
+                        is SttResult.Text -> result.text.trim()
+                        is SttResult.Failure -> {
+                            sttFailure(result.reason, speaker)
+                            return
+                        }
+                    }
+                }
+                if (source.isEmpty()) {
+                    _message.value = "Didn't catch that. Tap the mic to try again."
+                    return
+                }
+                _phase.value = Phase.TRANSLATING
+                val target = _pair.value.other(speaker)
+                when (val translation = translator.translate(source, speaker, target)) {
+                    is Translation.Ok -> {
+                        _turns.value = _turns.value + Turn(speaker, target, source, translation.text)
+                        _phase.value = Phase.SPEAKING
+                        if (voiceAvailable(target)) speak(translation.text, target)
+                        else _message.value = "No offline voice for ${target.label}. You can read the translation above."
+                        // Continue hands-free with the opposite speaker only for spoken turns when Auto is enabled.
+                        if (typed == null && _autoTurn.value) {
+                            if (autoTurnDelayMs > 0L) delay(autoTurnDelayMs)
+                            if (!_autoTurn.value) return
+                            speaker = target
+                            lastSpeaker = speaker
+                            typed = null
+                            continue
+                        }
+                        return
+                    }
+                    Translation.Timeout -> {
+                        _message.value = "Gemma took too long to translate. Tap mic to retry."
+                        return
+                    }
+                    Translation.Empty -> {
+                        _message.value = "Couldn't translate that phrase. Try speaking clearly or typing."
+                        return
+                    }
+                    Translation.ModelMissing -> {
+                        _message.value = "Local Gemma model isn't installed yet. Check the Model tab."
+                        return
+                    }
+                    Translation.Failed -> {
+                        _message.value = "Translation failed. Check the Model tab and retry."
                         return
                     }
                 }
-            }
-            if (source.isEmpty()) {
-                _message.value = "Didn't catch that. Tap the mic to try again."
-                return
-            }
-            _phase.value = Phase.TRANSLATING
-            val target = _pair.value.other(speaker)
-            when (val translation = translator.translate(source, speaker, target)) {
-                is Translation.Ok -> {
-                    _turns.value = _turns.value + Turn(speaker, target, source, translation.text)
-                    _phase.value = Phase.SPEAKING
-                    if (voiceAvailable(target)) speak(translation.text, target)
-                    else _message.value = "No offline voice for ${target.label}. You can read the translation above."
-                }
-                Translation.Timeout -> _message.value = "Gemma took too long to translate. Tap mic to retry."
-                Translation.Empty -> _message.value = "Couldn't translate that phrase. Try speaking clearly or typing."
-                Translation.ModelMissing -> _message.value =
-                    "Local Gemma model isn't installed yet. Check the Model tab."
-                Translation.Failed -> _message.value = "Translation failed. Check the Model tab and retry."
             }
         } catch (e: CancellationException) {
             throw e

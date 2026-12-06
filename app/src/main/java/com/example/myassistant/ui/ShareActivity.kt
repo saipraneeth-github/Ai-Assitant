@@ -4,15 +4,22 @@ import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -22,12 +29,28 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.example.myassistant.AppContainer
 import com.example.myassistant.MyAssistantApp
 import com.example.myassistant.core.AssistantResponse
-import com.example.myassistant.web.PrivatePipeline
+import com.example.myassistant.data.ActionLogEntity
+import com.example.myassistant.data.NoteEntity
+import com.example.myassistant.llm.InterpreterLanguage
+import com.example.myassistant.llm.LocalTranslator
+import com.example.myassistant.llm.Translation
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
-/** Android Share Sheet target for text/plain URLs or text (T-056). Summarizes locally and speaks. */
+private enum class ShareAction(val label: String) {
+    SUMMARIZE("Summarize"),
+    SAVE_NOTE("Save Note"),
+    TRANSLATE("Translate"),
+}
+
+/**
+ * Multi-action Android Share Sheet target for text/plain URLs or text (T-056+):
+ * Summarize locally via PrivatePipeline, save directly to local Notes, or translate offline with Gemma.
+ */
 class ShareActivity : ComponentActivity() {
     private var sharedText by mutableStateOf("")
 
@@ -37,7 +60,7 @@ class ShareActivity : ComponentActivity() {
         sharedText = intent?.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
         setContent {
             MyAssistantTheme {
-                ShareScreen(sharedText, container.privatePipeline) { finish() }
+                ShareScreen(sharedText, container) { finish() }
             }
         }
     }
@@ -50,39 +73,133 @@ class ShareActivity : ComponentActivity() {
 }
 
 @Composable
-private fun ShareScreen(text: String, pipeline: PrivatePipeline, onClose: () -> Unit) {
-    var response by remember(text) { mutableStateOf<AssistantResponse?>(null) }
-    var error by remember(text) { mutableStateOf<String?>(null) }
-    LaunchedEffect(text) {
+private fun ShareScreen(text: String, container: AppContainer, onClose: () -> Unit) {
+    var selectedAction by remember(text) { mutableStateOf(ShareAction.SUMMARIZE) }
+    var targetLanguage by remember { mutableStateOf(InterpreterLanguage.TELUGU) }
+    var response by remember(text, selectedAction, targetLanguage) { mutableStateOf<AssistantResponse?>(null) }
+    var error by remember(text, selectedAction, targetLanguage) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(text, selectedAction, targetLanguage) {
         if (text.isBlank()) {
-            error = "Nothing to summarize."
+            error = "Nothing to process."
             return@LaunchedEffect
         }
         try {
-            val url = extractCleanUrl(text)
-            response = if (url != null) pipeline.summarizeUrl(url) else pipeline.summarizeText(text)
+            response = when (selectedAction) {
+                ShareAction.SUMMARIZE -> {
+                    val url = extractCleanUrl(text)
+                    if (url != null) container.privatePipeline.summarizeUrl(url)
+                    else container.privatePipeline.summarizeText(text)
+                }
+                ShareAction.SAVE_NOTE -> {
+                    val clean = text.trim().take(4_000)
+                    withContext(Dispatchers.IO) {
+                        val rowId = container.database.noteDao().insert(
+                            NoteEntity(text = clean, createdAt = System.currentTimeMillis()),
+                        )
+                        container.database.actionLogDao().insert(
+                            ActionLogEntity(
+                                opType = ActionLogEntity.OP_CREATE_NOTE,
+                                timestampMs = System.currentTimeMillis(),
+                                outcome = ActionLogEntity.OUTCOME_SUCCESS,
+                                targetTable = "notes",
+                                targetRowId = rowId,
+                                undone = false,
+                            ),
+                        )
+                    }
+                    AssistantResponse("Saved to your local Notes.", display = "Saved to Notes:\n$clean")
+                }
+                ShareAction.TRANSLATE -> {
+                    val translator = LocalTranslator(
+                        llm = container.modelManager.llm,
+                        isModelInstalled = { container.modelManager.isInstalled(container.modelManager.active) },
+                    )
+                    val sourceLang = if (targetLanguage == InterpreterLanguage.ENGLISH) {
+                        InterpreterLanguage.TELUGU
+                    } else {
+                        InterpreterLanguage.ENGLISH
+                    }
+                    when (val result = translator.translate(text.take(1_500), sourceLang, targetLanguage)) {
+                        is Translation.Ok -> AssistantResponse(
+                            spoken = result.text,
+                            display = "${targetLanguage.label} (${targetLanguage.nativeLabel}):\n${result.text}",
+                        )
+                        Translation.ModelMissing -> AssistantResponse("Install the local Gemma model in the Model tab to translate offline.")
+                        Translation.Timeout -> AssistantResponse("Local translation timed out. Try a shorter excerpt.")
+                        else -> AssistantResponse("Couldn't translate that text locally.")
+                    }
+                }
+            }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            error = "I couldn't summarize that share."
+            error = "Couldn't complete ${selectedAction.label.lowercase()} for that share."
         }
     }
-    Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text("MyAssistant summary", style = MaterialTheme.typography.titleMedium)
-        val currentError = error
-        val currentResponse = response
-        when {
-            currentError != null -> Text(currentError)
-            currentResponse == null -> CircularProgressIndicator()
-            else -> {
-                Text(currentResponse.display)
-                currentResponse.keyPoints.forEach { Text("• $it") }
-                currentResponse.sources.forEach { Text(it.url, style = MaterialTheme.typography.bodySmall) }
+
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("MyAssistant · Local Share", style = MaterialTheme.typography.titleMedium)
+
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                ShareAction.entries.forEach { action ->
+                    FilterChip(
+                        selected = selectedAction == action,
+                        onClick = { selectedAction = action },
+                        label = { Text(action.label) },
+                    )
+                }
+            }
+
+            if (selectedAction == ShareAction.TRANSLATE) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf(
+                        InterpreterLanguage.TELUGU,
+                        InterpreterLanguage.ODIA,
+                        InterpreterLanguage.HINDI,
+                        InterpreterLanguage.ENGLISH,
+                    ).forEach { lang ->
+                        FilterChip(
+                            selected = targetLanguage == lang,
+                            onClick = { targetLanguage = lang },
+                            label = { Text(lang.nativeLabel) },
+                        )
+                    }
+                }
+            }
+
+            val currentError = error
+            val currentResponse = response
+            when {
+                currentError != null -> Text(currentError, color = MaterialTheme.colorScheme.error)
+                currentResponse == null -> CircularProgressIndicator()
+                else -> {
+                    Text(currentResponse.display, style = MaterialTheme.typography.bodyLarge)
+                    currentResponse.keyPoints.forEach { Text("• $it", style = MaterialTheme.typography.bodyMedium) }
+                    currentResponse.sources.forEach { Text(it.url, style = MaterialTheme.typography.bodySmall) }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onClose) { Text("Done") }
+                if (selectedAction != ShareAction.SAVE_NOTE && text.isNotBlank()) {
+                    OutlinedButton(onClick = { selectedAction = ShareAction.SAVE_NOTE }) { Text("Save to Notes") }
+                }
             }
         }
-        Button(onClick = onClose) { Text("Close") }
     }
 }
 

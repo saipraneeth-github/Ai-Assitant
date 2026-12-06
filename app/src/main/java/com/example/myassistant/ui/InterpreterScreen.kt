@@ -6,6 +6,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,7 +14,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -59,9 +59,9 @@ import com.example.myassistant.llm.InterpreterLanguage
 
 /**
  * 50/50 split-screen face-to-face AI interpreter:
- * - Top half: Sender language (with optional 180-degree flip for across-the-table conversations).
- * - Center divider bar: Back, Swap languages, Flip top half, live phase status, Clear/Stop.
- * - Bottom half: Receiver language.
+ * - Top half: Speaker A (with optional 180-degree flip for across-the-table conversations).
+ * - Center divider bar: Back, Swap, Auto-Turn toggle, live phase status, Flip, Log/Save, Clear/Stop.
+ * - Bottom half: Speaker B (with quick-reply phrase chips and Replay).
  * Gemma translates text locally. Android supplies offline recognition and voices.
  */
 @Composable
@@ -74,9 +74,12 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
     val voiceLevel by session.voiceLevel.collectAsState()
     val message by session.message.collectAsState()
     val activeSpeaker by session.activeSpeaker.collectAsState()
+    val autoTurn by session.autoTurn.collectAsState()
 
     var flipTopHalf by rememberSaveable { mutableStateOf(false) }
     var typingFor by remember { mutableStateOf<InterpreterLanguage?>(null) }
+    var showTranscript by remember { mutableStateOf(false) }
+    var saveFeedback by remember { mutableStateOf<String?>(null) }
 
     val idle = phase == InterpreterSession.Phase.IDLE
     val colors = MaterialTheme.colorScheme
@@ -87,17 +90,19 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
     }
 
     val lastTurn = turns.lastOrNull()
+    val lastTurnForTop = turns.lastOrNull { it.target == pair.a }
+    val lastTurnForBottom = turns.lastOrNull { it.target == pair.b }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.background),
     ) {
-        // --- TOP HALF (50%): Sender / Speaker A ---
+        // --- TOP HALF (50%): Speaker A ---
         InterpreterHalfPanel(
             language = pair.a,
             otherLanguage = pair.b,
-            roleLabel = "SENDER",
+            roleLabel = "SPEAKER A",
             isActive = activeSpeaker == pair.a,
             phase = phase,
             idle = idle,
@@ -117,6 +122,8 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
             accentColor = colors.primary,
             containerColor = colors.primaryContainer.copy(alpha = 0.28f),
             flipped = flipTopHalf,
+            quickPhrases = emptyList(),
+            canReplay = idle && lastTurnForTop != null,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
@@ -127,6 +134,8 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
                 else session.startTurn(pair.a)
             },
             onTypeClick = { typingFor = pair.a },
+            onReplayClick = { lastTurnForTop?.let(session::replay) },
+            onQuickPhraseClick = {},
         )
 
         // --- CENTER DIVIDER BAR ---
@@ -146,17 +155,30 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
                         modifier = Modifier.fillMaxWidth().padding(top = 6.dp, start = 12.dp, end = 12.dp),
                     )
                 }
-                message?.let { msg ->
+                val bannerText = message ?: saveFeedback
+                bannerText?.let { msg ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(colors.errorContainer)
+                            .background(if (message != null) colors.errorContainer else colors.secondaryContainer)
                             .padding(horizontal = 12.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(msg, style = MaterialTheme.typography.bodySmall, color = colors.onErrorContainer, modifier = Modifier.weight(1f))
-                        TextButton(onClick = session::dismissMessage) {
-                            Text("OK", fontSize = 11.sp, color = colors.onErrorContainer)
+                        Text(
+                            msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (message != null) colors.onErrorContainer else colors.onSecondaryContainer,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(onClick = {
+                            session.dismissMessage()
+                            saveFeedback = null
+                        }) {
+                            Text(
+                                "OK",
+                                fontSize = 11.sp,
+                                color = if (message != null) colors.onErrorContainer else colors.onSecondaryContainer,
+                            )
                         }
                     }
                 }
@@ -167,17 +189,17 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         Box(
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(34.dp)
                                 .clip(CircleShape)
                                 .background(colors.surfaceVariant)
                                 .semantics { contentDescription = "Back" }
                                 .clickable(role = Role.Button, onClick = onBack),
                             contentAlignment = Alignment.Center,
                         ) {
-                            AssistantGlyph(AssistantIcon.BACK, Modifier.size(18.dp), colors.onSurface)
+                            AssistantGlyph(AssistantIcon.BACK, Modifier.size(17.dp), colors.onSurface)
                         }
                         Surface(
                             onClick = { session.swapLanguages() },
@@ -187,13 +209,27 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
                             border = BorderStroke(1.dp, colors.outlineVariant),
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                AssistantGlyph(AssistantIcon.TRANSLATE, Modifier.size(14.dp), colors.primary)
+                                AssistantGlyph(AssistantIcon.TRANSLATE, Modifier.size(13.dp), colors.primary)
                                 Text("Swap", style = MaterialTheme.typography.labelMedium, color = colors.onSurface)
                             }
+                        }
+                        Surface(
+                            onClick = session::toggleAutoTurn,
+                            shape = CircleShape,
+                            color = if (autoTurn) colors.secondaryContainer else colors.surfaceVariant,
+                            border = BorderStroke(1.dp, if (autoTurn) colors.secondary else colors.outlineVariant),
+                        ) {
+                            Text(
+                                text = if (autoTurn) "Auto ON" else "Auto",
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (autoTurn) colors.onSecondaryContainer else colors.onSurface,
+                            )
                         }
                     }
 
@@ -204,19 +240,19 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
                     ) {
                         Text(
                             text = when (phase) {
-                                InterpreterSession.Phase.IDLE -> "Gemma AI Ready"
+                                InterpreterSession.Phase.IDLE -> "Ready"
                                 InterpreterSession.Phase.LISTENING -> "Listening…"
                                 InterpreterSession.Phase.TRANSLATING -> "Translating…"
                                 InterpreterSession.Phase.SPEAKING -> "Speaking…"
                             },
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = if (idle) colors.onSurfaceVariant else colors.onPrimaryContainer,
                         )
                     }
 
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         Surface(
                             onClick = { flipTopHalf = !flipTopHalf },
                             shape = CircleShape,
@@ -225,7 +261,7 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
                         ) {
                             Text(
                                 text = "Flip",
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = if (flipTopHalf) colors.onPrimaryContainer else colors.onSurface,
@@ -239,15 +275,26 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
                             ) {
                                 Text(
                                     text = "Stop",
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = colors.onError,
                                 )
                             }
                         } else if (turns.isNotEmpty()) {
-                            TextButton(onClick = { session.clear() }) {
-                                Text("Clear", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            Surface(
+                                onClick = { showTranscript = true },
+                                shape = CircleShape,
+                                color = colors.surfaceVariant,
+                                border = BorderStroke(1.dp, colors.outlineVariant),
+                            ) {
+                                Text(
+                                    text = "Log (${turns.size})",
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.onSurface,
+                                )
                             }
                         }
                     }
@@ -256,11 +303,11 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
             }
         }
 
-        // --- BOTTOM HALF (50%): Receiver / Speaker B ---
+        // --- BOTTOM HALF (50%): You / Speaker B ---
         InterpreterHalfPanel(
             language = pair.b,
             otherLanguage = pair.a,
-            roleLabel = "RECEIVER",
+            roleLabel = "YOU",
             isActive = activeSpeaker == pair.b,
             phase = phase,
             idle = idle,
@@ -280,6 +327,12 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
             accentColor = colors.secondary,
             containerColor = colors.surface,
             flipped = false,
+            quickPhrases = if (pair.b == InterpreterLanguage.ENGLISH) {
+                listOf("How much does this cost?", "Please speak a little slower.", "Thank you very much!")
+            } else {
+                emptyList()
+            },
+            canReplay = idle && lastTurnForBottom != null,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
@@ -290,6 +343,8 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
                 else session.startTurn(pair.b)
             },
             onTypeClick = { typingFor = pair.b },
+            onReplayClick = { lastTurnForBottom?.let(session::replay) },
+            onQuickPhraseClick = { phrase -> session.typeInstead(pair.b, phrase) },
         )
     }
 
@@ -299,6 +354,23 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
             onDismiss = { typingFor = null },
             onSubmit = { text ->
                 if (session.typeInstead(speaker, text)) typingFor = null
+            },
+        )
+    }
+
+    if (showTranscript) {
+        InterpreterTranscriptDialog(
+            turns = turns,
+            onDismiss = { showTranscript = false },
+            onClear = {
+                session.clear()
+                showTranscript = false
+            },
+            onSaveToNotes = {
+                viewModel.saveTranscriptToNotes { ok ->
+                    showTranscript = false
+                    saveFeedback = if (ok) "Transcript saved to Notes." else "Couldn't save transcript."
+                }
             },
         )
     }
@@ -319,10 +391,14 @@ private fun InterpreterHalfPanel(
     accentColor: Color,
     containerColor: Color,
     flipped: Boolean,
+    quickPhrases: List<String>,
+    canReplay: Boolean,
     modifier: Modifier,
     onSelectLanguage: (InterpreterLanguage) -> Unit,
     onMicClick: () -> Unit,
     onTypeClick: () -> Unit,
+    onReplayClick: () -> Unit,
+    onQuickPhraseClick: (String) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     var langMenuOpen by remember { mutableStateOf(false) }
@@ -391,7 +467,7 @@ private fun InterpreterHalfPanel(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(vertical = 10.dp)
+                .padding(vertical = 8.dp)
                 .verticalScroll(rememberScrollState()),
             contentAlignment = Alignment.CenterStart,
         ) {
@@ -422,7 +498,34 @@ private fun InterpreterHalfPanel(
             }
         }
 
-        // Footer: Prominent Mic button + Type button
+        // Optional quick-reply phrase strip (bottom half)
+        if (idle && quickPhrases.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                quickPhrases.forEach { phrase ->
+                    Surface(
+                        onClick = { onQuickPhraseClick(phrase) },
+                        shape = CircleShape,
+                        color = colors.surfaceVariant,
+                        border = BorderStroke(1.dp, colors.outlineVariant),
+                    ) {
+                        Text(
+                            text = phrase,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.onSurface,
+                        )
+                    }
+                }
+            }
+        }
+
+        // Footer: Type button + Prominent Mic button + Replay button
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -475,9 +578,83 @@ private fun InterpreterHalfPanel(
                 }
             }
 
-            Spacer(Modifier.size(64.dp))
+            if (canReplay) {
+                Surface(
+                    onClick = onReplayClick,
+                    shape = CircleShape,
+                    color = colors.surface,
+                    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        AssistantGlyph(AssistantIcon.WAVE, Modifier.size(15.dp), accentColor)
+                        Text("Replay", style = MaterialTheme.typography.labelMedium, color = colors.onSurface)
+                    }
+                }
+            } else {
+                Spacer(Modifier.size(64.dp))
+            }
         }
     }
+}
+
+@Composable
+private fun InterpreterTranscriptDialog(
+    turns: List<InterpreterSession.Turn>,
+    onDismiss: () -> Unit,
+    onClear: () -> Unit,
+    onSaveToNotes: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Conversation Log (${turns.size})") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 320.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                turns.forEach { turn ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.surfaceVariant,
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = "${turn.speaker.label}: ${turn.source}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                            Text(
+                                text = "${turn.target.label}: ${turn.translated}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onSurface,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onSaveToNotes) { Text("Save to Notes") }
+        },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onClear) { Text("Clear", color = colors.error) }
+                TextButton(onClick = onDismiss) { Text("Close") }
+            }
+        },
+    )
 }
 
 @Composable

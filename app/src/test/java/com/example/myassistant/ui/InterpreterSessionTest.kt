@@ -187,4 +187,43 @@ class InterpreterSessionTest {
         assertTrue(s.message.value!!.contains("Microphone permission"))
         assertEquals(InterpreterSession.Phase.IDLE, s.phase.value)
     }
+
+    @Test
+    fun replay_speaks_previous_translation_and_returns_idle() = runTest {
+        val spoken = mutableListOf<Pair<String, InterpreterLanguage>>()
+        val session = InterpreterSession(
+            listen = { _, _, _ -> SttResult.Text("hello") },
+            speak = { text, lang -> spoken += text to lang },
+            translator = LocalTranslator(FakeLlmEngine(listOf("నమస్కారం")), { true }),
+            scope = this,
+        )
+        session.typeInstead(InterpreterLanguage.ENGLISH, "hello")
+        advanceUntilIdle()
+        val turn = session.turns.value.single()
+        assertTrue(session.replay(turn))
+        advanceUntilIdle()
+        assertEquals(2, spoken.size)
+        assertEquals("నమస్కారం" to InterpreterLanguage.TELUGU, spoken.last())
+        assertEquals(InterpreterSession.Phase.IDLE, session.phase.value)
+    }
+
+    @Test
+    fun auto_turn_hands_off_to_opposite_speaker_after_spoken_turn() = runTest {
+        val speakers = mutableListOf<InterpreterLanguage>()
+        val session = InterpreterSession(
+            listen = { lang, _, _ ->
+                speakers += lang
+                if (speakers.size == 1) SttResult.Text("hello") else SttResult.Failure(SttFailure.NO_MATCH)
+            },
+            speak = { _, _ -> },
+            translator = LocalTranslator(FakeLlmEngine(listOf("నమస్కారం")), { true }),
+            scope = this,
+            autoTurnDelayMs = 0L,
+        )
+        session.setAutoTurn(true)
+        session.startTurn(InterpreterLanguage.ENGLISH)
+        advanceUntilIdle()
+        assertEquals(listOf(InterpreterLanguage.ENGLISH, InterpreterLanguage.TELUGU), speakers)
+        assertEquals(InterpreterSession.Phase.IDLE, session.phase.value)
+    }
 }

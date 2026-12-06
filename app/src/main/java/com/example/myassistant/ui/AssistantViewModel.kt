@@ -32,6 +32,9 @@ import java.time.ZoneId
 import java.util.UUID
 import kotlin.time.TimeSource
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import com.example.myassistant.skills.PatternSuggestion
+import com.example.myassistant.skills.ActivityPatternsSkill
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -467,8 +470,59 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private val _undoBanner = MutableStateFlow<String?>(null)
+    val undoBanner: StateFlow<String?> = _undoBanner
+    private var undoBannerJob: Job? = null
+
+    private val _patternSuggestion = MutableStateFlow<PatternSuggestion?>(null)
+    internal val patternSuggestion: StateFlow<PatternSuggestion?> = _patternSuggestion
+
+    fun dismissUndoBanner() {
+        undoBannerJob?.cancel()
+        _undoBanner.value = null
+    }
+
+    fun triggerQuickUndo() {
+        dismissUndoBanner()
+        onText("undo")
+    }
+
+    fun dismissPatternSuggestion() {
+        _patternSuggestion.value = null
+    }
+
+    fun cycleInternetLookups() {
+        val next = when (internetLookups.value) {
+            InternetLookups.OFF -> InternetLookups.SEARCH_ONLY
+            InternetLookups.SEARCH_ONLY -> InternetLookups.ASK_FIRST
+            InternetLookups.ASK_FIRST -> InternetLookups.AUTO
+            InternetLookups.AUTO -> InternetLookups.OFF
+        }
+        setInternetLookups(next)
+    }
+
+    private fun maybeShowUndoBanner(display: String) {
+        val lower = display.lowercase()
+        val reversible = lower.startsWith("saved") ||
+            lower.startsWith("reminder set") ||
+            lower.startsWith("i'll remind you") ||
+            lower.startsWith("added ") ||
+            lower.startsWith("noted")
+        if (!reversible) return
+        undoBannerJob?.cancel()
+        _undoBanner.value = display.lineSequence().firstOrNull()?.take(72) ?: "Saved locally"
+        undoBannerJob = viewModelScope.launch {
+            delay(5_000L)
+            _undoBanner.value = null
+        }
+    }
+
     init {
         refreshModelStatus()
+        viewModelScope.launch(Dispatchers.IO) {
+            val logs = runCatching { container.database.actionLogDao().latest(256) }.getOrDefault(emptyList())
+            _patternSuggestion.value = ActivityPatternsSkill.detectSuggestions(logs).firstOrNull()
+        }
         viewModelScope.launch {
             val sessions = container.chatHistoryStore.loadSessions()
             _chatSessions.value = sessions
@@ -501,6 +555,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
                                 origin = response.origin,
                             ),
                         )
+                        maybeShowUndoBanner(response.display)
                     }
                     is AssistantEvent.PermissionNeeded ->
                         _permissionRequest.value = event.permission

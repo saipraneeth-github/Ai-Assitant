@@ -115,6 +115,7 @@ import com.example.myassistant.core.AssistantState
 import com.example.myassistant.core.InternetLookups
 import com.example.myassistant.core.SpeechPreferences
 import com.example.myassistant.data.SavedChatSession
+import com.example.myassistant.skills.PatternSuggestion
 import com.example.myassistant.skills.ToolPermission
 import java.time.Instant
 import java.time.ZoneId
@@ -135,6 +136,8 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     val assistantName by viewModel.assistantName.collectAsState()
     val userDisplayName by viewModel.userDisplayName.collectAsState()
     val internetLookups by viewModel.internetLookups.collectAsState()
+    val undoBanner by viewModel.undoBanner.collectAsState()
+    val patternSuggestion by viewModel.patternSuggestion.collectAsState()
     val transcript by viewModel.transcript.collectAsState()
     val chatSessions by viewModel.chatSessions.collectAsState()
     val activeSessionId by viewModel.activeSessionId.collectAsState()
@@ -206,6 +209,7 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                 modelInstalled = anyModelInstalled,
                 showNewChat = activeTab == AssistantTab.HOME && transcript.isNotEmpty(),
                 onNewChat = viewModel::startNewChat,
+                onCycleLookups = viewModel::cycleInternetLookups,
                 onOpenInterpreter = { showInterpreter = true },
                 onOpenIrRemote = {
                     irSweepCategory = null
@@ -235,6 +239,11 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                     permissionActive = permission != null,
                     onTalk = viewModel::onTalk,
                     onFinishSpeaking = viewModel::onFinishSpeaking,
+                    undoBanner = undoBanner,
+                    patternSuggestion = patternSuggestion,
+                    onQuickUndo = viewModel::triggerQuickUndo,
+                    onDismissUndo = viewModel::dismissUndoBanner,
+                    onDismissPattern = viewModel::dismissPatternSuggestion,
                     onText = viewModel::onText,
                     onApproval = viewModel::onApproval,
                 )
@@ -357,6 +366,7 @@ private fun AssistantTopBar(
     modelInstalled: Boolean,
     showNewChat: Boolean,
     onNewChat: () -> Unit,
+    onCycleLookups: () -> Unit = {},
     onOpenInterpreter: () -> Unit = {},
     onOpenIrRemote: () -> Unit = {},
 ) {
@@ -391,8 +401,17 @@ private fun AssistantTopBar(
                         overflow = TextOverflow.Ellipsis,
                     )
                     val badgeInk = if (modelInstalled) colors.secondary else colors.onSurfaceVariant
-                    val modeText = if (internetLookups == InternetLookups.OFF) "Offline only" else "Auto AI"
+                    val modeText = when (internetLookups) {
+                        InternetLookups.OFF -> "Offline only"
+                        InternetLookups.SEARCH_ONLY -> "Search only"
+                        InternetLookups.ASK_FIRST -> "Ask first"
+                        InternetLookups.AUTO -> "Auto AI"
+                    }
                     Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(role = Role.Button, onClick = onCycleLookups)
+                            .padding(end = 6.dp, top = 1.dp, bottom = 1.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
@@ -486,6 +505,11 @@ private fun AssistantHomeContent(
     permissionActive: Boolean,
     onTalk: () -> Unit,
     onFinishSpeaking: () -> Unit,
+    undoBanner: String? = null,
+    patternSuggestion: PatternSuggestion? = null,
+    onQuickUndo: () -> Unit = {},
+    onDismissUndo: () -> Unit = {},
+    onDismissPattern: () -> Unit = {},
     onText: (String) -> Unit,
     onApproval: (Long, Boolean) -> Unit,
 ) {
@@ -523,6 +547,38 @@ private fun AssistantHomeContent(
     val haloScale = if (state == AssistantState.LISTENING) 1.06f + smoothLevel * 0.34f else idlePulse
 
     Column(Modifier.fillMaxSize()) {
+        if (patternSuggestion != null) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(14.dp),
+                color = colors.primaryContainer.copy(alpha = 0.55f),
+                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.25f)),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = patternSuggestion.summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onPrimaryContainer,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = {
+                        onText(patternSuggestion.actionPrompt)
+                        onDismissPattern()
+                    }) {
+                        Text("Open", style = MaterialTheme.typography.labelMedium)
+                    }
+                    TextButton(onClick = onDismissPattern) {
+                        Text("Hide", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
         Conversation(
             assistantName = assistantName,
             state = state,
@@ -542,6 +598,35 @@ private fun AssistantHomeContent(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    if (undoBanner != null && state == AssistantState.IDLE) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.surfaceVariant,
+                            border = BorderStroke(1.dp, colors.outlineVariant),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = undoBanner,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = onQuickUndo) {
+                                    Text("Undo", fontWeight = FontWeight.SemiBold, color = colors.primary)
+                                }
+                                TextButton(onClick = onDismissUndo) {
+                                    Text("Dismiss", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
                     if (state != AssistantState.IDLE) {
                         VoiceActivityBanner(
                             state = state,
