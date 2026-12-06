@@ -29,29 +29,37 @@ import kotlinx.coroutines.CancellationException
 
 /** Android Share Sheet target for text/plain URLs or text (T-056). Summarizes locally and speaks. */
 class ShareActivity : ComponentActivity() {
+    private var sharedText by mutableStateOf("")
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val container = (application as MyAssistantApp).container
-        val shared = intent?.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+        sharedText = intent?.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
         setContent {
             MyAssistantTheme {
-                ShareScreen(shared, container.privatePipeline) { finish() }
+                ShareScreen(sharedText, container.privatePipeline) { finish() }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
     }
 }
 
 @Composable
 private fun ShareScreen(text: String, pipeline: PrivatePipeline, onClose: () -> Unit) {
-    var response by remember { mutableStateOf<AssistantResponse?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
+    var response by remember(text) { mutableStateOf<AssistantResponse?>(null) }
+    var error by remember(text) { mutableStateOf<String?>(null) }
     LaunchedEffect(text) {
         if (text.isBlank()) {
             error = "Nothing to summarize."
             return@LaunchedEffect
         }
         try {
-            val url = Regex("""https?://\S+""", RegexOption.IGNORE_CASE).find(text)?.value
+            val url = extractCleanUrl(text)
             response = if (url != null) pipeline.summarizeUrl(url) else pipeline.summarizeText(text)
         } catch (e: Exception) {
             if (e is CancellationException) throw e
@@ -63,15 +71,24 @@ private fun ShareScreen(text: String, pipeline: PrivatePipeline, onClose: () -> 
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text("MyAssistant summary", style = MaterialTheme.typography.titleMedium)
+        val currentError = error
+        val currentResponse = response
         when {
-            error != null -> Text(error!!)
-            response == null -> CircularProgressIndicator()
+            currentError != null -> Text(currentError)
+            currentResponse == null -> CircularProgressIndicator()
             else -> {
-                Text(response!!.display)
-                response!!.keyPoints.forEach { Text("• $it") }
-                response!!.sources.forEach { Text(it.url, style = MaterialTheme.typography.bodySmall) }
+                Text(currentResponse.display)
+                currentResponse.keyPoints.forEach { Text("• $it") }
+                currentResponse.sources.forEach { Text(it.url, style = MaterialTheme.typography.bodySmall) }
             }
         }
         Button(onClick = onClose) { Text("Close") }
     }
 }
+
+private fun extractCleanUrl(text: String): String? =
+    Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
+        .find(text)
+        ?.value
+        ?.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '}', '"', '\'')
+        ?.takeIf { it.length > 8 }

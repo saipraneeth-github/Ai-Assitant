@@ -1,4 +1,4 @@
-﻿package com.example.myassistant.service
+package com.example.myassistant.service
 
 import android.Manifest
 import android.app.Notification
@@ -20,6 +20,9 @@ import com.example.myassistant.nlu.ReminderParser
 import com.example.myassistant.ui.ReminderReplyActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -33,39 +36,49 @@ class ReminderReceiver : BroadcastReceiver() {
         val expectedTime = intent.getLongExtra(EXTRA_TRIGGER_AT, -1)
         val result = goAsync()
         val app = context.applicationContext as MyAssistantApp
-        CoroutineScope(Dispatchers.IO).launch {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        scope.launch {
             try {
-                val dao = app.container.database.reminderDao()
-                if (intent.action == ACTION_CLOSE) {
-                    if (dao.close(id, expectedTime) != 0) clearAlert(app, id)
-                    return@launch
-                }
-                val reminder = dao.byId(id) ?: return@launch
-                if (expectedTime >= 0 && reminder.triggerAt != expectedTime) return@launch
-                if (reminder.triggerAt > System.currentTimeMillis()) return@launch
-                if (ReminderParser.missingTask(reminder.text)) return@launch
-                if (dao.claimDelivery(id, reminder.triggerAt) == 0) return@launch
-                showAlert(app, reminder)
-                val opened = withContext(Dispatchers.Main.immediate) {
-                    app.container.openDueReminder?.invoke(reminder) == true
-                }
-                if (!opened) {
-                    val service = Intent(app, ReminderAnnouncementService::class.java).apply {
-                        putExtra(EXTRA_ID, id)
-                        putExtra(EXTRA_TRIGGER_AT, reminder.triggerAt)
+                withTimeoutOrNull(7_500L) {
+                    val dao = app.container.database.reminderDao()
+                    if (intent.action == ACTION_CLOSE) {
+                        if (dao.close(id, expectedTime) != 0) clearAlert(app, id)
+                        return@withTimeoutOrNull
                     }
-                    try {
-                        ContextCompat.startForegroundService(app, service)
-                    } catch (_: IllegalStateException) {
-                        // An inexact alarm may be unable to start a foreground service.
-                        withTimeoutOrNull(7_000) { app.container.voicePlayback.speakReminder(announcement(reminder)) }
-                    } catch (_: SecurityException) {
-                        withTimeoutOrNull(7_000) { app.container.voicePlayback.speakReminder(announcement(reminder)) }
+                    val reminder = dao.byId(id) ?: return@withTimeoutOrNull
+                    if (expectedTime >= 0 && reminder.triggerAt != expectedTime) return@withTimeoutOrNull
+                    if (reminder.triggerAt > System.currentTimeMillis()) return@withTimeoutOrNull
+                    if (ReminderParser.missingTask(reminder.text)) return@withTimeoutOrNull
+                    if (dao.claimDelivery(id, reminder.triggerAt) == 0) return@withTimeoutOrNull
+                    showAlert(app, reminder)
+                    val opened = withContext(Dispatchers.Main.immediate) {
+                        app.container.openDueReminder?.invoke(reminder) == true
+                    }
+                    if (!opened) {
+                        val service = Intent(app, ReminderAnnouncementService::class.java).apply {
+                            putExtra(EXTRA_ID, id)
+                            putExtra(EXTRA_TRIGGER_AT, reminder.triggerAt)
+                        }
+                        try {
+                            ContextCompat.startForegroundService(app, service)
+                        } catch (_: IllegalStateException) {
+                            // An inexact alarm may be unable to start a foreground service.
+                            val userName = runCatching { app.container.settings.userDisplayName.first() }.getOrDefault("")
+                            withTimeoutOrNull(4_500L) {
+                                app.container.voicePlayback.speakReminder(announcement(reminder, userName))
+                            }
+                        } catch (_: SecurityException) {
+                            val userName = runCatching { app.container.settings.userDisplayName.first() }.getOrDefault("")
+                            withTimeoutOrNull(4_500L) {
+                                app.container.voicePlayback.speakReminder(announcement(reminder, userName))
+                            }
+                        }
                     }
                 }
             } catch (e: RuntimeException) {
                 Log.w("ReminderReceiver", "Delivery failed (${e.javaClass.simpleName})")
             } finally {
+                scope.cancel()
                 result.finish()
             }
         }
@@ -79,8 +92,10 @@ class ReminderReceiver : BroadcastReceiver() {
         const val CHANNEL_ID = "reminders"
         private const val PLAYBACK_CHANNEL = "reminder_playback"
 
-        internal fun announcement(reminder: ReminderEntity): String =
-            "Hey Sai, you asked me to remind you about ${reminder.text}. Say postpone or close."
+        internal fun announcement(reminder: ReminderEntity, userName: String = ""): String {
+            val prefix = userName.trim().takeIf { it.isNotEmpty() }?.let { "Hey $it, y" } ?: "Y"
+            return "${prefix}ou asked me to remind you about ${reminder.text}. Say postpone or close."
+        }
 
         internal fun clearAlert(context: Context, id: Long) {
             context.getSystemService(NotificationManager::class.java)?.cancel("reminder", id.toInt())

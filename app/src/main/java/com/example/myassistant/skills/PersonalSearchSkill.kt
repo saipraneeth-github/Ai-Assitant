@@ -108,7 +108,8 @@ internal class PersonalSearchSkill(
             Question: $topic
         """.trimIndent()
         return try {
-            withTimeoutOrNull(15_000) { llm!!.generate(prompt, maxTokens = 160) }
+            val engine = llm ?: return null
+            withTimeoutOrNull(15_000) { engine.generate(prompt, maxTokens = 160) }
                 ?.trim()?.takeIf { it.isNotBlank() }
         } catch (e: CancellationException) {
             throw e

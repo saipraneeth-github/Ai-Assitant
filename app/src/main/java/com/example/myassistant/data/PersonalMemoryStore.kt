@@ -2,20 +2,19 @@ package com.example.myassistant.data
 
 import java.io.File
 import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * Explicitly and automatically saved memories in a Markdown file (`files/memory.md`) inside the
- * app's private storage.
+ * Explicitly and automatically saved memories in `files/memory.md` inside app-private storage,
+ * encrypted at rest via [LocalFileCrypto] on Android devices.
  *
  * Entries are stored oldest-first (file order). [recall] returns newest-first for spoken recall;
  * the memory-manager UI (T-083) uses [all] plus index-based [replaceAt]/[deleteAt] so an edit or
- * deletion targets a stable position. Every mutation is an atomic temp-file move, so a crash mid
- * write never leaves a half-written memory file.
+ * deletion targets a stable position. Every mutation writes to a temp file and moves atomically
+ * (with a non-atomic fallback when unsupported by the filesystem).
  */
 class PersonalMemoryStore(directory: File) {
     private val file = File(directory, "memory.md").toPath()
@@ -98,25 +97,27 @@ class PersonalMemoryStore(directory: File) {
         text.lowercase().replace(Regex("[^\\p{L}\\p{N}\\s]"), "").replace(Regex("\\s+"), " ").trim()
 
     private fun writeEntries(entries: List<String>) {
+        val content = buildString {
+            appendLine("# MyAssistant memory")
+            entries.forEach { appendLine("- $it") }
+        }
         try {
-            Files.write(
-                temporary,
-                buildString {
-                    appendLine("# MyAssistant memory")
-                    entries.forEach { appendLine("- $it") }
-                }.toByteArray(Charsets.UTF_8),
-            )
-            Files.move(temporary, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            Files.write(temporary, LocalFileCrypto.encryptToBytes(content))
+            LocalFileCrypto.atomicMoveWithFallback(temporary, file)
         } finally {
             Files.deleteIfExists(temporary)
         }
     }
 
-    private fun readEntries(): List<String> =
-        if (Files.notExists(file)) emptyList()
-        else Files.readAllLines(file, Charsets.UTF_8)
+    private fun readEntries(): List<String> {
+        if (Files.notExists(file)) return emptyList()
+        val text = runCatching { LocalFileCrypto.decryptFromBytes(Files.readAllBytes(file)) }.getOrNull()
+            ?: return emptyList()
+        return text.lineSequence()
             .filter { it.startsWith("- ") }
             .map { it.removePrefix("- ") }
+            .toList()
+    }
 
     private companion object {
         const val MAX_ENTRIES = 80

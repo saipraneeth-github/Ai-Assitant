@@ -147,8 +147,9 @@ class LiteRtLlmEngine(
                 }
                 Engine.setNativeMinLogSeverity(LogSeverity.INFINITY)
                 activeContextTokens = chosenTokens
-                engine = checkNotNull(loadedCandidate)
-                engine!!
+                val ready = checkNotNull(loadedCandidate) { "Model engine failed to initialize" }
+                engine = ready
+                ready
             } catch (_: LinkageError) {
                 throw LlmException("The on-device runtime is unavailable on this device.")
             } catch (_: OutOfMemoryError) {

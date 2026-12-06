@@ -8,6 +8,8 @@ import com.example.myassistant.core.SkillContext
 import com.example.myassistant.core.SkillRouter
 import com.example.myassistant.core.Source
 import com.example.myassistant.core.TtsEngine
+import com.example.myassistant.core.VoiceState
+import com.example.myassistant.core.VoiceStateMachine
 import com.example.myassistant.data.AppDatabase
 import com.example.myassistant.data.ChatHistoryStore
 import com.example.myassistant.data.PersonalMemoryStore
@@ -17,6 +19,7 @@ import com.example.myassistant.data.SettingsStore
 import com.example.myassistant.llm.LiteRtLlmEngine
 import com.example.myassistant.llm.ModelManager
 import com.example.myassistant.nlu.WhatsAppParser
+import com.example.myassistant.service.VoiceForegroundService
 import com.example.myassistant.skills.AlarmSkill
 import com.example.myassistant.skills.BriefingSkill
 import com.example.myassistant.skills.CalculatorSkill
@@ -53,18 +56,16 @@ import com.example.myassistant.skills.WhatsAppSkill
 import com.example.myassistant.skills.WriteAssistSkill
 import com.example.myassistant.skills.additionalAssistantTools
 import com.example.myassistant.skills.looksLikeCapture
-import com.example.myassistant.core.VoiceStateMachine
-import com.example.myassistant.voice.EnglishCommandSpeechRecognizer
-import com.example.myassistant.service.VoiceForegroundService
 import com.example.myassistant.voice.AndroidTtsEngine
 import com.example.myassistant.voice.AudioCaptureManager
+import com.example.myassistant.voice.AudioSessionManager
 import com.example.myassistant.voice.EmergencyAndroidSttFallback
+import com.example.myassistant.voice.EnglishCommandSpeechRecognizer
 import com.example.myassistant.voice.IndicSpeechRecognizer
 import com.example.myassistant.voice.IndicVoiceEngine
 import com.example.myassistant.voice.OfflineAsrEngine
 import com.example.myassistant.voice.OnnxSileroVadScorer
 import com.example.myassistant.voice.UnifiedSpeechEngine
-import com.example.myassistant.voice.AudioSessionManager
 import com.example.myassistant.web.BraveSearch
 import com.example.myassistant.web.ConnectivityChecker
 import com.example.myassistant.web.DuckDuckGoSearch
@@ -85,13 +86,16 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 
 /**
- * Manual dependency injection (no Hilt). Constructs the whole object graph once.
- * The Activity/ViewModel reads this from [MyAssistantApp].
+ * Manual dependency injection (no Hilt). Heavy subsystems are lazily initialized so
+ * [MyAssistantApp.onCreate] stays fast on cold start.
  */
 class AppContainer(application: Context) {
 
@@ -104,120 +108,165 @@ class AppContainer(application: Context) {
     /** Orchestrator scope, owned here (never GlobalScope). See ARCHITECTURE §5. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    val database: AppDatabase = AppDatabase.get(appContext)
+    val database: AppDatabase by lazy { AppDatabase.get(appContext) }
     internal var openDueReminder: ((com.example.myassistant.data.ReminderEntity) -> Boolean)? = null
-    internal var onOpenIrRemote: ((String?) -> Unit)? = null
-    val irHardware: com.example.myassistant.ir.IrHardware = com.example.myassistant.ir.AndroidIrTransmitter(appContext)
-    val irRemoteStore = com.example.myassistant.ir.IrRemoteStore(appContext.filesDir.resolve("ir_remotes"))
-    internal val toolPolicyStore: ToolPolicyStore = ToolPolicyStore(database.toolPolicyDao())
+
+    private val _openIrRemoteEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val openIrRemoteEvents: SharedFlow<String> = _openIrRemoteEvents.asSharedFlow()
+
+    internal fun requestOpenIrRemote(sweepCategory: String?) {
+        _openIrRemoteEvents.tryEmit(sweepCategory ?: "__OPEN__")
+    }
+
+    val irHardware: com.example.myassistant.ir.IrHardware by lazy {
+        com.example.myassistant.ir.AndroidIrTransmitter(appContext)
+    }
+    val irRemoteStore: com.example.myassistant.ir.IrRemoteStore by lazy {
+        com.example.myassistant.ir.IrRemoteStore(appContext.filesDir.resolve("ir_remotes"))
+    }
+    internal val toolPolicyStore: ToolPolicyStore by lazy { ToolPolicyStore(database.toolPolicyDao()) }
     private fun guarded(skill: Skill): Skill = PolicyEnforcedSkill(skill, toolPolicyStore)
-    val settings: SettingsStore = SettingsStore(appContext)
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .followRedirects(false)
-        .build()
-    private val connectivity = ConnectivityChecker(appContext)
-    internal val indicSpeechRecognition = IndicSpeechRecognizer(appContext)
-    private val offlineSpeech = OfflineAsrEngine(appContext.filesDir)
-    internal val englishCommandSpeechRecognition = EnglishCommandSpeechRecognizer(
-        appContext,
-        recoverTranscript = offlineSpeech::recoverEnglishCommand,
-    )
-    private val assistantSpeech = com.example.myassistant.voice.AndroidSttEngine(
-        context = appContext,
-        localSpeech = { locale, onRms ->
-            val language = locale.language
-            if (indicSpeechRecognition.isInstalled(language)) indicSpeechRecognition.listen(language, onRms) else null
-        },
-        englishCommandSpeech = englishCommandSpeechRecognition::listen,
-        stitchDictation = { settings.speechPreferences.first().stitchDictation },
-        speechLocale = { settings.speechPreferences.first().locale() },
-        isOnline = connectivity::isOnline,
-    )
-    val stt = UnifiedSpeechEngine(
-        context = appContext,
-        stateMachine = VoiceStateMachine(),
-        audioCapture = AudioCaptureManager(appContext),
-        vadFactory = { OnnxSileroVadScorer.openOrFallback(appContext.filesDir, appContext.assets) },
-        tier1Client = null, // The app's microphone input stays on-device.
-        tier2Offline = offlineSpeech,
-        tier3Fallback = EmergencyAndroidSttFallback(appContext, isOnline = connectivity::isOnline),
-        isOnline = connectivity::isOnline,
-        speechLocale = { settings.speechPreferences.first().locale() },
-        onStartForegroundMic = { VoiceForegroundService.ensureStarted(appContext) },
-        onStopForegroundMic = { VoiceForegroundService.stopIfRunning(appContext) },
-    )
-    internal val voicePlayback = AndroidTtsEngine(
-        appContext,
-        speechPreferences = { settings.speechPreferences.first() },
-        onPlaybackStart = stt::onTtsStart,
-        onPlaybackEnd = { stt.onTtsComplete() },
-    )
-    internal val indicVoicePlayback = IndicVoiceEngine(appContext.filesDir.resolve("voices"))
-    val tts: TtsEngine = voicePlayback
+    val settings: SettingsStore by lazy { SettingsStore(appContext) }
+
+    private val httpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .build()
+    }
+    private val connectivity by lazy { ConnectivityChecker(appContext) }
+    internal val indicSpeechRecognition by lazy { IndicSpeechRecognizer(appContext) }
+    private val offlineSpeech by lazy { OfflineAsrEngine(appContext.filesDir) }
+    internal val englishCommandSpeechRecognition by lazy {
+        EnglishCommandSpeechRecognizer(
+            appContext,
+            recoverTranscript = offlineSpeech::recoverEnglishCommand,
+        )
+    }
+
+    val stt: UnifiedSpeechEngine by lazy {
+        UnifiedSpeechEngine(
+            context = appContext,
+            stateMachine = VoiceStateMachine(),
+            audioCapture = AudioCaptureManager(appContext),
+            vadFactory = { OnnxSileroVadScorer.openOrFallback(appContext.filesDir, appContext.assets) },
+            tier1Client = null, // The app's microphone input stays on-device.
+            tier2Offline = offlineSpeech,
+            tier3Fallback = EmergencyAndroidSttFallback(appContext, isOnline = connectivity::isOnline),
+            isOnline = connectivity::isOnline,
+            speechLocale = { settings.speechPreferences.first().locale() },
+            onStartForegroundMic = { VoiceForegroundService.ensureStarted(appContext) },
+            onStopForegroundMic = { VoiceForegroundService.stopIfRunning(appContext) },
+        )
+    }
+
+    private val assistantSpeech by lazy {
+        com.example.myassistant.voice.AndroidSttEngine(
+            context = appContext,
+            localSpeech = { locale, onRms ->
+                val language = locale.language
+                if (indicSpeechRecognition.isInstalled(language)) indicSpeechRecognition.listen(language, onRms) else null
+            },
+            englishCommandSpeech = englishCommandSpeechRecognition::listen,
+            stitchDictation = { settings.speechPreferences.first().stitchDictation },
+            speechLocale = { settings.speechPreferences.first().locale() },
+            isOnline = connectivity::isOnline,
+            // Synchronize VoiceStateMachine and TTS echo-cooldown gating without altering AndroidSttEngine's recognition pipeline.
+            onListenStart = {
+                stt.prepareForListen()
+                stt.stateMachine.transitionTo(VoiceState.ACTIVE_LISTENING, "assistant_stt_start")
+            },
+            onListenEnd = {
+                if (stt.stateMachine.current == VoiceState.ACTIVE_LISTENING) {
+                    stt.stateMachine.transitionTo(VoiceState.IDLE, "assistant_stt_end")
+                }
+            },
+        )
+    }
+
+    internal val voicePlayback: AndroidTtsEngine by lazy {
+        AndroidTtsEngine(
+            appContext,
+            speechPreferences = { settings.speechPreferences.first() },
+            onPlaybackStart = stt::onTtsStart,
+            onPlaybackEnd = { stt.onTtsComplete() },
+        )
+    }
+    internal val indicVoicePlayback: IndicVoiceEngine by lazy {
+        IndicVoiceEngine(appContext.filesDir.resolve("voices"))
+    }
+    val tts: TtsEngine get() = voicePlayback
 
     /** Local, app-private persistent multi-session chat history. */
-    val chatHistoryStore = ChatHistoryStore(appContext.filesDir)
+    val chatHistoryStore: ChatHistoryStore by lazy { ChatHistoryStore(appContext.filesDir) }
 
     /** Side-loaded model lifecycle and local text generation. */
-    val modelManager: ModelManager = ModelManager(
-        engineFactory = {
-            LiteRtLlmEngine(
-                model = it,
-                cacheDir = appContext.cacheDir,
-                debugLoadErrors = BuildConfig.DEBUG,
-                cleanupScope = scope,
-            )
-        },
-        scope = scope,
-        modelsDir = ModelManager.modelsDirFor(appContext),
-        idleTimeout = settings.idleTimeoutMs,
-        internalModelsDir = File(appContext.filesDir, "models"),
-        unlockRamRestriction = settings.unlockModelRam,
-    )
-
-    private val weatherClient = OpenMeteoClient(httpClient)
-    private val contactResolver = ContactResolver(appContext)
-    private val timerSkill = TimerSkill()
-    private val reminderSkill = ReminderSkill(database)
-    private val audioSession = AudioSessionManager(appContext)
-    private val searchProvider = GeminiGroundedSearch(httpClient)
-    private val searchCache = SearchCache()
-    private val notesSkill = NotesSkill(database)
-    private val smsSkill = SmsSkill(contactResolver)
-    private val deviceSkill = DeviceSkill(modelManager.llm)
-    private val weatherSkill = WeatherSkill(weatherClient, ::lookupsEnabled) { settings.homeCity.first() }
-    private val guardedTimer = guarded(timerSkill)
-    private val guardedReminder = guarded(reminderSkill)
-    private val guardedNotes = guarded(notesSkill)
-    private val guardedSms = guarded(smsSkill)
-    private val guardedDevice = guarded(deviceSkill)
-
-    private val privateSearchProviders = buildList<PrivateSearchProvider> {
-        if (Secrets.hasProgrammableSearch) add(ProgrammableSearch(httpClient))
-        if (Secrets.hasBraveKey) add(BraveSearch(httpClient))
-        add(DuckDuckGoSearch(httpClient))
+    val modelManager: ModelManager by lazy {
+        ModelManager(
+            engineFactory = {
+                LiteRtLlmEngine(
+                    model = it,
+                    cacheDir = appContext.cacheDir,
+                    debugLoadErrors = BuildConfig.DEBUG,
+                    cleanupScope = scope,
+                )
+            },
+            scope = scope,
+            modelsDir = ModelManager.modelsDirFor(appContext),
+            idleTimeout = settings.idleTimeoutMs,
+            internalModelsDir = File(appContext.filesDir, "models"),
+            unlockRamRestriction = settings.unlockModelRam,
+        )
     }
-    private val searchLookups = privateSearchProviders.map { provider ->
-        val name = when (provider) {
-            is ProgrammableSearch -> "Google Programmable Search"
-            is BraveSearch -> "Brave Search"
-            else -> "Web Search"
+
+    private val weatherClient by lazy { OpenMeteoClient(httpClient) }
+    private val contactResolver by lazy { ContactResolver(appContext) }
+    private val timerSkill by lazy { TimerSkill() }
+    private val reminderSkill by lazy { ReminderSkill(database) }
+    private val audioSession by lazy { AudioSessionManager(appContext) }
+    private val searchProvider by lazy { GeminiGroundedSearch(httpClient) }
+    private val searchCache by lazy { SearchCache() }
+    private val notesSkill by lazy { NotesSkill(database) }
+    private val smsSkill by lazy { SmsSkill(contactResolver) }
+    private val deviceSkill by lazy { DeviceSkill(modelManager.llm) }
+    private val weatherSkill by lazy { WeatherSkill(weatherClient, ::lookupsEnabled) { settings.homeCity.first() } }
+    private val guardedTimer by lazy { guarded(timerSkill) }
+    private val guardedReminder by lazy { guarded(reminderSkill) }
+    private val guardedNotes by lazy { guarded(notesSkill) }
+    private val guardedSms by lazy { guarded(smsSkill) }
+    private val guardedDevice by lazy { guarded(deviceSkill) }
+
+    private val privateSearchProviders: List<PrivateSearchProvider> by lazy {
+        buildList {
+            if (Secrets.hasProgrammableSearch) add(ProgrammableSearch(httpClient))
+            if (Secrets.hasBraveKey) add(BraveSearch(httpClient))
+            add(DuckDuckGoSearch(httpClient))
         }
-        searchLookup(name, provider)
     }
-    private val privateSearch = PrivateSearchChain(privateSearchProviders)
-    private val privatePageFetcher = PrivatePageFetcher(httpClient, appContext)
-    internal val privatePipeline = PrivatePipeline(
-        llm = modelManager.llm,
-        preload = modelManager::preload,
-        tts = tts,
-        isModelInstalled = { modelManager.isInstalled(modelManager.active) },
-        fetchArticle = privatePageFetcher::fetch,
-        search = privateSearch::search,
-        parseUrl = { raw -> PublicPageReader.parseUrl(raw)?.toString() },
-    )
+    private val searchLookups: List<LookupProvider> by lazy {
+        privateSearchProviders.map { provider ->
+            val name = when (provider) {
+                is ProgrammableSearch -> "Google Programmable Search"
+                is BraveSearch -> "Brave Search"
+                else -> "Web Search"
+            }
+            searchLookup(name, provider)
+        }
+    }
+    private val privateSearch by lazy { PrivateSearchChain(privateSearchProviders) }
+    private val privatePageFetcher by lazy { PrivatePageFetcher(httpClient, appContext) }
+    internal val privatePipeline: PrivatePipeline by lazy {
+        PrivatePipeline(
+            llm = modelManager.llm,
+            preload = modelManager::preload,
+            tts = tts,
+            isModelInstalled = { modelManager.isInstalled(modelManager.active) },
+            fetchArticle = privatePageFetcher::fetch,
+            search = privateSearch::search,
+            parseUrl = { raw -> PublicPageReader.parseUrl(raw)?.toString() },
+        )
+    }
 
     @Volatile
     private var clipboardFocused = false
@@ -227,36 +276,38 @@ class AppContainer(application: Context) {
         clipboardFocused = focused
     }
 
-    private val webSkill = WebSkill(
-        lookupsEnabled = ::lookupsEnabled,
-        isOnline = connectivity::isOnline,
-        providers = {
-            buildList {
-                if (Secrets.hasProgrammableSearch || Secrets.hasBraveKey) {
-                    addAll(searchLookups)
-                } else if (geminiLookupEnabled()) {
-                    add(LookupProvider("Google Gemini with Search grounding", ::geminiLookupEnabled, searchProvider::search))
-                    addAll(searchLookups)
+    private val webSkill by lazy {
+        WebSkill(
+            lookupsEnabled = ::lookupsEnabled,
+            isOnline = connectivity::isOnline,
+            providers = {
+                buildList {
+                    if (Secrets.hasProgrammableSearch || Secrets.hasBraveKey) {
+                        addAll(searchLookups)
+                    } else if (geminiLookupEnabled()) {
+                        add(LookupProvider("Google Gemini with Search grounding", ::geminiLookupEnabled, searchProvider::search))
+                        addAll(searchLookups)
+                    } else {
+                        addAll(searchLookups)
+                    }
+                }
+            },
+            cache = searchCache,
+            wikipedia = LookupProvider("Wikipedia", search = WikipediaSearch(httpClient)::search),
+            readPage = PublicPageReader(httpClient)::read,
+            privateSynthesis = { query, result ->
+                if (searchLookups.isNotEmpty() && modelManager.isInstalled(modelManager.active)) {
+                    val hits = result.sources.mapIndexed { index, source ->
+                        WebHit(source.title, source.url, result.keyPoints.getOrNull(index)?.substringAfter('\n', "").orEmpty())
+                    }
+                    privatePipeline.answer(query, hits)
                 } else {
-                    addAll(searchLookups)
+                    null
                 }
-            }
-        },
-        cache = searchCache,
-        wikipedia = LookupProvider("Wikipedia", search = WikipediaSearch(httpClient)::search),
-        readPage = PublicPageReader(httpClient)::read,
-        privateSynthesis = { query, result ->
-            if (searchLookups.isNotEmpty() && modelManager.isInstalled(modelManager.active)) {
-                val hits = result.sources.mapIndexed { index, source ->
-                    WebHit(source.title, source.url, result.keyPoints.getOrNull(index)?.substringAfter('\n', "").orEmpty())
-                }
-                privatePipeline.answer(query, hits)
-            } else {
-                null
-            }
-        },
-        requireConfirmation = { settings.internetLookups.first() == InternetLookups.ASK_FIRST },
-    )
+            },
+            requireConfirmation = { settings.internetLookups.first() == InternetLookups.ASK_FIRST },
+        )
+    }
 
     private suspend fun lookupsEnabled() = settings.internetLookups.first().enabled
 
@@ -276,120 +327,144 @@ class AppContainer(application: Context) {
         )
     }
 
-    val personalMemoryStore = PersonalMemoryStore(appContext.filesDir)
-    private val memoryLearner = MemoryLearner(personalMemoryStore, modelManager.llm)
+    val personalMemoryStore: PersonalMemoryStore by lazy { PersonalMemoryStore(appContext.filesDir) }
+    private val memoryLearner by lazy { MemoryLearner(personalMemoryStore, modelManager.llm) }
     private val modelInstalled = { modelManager.isInstalled(modelManager.active) }
-    private val captureSkill = CaptureSkill(modelManager.llm, guardedNotes, guardedReminder, modelInstalled)
-    private val personalSearchSkill = PersonalSearchSkill(
-        database.noteDao(), database.reminderDao(), personalMemoryStore, modelManager.llm, modelInstalled,
-    )
-    private val writeAssistSkill = WriteAssistSkill(modelManager.llm, database.noteDao(), guardedNotes, modelInstalled)
+    private val captureSkill by lazy { CaptureSkill(modelManager.llm, guardedNotes, guardedReminder, modelInstalled) }
+    private val personalSearchSkill by lazy {
+        PersonalSearchSkill(
+            database.noteDao(), database.reminderDao(), personalMemoryStore, modelManager.llm, modelInstalled,
+        )
+    }
+    private val writeAssistSkill by lazy {
+        WriteAssistSkill(modelManager.llm, database.noteDao(), guardedNotes, modelInstalled)
+    }
 
-    val placesStore = PlacesStore(appContext)
-    private val navigationSkill = NavigationSkill { label -> placesStore.lookup(label) }
-    private val mediaSkill = MediaSkill { settings.preferredMusicApp.first() }
-    private val routineSkill = RoutineSkill(
-        timerSkill = guardedTimer,
-        deviceSkill = guardedDevice,
-        reminderDao = database.reminderDao(),
-        navigationSkill = navigationSkill,
-        mediaSkill = mediaSkill,
-        smsSkill = guardedSms,
-        lookupPlace = { label -> placesStore.lookup(label) },
-        savePlace = { label, address -> placesStore.save(label, address) },
-        preferredMusicApp = { settings.preferredMusicApp.first() },
-    )
+    val placesStore: PlacesStore by lazy { PlacesStore(appContext) }
+    private val navigationSkill by lazy { NavigationSkill { label -> placesStore.lookup(label) } }
+    private val mediaSkill by lazy { MediaSkill { settings.preferredMusicApp.first() } }
+    private val routineSkill by lazy {
+        RoutineSkill(
+            timerSkill = guardedTimer,
+            deviceSkill = guardedDevice,
+            reminderDao = database.reminderDao(),
+            navigationSkill = navigationSkill,
+            mediaSkill = mediaSkill,
+            smsSkill = guardedSms,
+            lookupPlace = { label -> placesStore.lookup(label) },
+            savePlace = { label, address -> placesStore.save(label, address) },
+            preferredMusicApp = { settings.preferredMusicApp.first() },
+        )
+    }
 
     // Order matters: specific skills before the web catch-all (ARCHITECTURE §7).
-    val skills: List<Skill> = listOf(
-        guarded(com.example.myassistant.skills.IrSkill(irHardware, irRemoteStore) { sweepCat -> onOpenIrRemote?.invoke(sweepCat) }),
-        guarded(com.example.myassistant.skills.TimeDateSkill()),
-        guarded(com.example.myassistant.skills.ReminderStatusSkill(database.reminderDao())),
-        guarded(CapabilitySkill(contactResolver)),
-        guarded(com.example.myassistant.skills.ActivityPatternsSkill({ database.actionLogDao().latest(256) })),
-        guarded(captureSkill),
-        guardedTimer,
-        guarded(AlarmSkill()),
-        guardedReminder,
-        guarded(com.example.myassistant.skills.CalendarSkill()),
-        guardedNotes,
-        guarded(UndoSkill(database)),
-        guarded(PersonalMemorySkill(personalMemoryStore)),
-        guarded(personalSearchSkill),
-        guarded(ListsSkill(database.listItemDao())),
-        guarded(weatherSkill),
-        guarded(navigationSkill),
-        guarded(WhatsAppSkill(contactResolver::resolve)),
-        guarded(WhatsAppReplySkill()),
-        guarded(NotificationSkill()),
-        guarded(mediaSkill),
-        guardedDevice,
-        guarded(BriefingSkill(database.reminderDao(), database.noteDao(), database.listItemDao(), weatherSkill) { settings.homeCity.first() }),
-        guarded(routineSkill),
-        guarded(UnitConvertSkill()),
-        guarded(CallSkill(contactResolver, modelManager.llm)),
-        guardedSms,
-        guarded(CalculatorSkill(modelManager.llm, toolPolicyStore)),
-        guarded(ClipboardSummarizeSkill(privatePipeline, isFocused = { clipboardFocused })),
-        guarded(writeAssistSkill),
-        webSkill,
-    ) + if (BuildConfig.DEBUG) listOf(guarded(EchoSkill())) else emptyList()
+    val skills: List<Skill> by lazy {
+        listOf(
+            guarded(com.example.myassistant.skills.IrSkill(irHardware, irRemoteStore) { sweepCat -> requestOpenIrRemote(sweepCat) }),
+            guarded(com.example.myassistant.skills.TimeDateSkill()),
+            guarded(com.example.myassistant.skills.ReminderStatusSkill(database.reminderDao())),
+            guarded(CapabilitySkill(contactResolver)),
+            guarded(com.example.myassistant.skills.ActivityPatternsSkill({ database.actionLogDao().latest(256) })),
+            guarded(captureSkill),
+            guardedTimer,
+            guarded(AlarmSkill()),
+            guardedReminder,
+            guarded(com.example.myassistant.skills.CalendarSkill()),
+            guardedNotes,
+            guarded(UndoSkill(database)),
+            guarded(PersonalMemorySkill(personalMemoryStore)),
+            guarded(personalSearchSkill),
+            guarded(ListsSkill(database.listItemDao())),
+            guarded(weatherSkill),
+            guarded(navigationSkill),
+            guarded(WhatsAppSkill(contactResolver::resolve)),
+            guarded(WhatsAppReplySkill()),
+            guarded(NotificationSkill()),
+            guarded(mediaSkill),
+            guardedDevice,
+            guarded(BriefingSkill(database.reminderDao(), database.noteDao(), database.listItemDao(), weatherSkill) { settings.homeCity.first() }),
+            guarded(routineSkill),
+            guarded(UnitConvertSkill()),
+            guarded(CallSkill(contactResolver, modelManager.llm)),
+            guardedSms,
+            guarded(CalculatorSkill(modelManager.llm, toolPolicyStore)),
+            guarded(ClipboardSummarizeSkill(privatePipeline, isFocused = { clipboardFocused })),
+            guarded(writeAssistSkill),
+            webSkill,
+        ) + if (BuildConfig.DEBUG) listOf(guarded(EchoSkill())) else emptyList()
+    }
 
     private var streamSink: (String) -> Unit = {}
 
-    private val offlineAnswer = OfflineAnswer(
-        llm = modelManager.llm,
-        lookupsEnabled = ::lookupsEnabled,
-        lookup = webSkill::offerLookup,
-        personalMemories = personalMemoryStore::all,
-        upcomingReminders = { database.reminderDao().pending().take(6).map { it.text } },
-        homeCity = { settings.homeCity.first() },
-        assistantName = { settings.assistantName.first() },
-        onStreamUpdate = { streamSink(it) },
-    )
-    private val localIntentFallback = LocalIntentFallback(
-        modelManager.llm, guardedTimer, guardedReminder,
-        additionalTools = additionalAssistantTools(guardedNotes, guardedSms) +
-            com.example.myassistant.skills.phoneSkillDelegation(skills),
-        policies = toolPolicyStore,
-        onContextCleared = offlineAnswer::clearContext,
-    )
-    val router = SkillRouter(
-        skills,
-        localFallback = localIntentFallback::handle,
-        offlineAnswer = offlineAnswer::answer,
-        isCombinedSearch = { request ->
-            WhatsAppParser.isCombinedSearch(request) ||
-                com.example.myassistant.nlu.MediaParser.isAppHandoff(request) ||
-                com.example.myassistant.nlu.NavigationParser.isAppHandoff(request)
-        },
-        isCapture = ::looksLikeCapture,
-        corrections = com.example.myassistant.core.CommandCorrections(settings::commandCorrections, settings::updateCorrection),
-        onFailure = { reason ->
-            database.actionLogDao().insert(com.example.myassistant.data.ActionLogEntity(
-                opType = reason, timestampMs = System.currentTimeMillis(),
-                outcome = com.example.myassistant.data.ActionLogEntity.OUTCOME_FAILED,
-            ))
-        },
-        onTurnCompleted = { userText, response ->
-            if (response.origin != com.example.myassistant.core.AnswerOrigin.GEMMA) {
-                val summary = buildString {
-                    append(response.display)
-                    if (response.keyPoints.isNotEmpty()) {
-                        append("\nKey points: ")
-                        append(response.keyPoints.take(3).joinToString(" | "))
+    private val offlineAnswer by lazy {
+        OfflineAnswer(
+            llm = modelManager.llm,
+            lookupsEnabled = ::lookupsEnabled,
+            lookup = webSkill::offerLookup,
+            personalMemories = personalMemoryStore::all,
+            upcomingReminders = { database.reminderDao().pending().take(6).map { it.text } },
+            homeCity = { settings.homeCity.first() },
+            assistantName = { settings.assistantName.first() },
+            onStreamUpdate = { streamSink(it) },
+        )
+    }
+    private val localIntentFallback by lazy {
+        LocalIntentFallback(
+            modelManager.llm, guardedTimer, guardedReminder,
+            additionalTools = additionalAssistantTools(guardedNotes, guardedSms) +
+                com.example.myassistant.skills.phoneSkillDelegation(skills),
+            policies = toolPolicyStore,
+            onContextCleared = offlineAnswer::clearContext,
+        )
+    }
+    val router: SkillRouter by lazy {
+        SkillRouter(
+            skills,
+            localFallback = localIntentFallback::handle,
+            offlineAnswer = offlineAnswer::answer,
+            isCombinedSearch = { request ->
+                WhatsAppParser.isCombinedSearch(request) ||
+                    com.example.myassistant.nlu.MediaParser.isAppHandoff(request) ||
+                    com.example.myassistant.nlu.NavigationParser.isAppHandoff(request)
+            },
+            isCapture = ::looksLikeCapture,
+            corrections = com.example.myassistant.core.CommandCorrections(settings::commandCorrections, settings::updateCorrection),
+            onFailure = { reason ->
+                database.actionLogDao().insert(
+                    com.example.myassistant.data.ActionLogEntity(
+                        opType = reason, timestampMs = System.currentTimeMillis(),
+                        outcome = com.example.myassistant.data.ActionLogEntity.OUTCOME_FAILED,
+                    ),
+                )
+            },
+            onTurnCompleted = { userText, response ->
+                if (response.origin != com.example.myassistant.core.AnswerOrigin.GEMMA) {
+                    val summary = buildString {
+                        append(response.display)
+                        if (response.keyPoints.isNotEmpty()) {
+                            append("\nKey points: ")
+                            append(response.keyPoints.take(3).joinToString(" | "))
+                        }
                     }
+                    offlineAnswer.recordTurn(userText, summary)
                 }
-                offlineAnswer.recordTurn(userText, summary)
-            }
-        },
-    )
-    val orchestrator = Orchestrator(
-        assistantSpeech, tts, router, skillContext, scope, audioSession,
-        continuousVoice = { settings.continuousVoiceChat.first() },
-    ).also { orch ->
-        orch.onVoicePhase = VoiceForegroundService::transitionTo
-        streamSink = orch::updateStreamingResponse
+            },
+        )
+    }
+    val orchestrator: Orchestrator by lazy {
+        Orchestrator(
+            assistantSpeech,
+            tts,
+            router,
+            skillContext,
+            scope,
+            audioSession,
+            continuousVoice = { settings.continuousVoiceChat.first() },
+            userDisplayName = { settings.userDisplayName.first() },
+        ).also { orch ->
+            orch.onVoicePhase = VoiceForegroundService::transitionTo
+            streamSink = orch::updateStreamingResponse
+        }
     }
 
     /** Clears in-memory conversational context when starting a fresh chat thread. */

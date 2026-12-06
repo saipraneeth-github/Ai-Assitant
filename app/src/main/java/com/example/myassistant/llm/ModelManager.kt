@@ -162,10 +162,9 @@ class ModelManager(
      * RUNNING_CRITICAL (15) or at least BACKGROUND (40). Constants verified against AOSP.
      */
     fun onTrimMemory(level: Int) {
-        if (unlockRam) return
-        if (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
-            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
-        ) {
+        val critical = level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
+        if (critical || (!unlockRam && level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)) {
             llm.unload()
         }
     }

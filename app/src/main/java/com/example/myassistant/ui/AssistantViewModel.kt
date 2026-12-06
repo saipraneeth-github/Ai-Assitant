@@ -104,7 +104,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     val idleTimeoutMs: StateFlow<Long> = container.settings.idleTimeoutMs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SettingsStore.DEFAULT_IDLE_TIMEOUT_MS)
     val unlockModelRam: StateFlow<Boolean> = container.settings.unlockModelRam
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
     val continuousVoiceChat: StateFlow<Boolean> = container.settings.continuousVoiceChat
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
     val preferredMusicApp: StateFlow<String> = container.settings.preferredMusicApp
@@ -184,211 +184,40 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissMemoryMessage() { _memoryMessage.value = null }
 
-    // --- Flipper-style IR Blaster & Universal Sweep ------------------------------------------
-    val irSupported: Boolean get() = container.irHardware.isSupported
-    val irCarrierRanges: List<IntRange> get() = container.irHardware.carrierRanges
-    private val _irSavedRemotes = MutableStateFlow<List<com.example.myassistant.ir.IrRemoteProfile>>(emptyList())
-    val irSavedRemotes: StateFlow<List<com.example.myassistant.ir.IrRemoteProfile>> = _irSavedRemotes
-    private val _irStatusMessage = MutableStateFlow<String?>(null)
-    val irStatusMessage: StateFlow<String?> = _irStatusMessage
-    private val _irSweepState = MutableStateFlow(IrSweepUiState())
-    val irSweepState: StateFlow<IrSweepUiState> = _irSweepState
-    private val _openIrRemoteEvent = MutableStateFlow<String?>(null)
-    val openIrRemoteEvent: StateFlow<String?> = _openIrRemoteEvent
-    private var irSweepJob: Job? = null
+    // --- Flipper-style IR Blaster & Universal Sweep (delegated to IrRemoteController) --------
+    private val irController = IrRemoteController(
+        irHardware = container.irHardware,
+        irRemoteStore = container.irRemoteStore,
+        scope = viewModelScope,
+        openEvents = container.openIrRemoteEvents,
+    )
+    val irSupported: Boolean get() = irController.irSupported
+    val irCarrierRanges: List<IntRange> get() = irController.irCarrierRanges
+    val irSavedRemotes: StateFlow<List<com.example.myassistant.ir.IrRemoteProfile>> get() = irController.irSavedRemotes
+    val irStatusMessage: StateFlow<String?> get() = irController.irStatusMessage
+    val irSweepState: StateFlow<IrSweepUiState> get() = irController.irSweepState
+    val openIrRemoteEvent: StateFlow<String?> get() = irController.openIrRemoteEvent
 
-    init {
-        container.onOpenIrRemote = { sweepCategory ->
-            _openIrRemoteEvent.value = sweepCategory ?: "__OPEN__"
-        }
-    }
-
-    fun consumeOpenIrRemoteEvent() {
-        _openIrRemoteEvent.value = null
-    }
-
-    fun clearIrStatus() {
-        _irStatusMessage.value = null
-    }
-
-    fun notifyIrStatus(message: String) {
-        _irStatusMessage.value = message
-    }
-
-    fun refreshIrRemotes() {
-        viewModelScope.launch {
-            _irSavedRemotes.value = container.irRemoteStore.list()
-        }
-    }
-
-    fun transmitIrSignal(remoteName: String, signal: com.example.myassistant.ir.IrSignal) {
-        viewModelScope.launch {
-            container.irHardware.transmit(signal).fold(
-                onSuccess = { wave ->
-                    _irStatusMessage.value = "TX $remoteName · ${signal.name} (${signal.protocol.wireName} @ ${wave.frequencyHz / 1000}kHz)"
-                },
-                onFailure = { err ->
-                    _irStatusMessage.value = err.message ?: "IR transmit failed."
-                },
-            )
-        }
-    }
-
-    fun startIrSweep(category: String, delayMs: Long) {
-        val candidates = com.example.myassistant.ir.IrDatabase.sweepCandidates(category)
-        if (candidates.isEmpty()) return
-        if (!container.irHardware.isSupported) {
-            _irStatusMessage.value = "No IR blaster hardware detected on this device."
-            return
-        }
-        irSweepJob?.cancel()
-        irSweepJob = viewModelScope.launch {
-            var transmitted = 0
-            for ((idx, candidate) in candidates.withIndex()) {
-                _irSweepState.value = _irSweepState.value.copy(
-                    running = true,
-                    index = idx,
-                    total = candidates.size,
-                    currentBrand = candidate.brand,
-                    currentSignalName = candidate.signal.name,
-                    currentProtocol = candidate.signal.protocol.wireName,
-                    lastMatchedProfileId = candidate.profileId,
-                )
-                val result = container.irHardware.transmit(candidate.signal)
-                result.fold(
-                    onSuccess = { wave ->
-                        transmitted++
-                        _irSweepState.value = _irSweepState.value.copy(
-                            lastTxInfo = "${wave.frequencyHz / 1000} kHz · ${wave.patternUs.size} pulses · TX #$transmitted",
-                        )
-                    },
-                    onFailure = { err ->
-                        val msg = err.message ?: "IR transmit error"
-                        _irSweepState.value = _irSweepState.value.copy(lastTxInfo = "Skipped (${candidate.brand}): $msg")
-                    },
-                )
-                kotlinx.coroutines.delay(delayMs.coerceIn(250L, 2_000L))
-            }
-            _irSweepState.value = _irSweepState.value.copy(running = false)
-            _irStatusMessage.value = "Sweep completed ($transmitted/${candidates.size} codes blasted)."
-        }
-    }
-
-    fun universalBlastIr(category: String) {
-        val candidates = com.example.myassistant.ir.IrDatabase.sweepCandidates(category)
-        if (candidates.isEmpty()) return
-        if (!container.irHardware.isSupported) {
-            _irStatusMessage.value = "No IR blaster hardware detected on this device."
-            return
-        }
-        irSweepJob?.cancel()
-        irSweepJob = viewModelScope.launch {
-            var transmitted = 0
-            for ((idx, candidate) in candidates.withIndex()) {
-                _irSweepState.value = _irSweepState.value.copy(
-                    running = true,
-                    index = idx,
-                    total = candidates.size,
-                    currentBrand = candidate.brand,
-                    currentSignalName = candidate.signal.name,
-                    currentProtocol = candidate.signal.protocol.wireName,
-                    lastMatchedProfileId = candidate.profileId,
-                )
-                val res = container.irHardware.transmit(candidate.signal)
-                if (res.isSuccess) {
-                    transmitted++
-                    val wave = res.getOrThrow()
-                    _irSweepState.value = _irSweepState.value.copy(
-                        lastTxInfo = "Rapid blast ${wave.frequencyHz / 1000} kHz · ${wave.patternUs.size} pulses",
-                    )
-                }
-                kotlinx.coroutines.delay(140L)
-            }
-            _irSweepState.value = _irSweepState.value.copy(running = false)
-            _irStatusMessage.value = "Universal blast fired $transmitted/${candidates.size} $category codes."
-        }
-    }
-
-    fun stepIrSweep(category: String) {
-        val candidates = com.example.myassistant.ir.IrDatabase.sweepCandidates(category)
-        if (candidates.isEmpty()) return
-        val nextIndex = (_irSweepState.value.index + 1) % candidates.size
-        val candidate = candidates[nextIndex]
-        _irSweepState.value = IrSweepUiState(
-            running = false,
-            index = nextIndex,
-            total = candidates.size,
-            currentBrand = candidate.brand,
-            currentSignalName = candidate.signal.name,
-            currentProtocol = candidate.signal.protocol.wireName,
-            lastMatchedProfileId = candidate.profileId,
-        )
-        viewModelScope.launch {
-            container.irHardware.transmit(candidate.signal).fold(
-                onSuccess = { wave ->
-                    val info = "${wave.frequencyHz / 1000} kHz · ${wave.patternUs.size} pulses"
-                    _irSweepState.value = _irSweepState.value.copy(lastTxInfo = info)
-                    _irStatusMessage.value = "TX ${candidate.brand} · ${candidate.signal.name} ($info)"
-                },
-                onFailure = { err ->
-                    _irStatusMessage.value = err.message ?: "IR transmit failed."
-                },
-            )
-        }
-    }
-
-    fun stopIrSweep() {
-        irSweepJob?.cancel()
-        irSweepJob = null
-        _irSweepState.value = _irSweepState.value.copy(running = false)
-    }
-
-    fun saveMatchedSweep(name: String, onSaved: (com.example.myassistant.ir.IrRemoteProfile) -> Unit) {
-        val profileId = _irSweepState.value.lastMatchedProfileId ?: return
-        val base = com.example.myassistant.ir.IrDatabase.profileById(profileId) ?: return
-        val cleanName = name.trim().ifEmpty { base.name }
-        viewModelScope.launch {
-            val saved = container.irRemoteStore.save(
-                base.copy(id = cleanName, name = cleanName),
-            )
-            _irSavedRemotes.value = container.irRemoteStore.list()
-            _irStatusMessage.value = "Saved \"$cleanName\" (${saved.signals.size} buttons)."
-            onSaved(saved)
-        }
-    }
-
-    fun saveIrProfile(profile: com.example.myassistant.ir.IrRemoteProfile) {
-        viewModelScope.launch {
-            val saved = container.irRemoteStore.save(profile)
-            _irSavedRemotes.value = container.irRemoteStore.list()
-            _irStatusMessage.value = "Saved \"${saved.name}\" to IR remotes."
-        }
-    }
-
+    fun consumeOpenIrRemoteEvent() = irController.consumeOpenIrRemoteEvent()
+    fun clearIrStatus() = irController.clearIrStatus()
+    fun notifyIrStatus(message: String) = irController.notifyIrStatus(message)
+    fun refreshIrRemotes() = irController.refreshIrRemotes()
+    fun transmitIrSignal(remoteName: String, signal: com.example.myassistant.ir.IrSignal) =
+        irController.transmitIrSignal(remoteName, signal)
+    fun startIrSweep(category: String, delayMs: Long) = irController.startIrSweep(category, delayMs)
+    fun universalBlastIr(category: String) = irController.universalBlastIr(category)
+    fun stepIrSweep(category: String) = irController.stepIrSweep(category)
+    fun stopIrSweep() = irController.stopIrSweep()
+    fun saveMatchedSweep(name: String, onSaved: (com.example.myassistant.ir.IrRemoteProfile) -> Unit) =
+        irController.saveMatchedSweep(name, onSaved)
+    fun saveIrProfile(profile: com.example.myassistant.ir.IrRemoteProfile) = irController.saveIrProfile(profile)
     fun importFlipperIr(
         name: String,
         category: String,
         irText: String,
         onSaved: (com.example.myassistant.ir.IrRemoteProfile) -> Unit,
-    ) {
-        viewModelScope.launch {
-            val saved = container.irRemoteStore.importFlipperIr(name, category, irText)
-            if (saved == null) {
-                _irStatusMessage.value = "No valid Flipper .ir signals found."
-                return@launch
-            }
-            _irSavedRemotes.value = container.irRemoteStore.list()
-            _irStatusMessage.value = "Imported \"${saved.name}\" (${saved.signals.size} signals)."
-            onSaved(saved)
-        }
-    }
-
-    fun deleteIrRemote(id: String) {
-        viewModelScope.launch {
-            container.irRemoteStore.delete(id)
-            _irSavedRemotes.value = container.irRemoteStore.list()
-        }
-    }
+    ) = irController.importFlipperIr(name, category, irText, onSaved)
+    fun deleteIrRemote(id: String) = irController.deleteIrRemote(id)
 
     // --- Gate L multimodal feasibility probe (T-084, debug-only) ------------------------------
     private val _gateL = MutableStateFlow<GateLVerdict?>(null)

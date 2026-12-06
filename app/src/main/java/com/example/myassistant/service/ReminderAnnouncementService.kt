@@ -40,7 +40,7 @@ class ReminderAnnouncementService : Service() {
                         coroutineScope {
                             val playback = launch {
                                 withTimeoutOrNull(30_000) {
-                                    app.voicePlayback.speakReminder(ReminderReceiver.announcement(reminder))
+                                    app.voicePlayback.speakReminder(ReminderReceiver.announcement(reminder, runCatching { app.settings.userDisplayName.first() }.getOrDefault("")))
                                 }
                             }
                             val watch = launch {

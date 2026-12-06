@@ -274,8 +274,13 @@ class UnifiedSpeechEngine(
         val fallbackLocale = resolveFallbackLocale(request.languageCode)
         Log.i(TAG, "asr=android_on_device lang=${fallbackLocale.toLanguageTag()}")
         val keyterms = withContext(Dispatchers.IO) { keytermProvider() } + request.keyterms
+        val fallback = tier3Fallback ?: return SpeechTurnResult(
+            sttResult = SttResult.Failure(SttFailure.UNAVAILABLE),
+            tier = AsrTier.NONE,
+            latencyMs = SystemClock.elapsedRealtime() - startedAt,
+        )
         val sttRes = audioCapture.withExclusiveAudioRelease("tier3_android_stt") {
-            tier3Fallback!!.listen(
+            fallback.listen(
                 locale = fallbackLocale,
                 confirmation = request.confirmation,
                 keyterms = keyterms,

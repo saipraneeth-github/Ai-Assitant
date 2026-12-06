@@ -1,0 +1,609 @@
+package com.example.myassistant.ui
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.text.format.Formatter
+import com.example.myassistant.data.AppStorage
+import com.example.myassistant.data.readAppStorage
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.InputTransformation
+import androidx.compose.foundation.text.input.TextFieldDecorator
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.maxLength
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.myassistant.BuildConfig
+import com.example.myassistant.core.AnswerOrigin
+import com.example.myassistant.core.ApprovalPrompt
+import com.example.myassistant.core.AssistantState
+import com.example.myassistant.core.InternetLookups
+import com.example.myassistant.core.SpeechPreferences
+import com.example.myassistant.data.SavedChatSession
+import com.example.myassistant.skills.ToolPermission
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlinx.coroutines.delay
+
+
+@Composable
+internal fun PrototypeCard(content: @Composable ColumnScope.() -> Unit) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Suppress("DEPRECATION") // The value-based Material slider keeps the editable and saved rates separate.
+@Composable
+internal fun SettingsTabContent(
+    assistantName: String,
+    onSaveAssistantName: (String) -> Unit,
+    internetLookups: InternetLookups,
+    onInternetLookupsChange: (InternetLookups) -> Unit,
+    homeCity: String,
+    idleTimeoutMs: Long,
+    unlockModelRam: Boolean,
+    onUnlockModelRamChange: (Boolean) -> Unit,
+    continuousVoiceChat: Boolean,
+    onContinuousVoiceChatChange: (Boolean) -> Unit,
+    speechRate: Float,
+    onSpeechRateChange: (Float) -> Unit,
+    onSaveHomeCity: (String) -> Unit,
+    voiceSettingsEnabled: Boolean,
+    onVoiceSettings: () -> Unit,
+    onIdleTimeoutChange: (Long) -> Unit,
+    toolPolicies: List<ToolPolicySetting>,
+    onToolPolicyChange: (String, ToolPermission) -> Unit,
+    preferredMusicApp: String = "",
+    onPreferredMusicAppChange: (String) -> Unit = {},
+    onOpenMemory: () -> Unit = {},
+    onOpenIrRemote: () -> Unit = {},
+) {
+    val colors = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    var nameDraft by remember(assistantName) { mutableStateOf(assistantName) }
+    var cityDraft by remember(homeCity) { mutableStateOf(homeCity) }
+    var permTick by remember { mutableStateOf(0) }
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        permTick++
+    }
+    var rateDraft by remember(speechRate) { mutableStateOf(speechRate) }
+    var musicDraft by remember(preferredMusicApp) { mutableStateOf(preferredMusicApp) }
+    val timeoutOptions = listOf(
+        "5 min" to 5L * 60_000L,
+        "10 min" to 10L * 60_000L,
+        "30 min" to 30L * 60_000L,
+        "Never" to Long.MAX_VALUE,
+    )
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        PrototypeCard {
+            Text(
+                text = "ASSISTANT IDENTITY & MODE",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant,
+            )
+            OutlinedButton(onClick = {
+                try {
+                    context.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+                } catch (_: android.content.ActivityNotFoundException) {
+                    android.widget.Toast.makeText(context, "Open Android Settings and search for Default apps.", android.widget.Toast.LENGTH_LONG).show()
+                }
+            }) { Text("Choose default assistant") }
+            Text(
+                "Use the MyAssistant Quick Settings tile or home-screen widget to talk. Choose Power menu in your phone’s power-button settings to restore restart and shutdown. Select MyAssistant as the digital assistant for supported headset voice buttons.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text("Assistant name", style = MaterialTheme.typography.labelLarge)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = nameDraft,
+                    onValueChange = { nameDraft = it.take(32) },
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text("e.g. Nova, Jarvis, MyAssistant") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                )
+                Button(
+                    enabled = nameDraft.trim().isNotEmpty() && nameDraft.trim() != assistantName,
+                    onClick = { onSaveAssistantName(nameDraft) },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.heightIn(min = 52.dp),
+                ) {
+                    Text("Save")
+                }
+            }
+            Text("Connectivity mode", style = MaterialTheme.typography.labelLarge)
+            Text(
+                "In Auto mode, the AI stays offline for local/personal tasks and only checks the web when live info is needed.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+            InternetLookupsSetting(
+                setting = internetLookups,
+                onChange = onInternetLookupsChange,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        PrototypeCard {
+            val requiredPermissions = remember {
+                buildList {
+                    add(Manifest.permission.RECORD_AUDIO to "Microphone (voice & interpreter)")
+                    add(Manifest.permission.READ_CONTACTS to "Contacts (find who to call or text)")
+                    add(Manifest.permission.CALL_PHONE to "Phone (place calls directly)")
+                    add(Manifest.permission.SEND_SMS to "SMS (send a confirmed text)")
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        add(Manifest.permission.POST_NOTIFICATIONS to "Notifications (reminders)")
+                    }
+                    add(Manifest.permission.BLUETOOTH_CONNECT to "Bluetooth (headset audio)")
+                }
+            }
+            Text(
+                text = "APP PERMISSIONS",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant,
+            )
+            Text(
+                "Check which Android permissions are granted. If a prompt doesn't appear, open Android App Settings.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+            OutlinedButton(onClick = {
+                val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.fromParts("package", context.packageName, null))
+                runCatching { context.startActivity(intent) }
+            }) { Text("Exact reminder alarms") }
+            requiredPermissions.forEach { (perm, label) ->
+                val granted = remember(permTick, perm) {
+                    ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurface,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    )
+                    if (granted) {
+                        Surface(shape = RoundedCornerShape(8.dp), color = colors.secondaryContainer) {
+                            Text(
+                                "Granted",
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.onSecondaryContainer,
+                            )
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { permLauncher.launch(perm) },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        ) {
+                            Text("Grant", fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+            OutlinedButton(
+                onClick = {
+                    val intent = Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", context.packageName, null),
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    runCatching { context.startActivity(intent) }
+                },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Text("Open Android App Settings", fontSize = 12.sp)
+            }
+        }
+
+        PrototypeCard {
+            Text(
+                text = "ASSISTANT PREFERENCES",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant,
+            )
+            Text("Home city (Open-Meteo weather)", style = MaterialTheme.typography.labelLarge)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = cityDraft,
+                    onValueChange = { cityDraft = it.take(80) },
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text("e.g. Hyderabad") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                )
+                Button(
+                    enabled = cityDraft.trim() != homeCity,
+                    onClick = { onSaveHomeCity(cityDraft) },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.heightIn(min = 52.dp),
+                ) {
+                    Text("Save")
+                }
+            }
+
+            Text("Preferred music app (commute / play)", style = MaterialTheme.typography.labelLarge)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = musicDraft,
+                    onValueChange = { musicDraft = it.take(60) },
+                    modifier = Modifier.weight(1f),
+                    placeholder = { Text("e.g. Spotify") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                )
+                Button(
+                    enabled = musicDraft.trim() != preferredMusicApp,
+                    onClick = { onPreferredMusicAppChange(musicDraft) },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.heightIn(min = 52.dp),
+                ) {
+                    Text("Save")
+                }
+            }
+
+            HorizontalDivider(color = colors.outlineVariant)
+
+            SettingsNavigationRow(
+                title = "Manage saved memory",
+                subtitle = "View, edit, or clear facts saved on this phone",
+                enabled = true,
+                onClick = onOpenMemory,
+            )
+            SettingsNavigationRow(
+                title = "Voice and language",
+                subtitle = "Choose offline speech language and voice",
+                enabled = voiceSettingsEnabled,
+                onClick = onVoiceSettings,
+            )
+            SettingsNavigationRow(
+                title = "IR Blaster & Flipper .ir Lab",
+                subtitle = "Universal remote, auto-sweep scanner, and .ir file importer",
+                enabled = true,
+                onClick = onOpenIrRemote,
+            )
+        }
+
+        PrototypeCard {
+            Text(
+                text = "SPEECH & LOCAL MODEL",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("TTS Speech Rate", style = MaterialTheme.typography.labelLarge)
+                Surface(shape = RoundedCornerShape(8.dp), color = colors.primaryContainer) {
+                    Text(
+                        text = String.format(Locale.ROOT, "%.1fx", rateDraft),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        fontFamily = PrototypeMono,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onPrimaryContainer,
+                    )
+                }
+            }
+            Slider(
+                value = rateDraft,
+                onValueChange = { rateDraft = it },
+                onValueChangeFinished = { onSpeechRateChange(rateDraft) },
+                valueRange = SpeechPreferences.MIN_RATE..SpeechPreferences.MAX_RATE,
+                steps = 8,
+            )
+            Text("Local model idle unload", style = MaterialTheme.typography.labelLarge)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                timeoutOptions.forEach { (label, ms) ->
+                    FilterChip(
+                        selected = !unlockModelRam && idleTimeoutMs == ms,
+                        enabled = !unlockModelRam,
+                        onClick = { onIdleTimeoutChange(ms) },
+                        label = { Text(label, fontSize = 12.sp) },
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text("Unlock model RAM limit", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        "Keep Gemma loaded in RAM across apps without background/idle eviction.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+                androidx.compose.material3.Switch(
+                    checked = unlockModelRam,
+                    onCheckedChange = onUnlockModelRamChange,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text("Continuous Voice Chat", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        "Keep listening after replies so you can have multi-turn voice chats.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+                androidx.compose.material3.Switch(
+                    checked = continuousVoiceChat,
+                    onCheckedChange = onContinuousVoiceChatChange,
+                )
+            }
+        }
+
+        PrototypeCard {
+            Text(
+                text = "TOOL POLICIES",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.onSurfaceVariant,
+            )
+            Text(
+                "Calls, messages, WhatsApp, and destructive clears always require review or can be disabled.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+            toolPolicies.forEach { setting ->
+                HorizontalDivider(color = colors.outlineVariant)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = setting.label,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ToolPermission.entries.forEach { permission ->
+                            FilterChip(
+                                selected = setting.policy == permission,
+                                onClick = { onToolPolicyChange(setting.name, permission) },
+                                enabled = permission != ToolPermission.AUTO_RUN || !setting.safetyFloor,
+                                label = {
+                                    Text(
+                                        when (permission) {
+                                            ToolPermission.AUTO_RUN -> "Auto"
+                                            ToolPermission.ASK_FIRST -> "Ask"
+                                            ToolPermission.DISABLED -> "Off"
+                                        },
+                                        fontSize = 11.sp,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsNavigationRow(
+    title: String,
+    subtitle: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(12.dp),
+        color = colors.surfaceVariant.copy(alpha = 0.5f),
+        border = BorderStroke(1.dp, colors.outlineVariant),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (enabled) colors.onSurface else colors.onSurfaceVariant,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+            AssistantGlyph(AssistantIcon.CHEVRON_RIGHT, Modifier.size(16.dp), colors.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+internal fun AppStorageCard() {
+    val context = LocalContext.current.applicationContext
+    var storage by remember { mutableStateOf<AppStorage?>(null) }
+    var refresh by remember { mutableStateOf(0) }
+    LaunchedEffect(context, refresh) {
+        storage = readAppStorage(context)
+    }
+    PrototypeCard {
+        Text("Storage on this phone", style = MaterialTheme.typography.titleMedium)
+        val result = storage
+        if (result == null) {
+            Text("Measuring storage…")
+        } else {
+            val android = result.android
+            if (android != null) {
+                Text("Android total  ${Formatter.formatFileSize(context, android.appBytes + android.dataBytes)}")
+                StorageRows(
+                    context, listOf(
+                        "Installed app and native libraries" to android.appBytes,
+                        "User data excluding cache" to (android.dataBytes - android.cacheBytes).coerceAtLeast(0),
+                        "Cache included in Android total" to android.cacheBytes,
+                    ),
+                )
+            }
+            HorizontalDivider()
+            Text("Files measured by MyAssistant", style = MaterialTheme.typography.labelLarge)
+            StorageRows(context, result.groups)
+            if (result.bundles.isNotEmpty()) {
+                Text("Model files within the totals above", style = MaterialTheme.typography.labelLarge)
+                StorageRows(context, result.bundles)
+            }
+            OutlinedButton(onClick = { refresh++ }) { Text("Refresh storage") }
+        }
+    }
+}
+
+@Composable
+private fun StorageRows(context: android.content.Context, rows: List<Pair<String, Long>>) {
+    rows.forEach { (label, bytes) ->
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, modifier = Modifier.weight(1f).padding(end = 8.dp), style = MaterialTheme.typography.bodySmall)
+            Text(Formatter.formatFileSize(context, bytes), style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+

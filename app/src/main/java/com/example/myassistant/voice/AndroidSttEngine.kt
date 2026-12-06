@@ -46,6 +46,8 @@ class AndroidSttEngine(
     private val stitchDictation: suspend () -> Boolean = { false },
     private val speechLocale: suspend () -> Locale = { Locale.getDefault() },
     private val isOnline: () -> Boolean = { false },
+    private val onListenStart: () -> Unit = {},
+    private val onListenEnd: () -> Unit = {},
 ) : SttEngine {
     private val active = AtomicReference<Job?>()
     private val activeSession = AtomicReference<SpeechSession?>()
@@ -91,6 +93,7 @@ class AndroidSttEngine(
     ): SttResult = VoiceForegroundService.withMicrophone {
         val job = currentCoroutineContext().job
         active.set(job)
+        onListenStart()
         try {
             VoiceForegroundService.ensureStarted(context)
             val requested = localeOverride ?: speechLocale()
@@ -159,6 +162,7 @@ class AndroidSttEngine(
         } finally {
             activeSession.set(null)
             active.compareAndSet(job, null)
+            onListenEnd()
             VoiceForegroundService.stopIfRunning(context)
         }
     }

@@ -1,20 +1,27 @@
 package com.example.myassistant.ui
 
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.service.voice.VoiceInteractionService
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import com.example.myassistant.MyAssistantApp
 import com.example.myassistant.core.AssistantState
+import com.example.myassistant.service.AssistantVoiceInteractionService
 import com.example.myassistant.voice.HeadsetTrigger
+import java.io.File
+import java.security.SecureRandom
+import java.util.Base64
 
 /**
  * Launcher and Default Digital Assistant activity.
- * External triggers (Quick Settings tile, home-screen widget, Default Assistant gesture, and
- * Bluetooth headset ACTION_VOICE_COMMAND / ACTION_ASSIST / MediaButtonReceiver) launch this
- * activity and immediately start listening on resume.
+ * Internal triggers (Quick Settings tile, home-screen widget, MediaButtonReceiver) authenticate
+ * via a per-install private token, and system assist intents only auto-arm the mic when
+ * MyAssistant is the active Default Digital Assistant.
  */
 class MainActivity : ComponentActivity() {
 
@@ -43,12 +50,19 @@ class MainActivity : ComponentActivity() {
 
     private fun handleTrigger(intent: Intent?) {
         val action = intent?.action ?: return
-        if (action == ACTION_ASSIST_TRIGGER ||
-            action == Intent.ACTION_ASSIST ||
-            action == Intent.ACTION_VOICE_COMMAND
-        ) {
+        val authorized = when (action) {
+            ACTION_ASSIST_TRIGGER -> isAuthorizedInternalTrigger(this, intent)
+            Intent.ACTION_ASSIST, Intent.ACTION_VOICE_COMMAND ->
+                VoiceInteractionService.isActiveService(
+                    this,
+                    ComponentName(this, AssistantVoiceInteractionService::class.java),
+                )
+            else -> false
+        }
+        if (authorized) {
             pendingTrigger = action
             intent.action = null
+            intent.removeExtra(EXTRA_TRIGGER_TOKEN)
             dispatchTrigger()
         }
     }
@@ -97,5 +111,48 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val ACTION_ASSIST_TRIGGER = "com.example.myassistant.action.ASSIST_TRIGGER"
+        private const val EXTRA_TRIGGER_TOKEN = "com.example.myassistant.extra.TRIGGER_TOKEN"
+        private const val TOKEN_FILE = "internal_trigger.token"
+        private val tokenLock = Any()
+
+        @Volatile
+        private var cachedToken: String? = null
+
+        /** Builds an authenticated internal trigger intent for widgets, QS tiles, and receivers. */
+        fun createTriggerIntent(context: Context): Intent =
+            Intent(context, MainActivity::class.java).apply {
+                action = ACTION_ASSIST_TRIGGER
+                putExtra(EXTRA_TRIGGER_TOKEN, internalTriggerToken(context))
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            }
+
+        private fun isAuthorizedInternalTrigger(context: Context, intent: Intent): Boolean {
+            val supplied = intent.getStringExtra(EXTRA_TRIGGER_TOKEN) ?: return false
+            val expected = internalTriggerToken(context)
+            return supplied.length == expected.length &&
+                java.security.MessageDigest.isEqual(
+                    supplied.toByteArray(Charsets.UTF_8),
+                    expected.toByteArray(Charsets.UTF_8),
+                )
+        }
+
+        private fun internalTriggerToken(context: Context): String {
+            cachedToken?.let { return it }
+            return synchronized(tokenLock) {
+                cachedToken?.let { return@synchronized it }
+                val file = File(context.applicationContext.filesDir, TOKEN_FILE)
+                val existing = runCatching { file.takeIf { it.isFile }?.readText(Charsets.UTF_8)?.trim() }
+                    .getOrNull()
+                    ?.takeIf { it.length >= 32 }
+                val token = existing ?: ByteArray(24).let { bytes ->
+                    SecureRandom().nextBytes(bytes)
+                    Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+                }.also { generated ->
+                    runCatching { file.writeText(generated, Charsets.UTF_8) }
+                }
+                cachedToken = token
+                token
+            }
+        }
     }
 }

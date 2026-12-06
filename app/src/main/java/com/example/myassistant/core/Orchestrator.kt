@@ -34,6 +34,7 @@ class Orchestrator(
     private val audio: AudioSession? = null,
     private val clock: TimeSource = TimeSource.Monotonic,
     private val continuousVoice: suspend () -> Boolean = { false },
+    private val userDisplayName: suspend () -> String = { "" },
 ) {
     private val _state = MutableStateFlow(AssistantState.IDLE)
     val state: StateFlow<AssistantState> = _state
@@ -86,7 +87,9 @@ class Orchestrator(
         if (job?.isCompleted == false || _state.value != AssistantState.IDLE || _approval.value != null) return null
         permissionAction = null
         return scope.launch {
-            runConversation(greeting = "Hey Sai. What's on your mind? Listening.", wakeTriggered = true)
+            val name = runCatching { userDisplayName().trim() }.getOrDefault("")
+            val greeting = if (name.isNotEmpty()) "Hey $name. What's on your mind? Listening." else "What's on your mind? Listening."
+            runConversation(greeting = greeting, wakeTriggered = true)
         }.also { job = it }
     }
 
@@ -96,7 +99,8 @@ class Orchestrator(
         cancel()
         job = scope.launch {
             previous?.join()
-            runConversation(greeting = "Hello Sai")
+            val name = runCatching { userDisplayName().trim() }.getOrDefault("")
+            runConversation(greeting = if (name.isNotEmpty()) "Hello $name" else "Hello")
         }
     }
 

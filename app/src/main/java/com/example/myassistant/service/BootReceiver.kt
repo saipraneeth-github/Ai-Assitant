@@ -9,7 +9,9 @@ import com.example.myassistant.nlu.ReminderParser
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Re-arms persisted reminders after reboot, package replacement, or an exact-alarm grant.
@@ -23,15 +25,24 @@ class BootReceiver : BroadcastReceiver() {
             )
         ) return
         val pending = goAsync()
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        scope.launch {
             try {
-                val dao = AppDatabase.get(context).reminderDao()
-                val now = System.currentTimeMillis()
-                for (reminder in dao.pending()) {
-                    if (ReminderParser.missingTask(reminder.text)) continue
-                    ReminderScheduler.scheduleDelivery(context, reminder.id, reminder.triggerAt, maxOf(reminder.triggerAt, now + 2_000))
+                withTimeoutOrNull(7_500L) {
+                    val dao = AppDatabase.get(context).reminderDao()
+                    val now = System.currentTimeMillis()
+                    for (reminder in dao.pending()) {
+                        if (ReminderParser.missingTask(reminder.text)) continue
+                        ReminderScheduler.scheduleDelivery(
+                            context,
+                            reminder.id,
+                            reminder.triggerAt,
+                            maxOf(reminder.triggerAt, now + 2_000),
+                        )
+                    }
                 }
             } finally {
+                scope.cancel()
                 pending.finish()
             }
         }

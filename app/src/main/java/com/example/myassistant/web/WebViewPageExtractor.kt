@@ -2,40 +2,76 @@ package com.example.myassistant.web
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.webkit.CookieManager
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import java.io.ByteArrayInputStream
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Dns
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
 
 /**
  * On-device offscreen Android WebView extractor (100% free for life, zero API keys, zero servers).
- * Renders JavaScript-heavy SPAs natively on the phone (with images blocked for speed and file
- * access disabled for security) and extracts clean visible text for Gemma summarization.
+ * Renders JavaScript-heavy SPAs natively on the phone with strict SSRF, scheme, cookie, and
+ * storage isolation, and extracts clean visible text for Gemma summarization.
  */
 internal class WebViewPageExtractor(private val context: Context) {
 
     @SuppressLint("SetJavaScriptEnabled")
     suspend fun extract(url: String, timeoutMs: Long = 9_000L): Article? = withTimeoutOrNull(timeoutMs) {
+        if (!isPublicHttpsUrl(url)) return@withTimeoutOrNull null
         withContext(Dispatchers.Main) {
             val loaded = CompletableDeferred<Boolean>()
             val webView = runCatching { WebView(context.applicationContext) }.getOrNull()
                 ?: return@withContext null
             try {
+                clearEphemeralState(webView)
                 with(webView.settings) {
                     javaScriptEnabled = true
-                    domStorageEnabled = true
+                    domStorageEnabled = false
+                    databaseEnabled = false
                     loadsImagesAutomatically = false
                     blockNetworkImage = true
                     allowFileAccess = false
                     allowContentAccess = false
+                    mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                    cacheMode = WebSettings.LOAD_NO_CACHE
+                }
+                runCatching {
+                    val cookies = CookieManager.getInstance()
+                    cookies.setAcceptCookie(false)
+                    cookies.setAcceptThirdPartyCookies(webView, false)
                 }
                 webView.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                    ): Boolean {
+                        val target = request?.url?.toString() ?: return true
+                        return !isPublicHttpsUrl(target)
+                    }
+
+                    override fun shouldInterceptRequest(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                    ): WebResourceResponse? {
+                        val target = request?.url?.toString()
+                        if (target == null || !isPublicHttpsUrl(target)) {
+                            return blockedResponse()
+                        }
+                        return super.shouldInterceptRequest(view, request)
+                    }
+
                     override fun onPageFinished(view: WebView?, finishedUrl: String?) {
                         loaded.complete(true)
                     }
@@ -73,11 +109,42 @@ internal class WebViewPageExtractor(private val context: Context) {
                 runCatching {
                     webView.stopLoading()
                     webView.loadUrl("about:blank")
+                    clearEphemeralState(webView)
                     webView.destroy()
                 }
             }
         }
     }
+
+    private fun clearEphemeralState(webView: WebView) {
+        runCatching { webView.clearCache(true) }
+        runCatching { webView.clearHistory() }
+        runCatching { webView.clearFormData() }
+        runCatching {
+            val cookies = CookieManager.getInstance()
+            cookies.removeAllCookies(null)
+            cookies.flush()
+        }
+        runCatching { WebStorage.getInstance().deleteAllData() }
+    }
+
+    private fun isPublicHttpsUrl(raw: String): Boolean {
+        val parsed = raw.toHttpUrlOrNull() ?: return false
+        if (parsed.scheme != "https") return false
+        return runCatching {
+            val addresses = Dns.SYSTEM.lookup(parsed.host)
+            addresses.isNotEmpty() && addresses.all(::isPublicPageAddress)
+        }.getOrDefault(false)
+    }
+
+    private fun blockedResponse(): WebResourceResponse = WebResourceResponse(
+        "text/plain",
+        "utf-8",
+        403,
+        "Blocked",
+        emptyMap(),
+        ByteArrayInputStream(ByteArray(0)),
+    )
 
     private fun parseJsResult(raw: String?): Pair<String, String>? {
         if (raw.isNullOrBlank() || raw == "null") return null

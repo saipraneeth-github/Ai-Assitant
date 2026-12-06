@@ -13,14 +13,16 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /**
- * Free-for-life, 3-stage public article fetcher for PrivatePipeline (SSRF-guarded):
+ * Free-for-life, SSRF-guarded public article fetcher for PrivatePipeline:
  * 1. Fast OkHttp + Readability4J static HTML extraction (0 cost, ~300ms).
  * 2. On-device Android WebView offscreen JS renderer for React/SPA pages (0 cost, unlimited).
- * 3. Keyless Jina Reader (`https://r.jina.ai/<url>`) fallback for anti-bot / hard pages.
+ * 3. Optional Jina Reader (`https://r.jina.ai/<url>`) fallback — disabled by default so private or
+ *    shared URLs never leave the device without explicit opt-in.
  */
 internal class PrivatePageFetcher(
     client: OkHttpClient,
     context: Context? = null,
+    private val allowExternalFallback: Boolean = false,
 ) {
     private val publicClient: OkHttpClient = client.newBuilder()
         .proxy(Proxy.NO_PROXY)
@@ -52,10 +54,12 @@ internal class PrivatePageFetcher(
             }
         }
 
-        // Stage 3: Keyless Jina Reader Markdown fallback (handles blocked/complex sites).
-        val jina = withTimeoutOrNull(JINA_TIMEOUT_MS) { fetchViaJinaReader(url) }
-        if (jina != null && jina.text.length >= MIN_FALLBACK_CHARS) {
-            return jina
+        // Stage 3: External Jina Reader fallback only when explicitly enabled; strips query/fragment.
+        if (allowExternalFallback) {
+            val jina = withTimeoutOrNull(JINA_TIMEOUT_MS) { fetchViaJinaReader(url) }
+            if (jina != null && jina.text.length >= MIN_FALLBACK_CHARS) {
+                return jina
+            }
         }
 
         return staticArticle
@@ -63,15 +67,23 @@ internal class PrivatePageFetcher(
 
     private suspend fun isSafePublicUrl(url: String): Boolean = withContext(Dispatchers.IO) {
         val parsed = url.toHttpUrlOrNull() ?: return@withContext false
-        if (parsed.scheme != "https" && parsed.scheme != "http") return@withContext false
+        if (parsed.scheme != "https") return@withContext false
         runCatching {
-            Dns.SYSTEM.lookup(parsed.host).all(::isPublicPageAddress)
+            val addresses = Dns.SYSTEM.lookup(parsed.host)
+            addresses.isNotEmpty() && addresses.all(::isPublicPageAddress)
         }.getOrDefault(false)
     }
 
     private suspend fun fetchViaJinaReader(url: String): Article? = withContext(Dispatchers.IO) {
+        val sanitizedUrl = url.toHttpUrlOrNull()
+            ?.newBuilder()
+            ?.query(null)
+            ?.fragment(null)
+            ?.build()
+            ?.toString()
+            ?: return@withContext null
         val request = Request.Builder()
-            .url("https://r.jina.ai/$url")
+            .url("https://r.jina.ai/$sanitizedUrl")
             .header("Accept", "text/plain")
             .header("X-Return-Format", "markdown")
             .build()

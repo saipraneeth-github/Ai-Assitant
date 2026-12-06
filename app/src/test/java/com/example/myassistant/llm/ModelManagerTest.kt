@@ -314,12 +314,12 @@ class ModelManagerTest {
         ).also { runCurrent() }
         manager.llm.generate("hi")
         assertTrue(fake.isLoaded)
-        manager.onTrimMemory(15)
         manager.onTrimMemory(40)
-        manager.onTrimMemory(80)
-        assertTrue("unlocked RAM must ignore trim memory", fake.isLoaded)
+        assertTrue("unlocked RAM ignores background trim", fake.isLoaded)
         advanceTimeBy(idle * 3)
         runCurrent()
-        assertTrue("unlocked RAM must ignore idle unload", fake.isLoaded)
+        assertTrue("unlocked RAM ignores idle unload", fake.isLoaded)
+        manager.onTrimMemory(15)
+        assertFalse("critical OS memory pressure must still unload when idle", fake.isLoaded)
     }
 }

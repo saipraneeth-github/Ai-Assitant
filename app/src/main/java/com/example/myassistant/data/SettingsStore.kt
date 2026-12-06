@@ -1,6 +1,7 @@
 package com.example.myassistant.data
 
 import android.content.Context
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
@@ -21,8 +22,11 @@ private val Context.settingsDataStore by preferencesDataStore(name = "settings")
 /** User settings persisted with DataStore (T-029). Values survive an app restart. */
 class SettingsStore(private val context: Context) {
 
+    private val safeData: Flow<Preferences> = context.settingsDataStore.data
+        .catch { error -> if (error is IOException) emit(emptyPreferences()) else throw error }
+
     suspend fun commandCorrections(): Map<String, String> =
-        decodeCorrections(context.settingsDataStore.data.first()[CORRECTIONS])
+        decodeCorrections(safeData.first()[CORRECTIONS])
 
     suspend fun updateCorrection(phrase: String, command: String?): Boolean {
         var changed = false
@@ -38,23 +42,23 @@ class SettingsStore(private val context: Context) {
         return changed
     }
 
-    private fun decodeCorrections(encoded: String?): Map<String, String> {
+    private fun decodeCorrections(encoded: String?): Map<String, String> = runCatching {
         val json = org.json.JSONObject(encoded ?: "{}")
-        return json.keys().asSequence().associateWith { json.getString(it) }
-    }
+        json.keys().asSequence().associateWith { json.optString(it) }.filterValues { it.isNotEmpty() }
+    }.getOrDefault(emptyMap())
 
-    val assistantName: Flow<String> = context.settingsDataStore.data
+    val assistantName: Flow<String> = safeData
         .map { it[ASSISTANT_NAME]?.trim()?.takeIf { n -> n.isNotEmpty() } ?: DEFAULT_ASSISTANT_NAME }
-        .catch { error -> if (error is IOException) emit(DEFAULT_ASSISTANT_NAME) else throw error }
 
-    val internetLookups: Flow<InternetLookups> = context.settingsDataStore.data
+    val userDisplayName: Flow<String> = safeData
+        .map { it[USER_DISPLAY_NAME]?.trim().orEmpty() }
+
+    val internetLookups: Flow<InternetLookups> = safeData
         .map { InternetLookups.restore(it[INTERNET_LOOKUPS], it[MODE]) }
-        .catch { error -> if (error is IOException) emit(InternetLookups.AUTO) else throw error }
 
-    val homeCity: Flow<String> = context.settingsDataStore.data.map { it[HOME_CITY] ?: "" }
+    val homeCity: Flow<String> = safeData.map { it[HOME_CITY] ?: "" }
 
-    val speechPreferences: Flow<SpeechPreferences> = context.settingsDataStore.data
-        .catch { error -> if (error is IOException) emit(emptyPreferences()) else throw error }
+    val speechPreferences: Flow<SpeechPreferences> = safeData
         .map {
             SpeechPreferences(
                 languageTag = it[SPEECH_LANGUAGE].orEmpty(),
@@ -65,23 +69,27 @@ class SettingsStore(private val context: Context) {
         }
     val speechRate: Flow<Float> = speechPreferences.map { it.rate }
     val ttsVoice: Flow<String> = speechPreferences.map { it.voiceId }
-    val geminiEnabled: Flow<Boolean> = context.settingsDataStore.data.map { it[GEMINI_ENABLED] ?: true }
+    val geminiEnabled: Flow<Boolean> = safeData.map { it[GEMINI_ENABLED] ?: true }
 
-    /** Keeps the local LLM loaded in RAM without idle or Android trim-memory eviction. Default true. */
-    val unlockModelRam: Flow<Boolean> = context.settingsDataStore.data.map { it[UNLOCK_MODEL_RAM] ?: true }
+    /** Opt-in toggle to keep the local LLM resident in RAM across idle periods. Default false. */
+    val unlockModelRam: Flow<Boolean> = safeData.map { it[UNLOCK_MODEL_RAM] ?: false }
 
     /** Keeps Voice Chat listening for follow-up turns after each spoken reply. Default true. */
-    val continuousVoiceChat: Flow<Boolean> = context.settingsDataStore.data.map { it[CONTINUOUS_VOICE_CHAT] ?: true }
+    val continuousVoiceChat: Flow<Boolean> = safeData.map { it[CONTINUOUS_VOICE_CHAT] ?: true }
 
     /** Preferred music app for playback/search when no player is named (T-071). Empty = chooser. */
-    val preferredMusicApp: Flow<String> = context.settingsDataStore.data.map { it[PREFERRED_MUSIC_APP] ?: "" }
+    val preferredMusicApp: Flow<String> = safeData.map { it[PREFERRED_MUSIC_APP] ?: "" }
 
     /** Global LLM idle-unload timeout in ms (D11). Default 10 minutes. */
-    val idleTimeoutMs: Flow<Long> = context.settingsDataStore.data.map { it[IDLE_TIMEOUT_MS] ?: DEFAULT_IDLE_TIMEOUT_MS }
+    val idleTimeoutMs: Flow<Long> = safeData.map { it[IDLE_TIMEOUT_MS] ?: DEFAULT_IDLE_TIMEOUT_MS }
 
     suspend fun setAssistantName(name: String) {
         val clean = name.trim().take(32)
         edit { it[ASSISTANT_NAME] = clean.ifEmpty { DEFAULT_ASSISTANT_NAME } }
+    }
+
+    suspend fun setUserDisplayName(name: String) {
+        edit { it[USER_DISPLAY_NAME] = name.trim().take(32) }
     }
 
     suspend fun setInternetLookups(setting: InternetLookups) = edit { it[INTERNET_LOOKUPS] = setting.name }
@@ -114,6 +122,7 @@ class SettingsStore(private val context: Context) {
         const val DEFAULT_IDLE_TIMEOUT_MS = 10L * 60 * 1000
 
         private val ASSISTANT_NAME = stringPreferencesKey("assistant_name")
+        private val USER_DISPLAY_NAME = stringPreferencesKey("user_display_name")
         private val MODE = stringPreferencesKey("mode")
         private val INTERNET_LOOKUPS = stringPreferencesKey("internet_lookups")
         private val HOME_CITY = stringPreferencesKey("home_city")

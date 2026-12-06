@@ -1,8 +1,8 @@
 package com.example.myassistant.ir
 
+import com.example.myassistant.data.LocalFileCrypto
 import java.io.File
 import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -40,10 +40,12 @@ class IrRemoteStore(private val rootDir: File) {
     suspend fun save(profile: IrRemoteProfile): IrRemoteProfile = withContext(Dispatchers.IO) {
         require(profile.signals.isNotEmpty()) { "Cannot save an empty IR remote." }
         val safeId = sanitizeId(profile.id.ifBlank { profile.name })
+        val serialized = FlipperIrFormat.serialize(profile.name, profile.signals)
         val content = buildString {
-            append(FlipperIrFormat.serialize(profile.name, profile.signals))
+            // Place category and brand in the header block so metadata is preserved regardless of signal count.
             appendLine("# Category: ${profile.category}")
             appendLine("# Brand: ${profile.brand}")
+            append(serialized)
         }
         mutex.withLock {
             rootDir.mkdirs()
@@ -51,7 +53,7 @@ class IrRemoteStore(private val rootDir: File) {
             val temp = File(rootDir, "$safeId.ir.tmp").toPath()
             try {
                 Files.write(temp, content.toByteArray(Charsets.UTF_8))
-                Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                LocalFileCrypto.atomicMoveWithFallback(temp, target)
             } finally {
                 Files.deleteIfExists(temp)
             }
@@ -97,12 +99,14 @@ class IrRemoteStore(private val rootDir: File) {
         var name: String? = null
         var category: String? = null
         var brand: String? = null
-        for (line in content.lineSequence().take(12)) {
+        for (line in content.lineSequence()) {
+            if (!line.startsWith("#")) continue
             when {
-                line.startsWith("# Remote:") -> name = line.removePrefix("# Remote:").trim()
-                line.startsWith("# Category:") -> category = line.removePrefix("# Category:").trim()
-                line.startsWith("# Brand:") -> brand = line.removePrefix("# Brand:").trim()
+                name == null && line.startsWith("# Remote:") -> name = line.removePrefix("# Remote:").trim()
+                category == null && line.startsWith("# Category:") -> category = line.removePrefix("# Category:").trim()
+                brand == null && line.startsWith("# Brand:") -> brand = line.removePrefix("# Brand:").trim()
             }
+            if (name != null && category != null && brand != null) break
         }
         return Triple(name, category, brand)
     }

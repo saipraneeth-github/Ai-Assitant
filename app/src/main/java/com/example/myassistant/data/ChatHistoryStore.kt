@@ -3,6 +3,7 @@ package com.example.myassistant.data
 import com.example.myassistant.core.AnswerOrigin
 import com.example.myassistant.core.Source
 import java.io.File
+import java.nio.file.Files
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -30,8 +31,8 @@ data class SavedChatSession(
 )
 
 /**
- * Local, app-private persistent chat history (`files/chat_history.json`).
- * Stores multi-session conversations on-device without touching the Room schema or syncing externally.
+ * Local, app-private persistent chat history (`files/chat_history.json`), encrypted at rest via
+ * [LocalFileCrypto]. Corrupt files are quarantined rather than silently overwritten.
  */
 class ChatHistoryStore(filesDir: File) {
     private val file = File(filesDir, "chat_history.json")
@@ -89,52 +90,69 @@ class ChatHistoryStore(filesDir: File) {
 
     private fun readAllLocked(): List<SavedChatSession> {
         if (!file.isFile || file.length() == 0L) return emptyList()
-        return runCatching {
-            val array = JSONArray(file.readText(Charsets.UTF_8))
-            buildList {
-                for (i in 0 until array.length()) {
-                    val obj = array.optJSONObject(i) ?: continue
-                    val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
-                    val title = obj.optString("title").ifBlank { "Conversation" }
-                    val created = obj.optLong("createdAtMs", 0L)
-                    val updated = obj.optLong("updatedAtMs", created)
-                    val msgsJson = obj.optJSONArray("messages") ?: JSONArray()
-                    val messages = buildList {
-                        for (j in 0 until msgsJson.length()) {
-                            val m = msgsJson.optJSONObject(j) ?: continue
-                            val text = m.optString("text")
-                            if (text.isEmpty()) continue
-                            val originName = m.optString("origin", AnswerOrigin.LOCAL.name)
-                            val origin = runCatching { AnswerOrigin.valueOf(originName) }.getOrDefault(AnswerOrigin.LOCAL)
-                            val kpArray = m.optJSONArray("keyPoints") ?: JSONArray()
-                            val keyPoints = List(kpArray.length()) { kpArray.optString(it) }.filter { it.isNotBlank() }
-                            val srcArray = m.optJSONArray("sources") ?: JSONArray()
-                            val sources = buildList {
-                                for (k in 0 until srcArray.length()) {
-                                    val s = srcArray.optJSONObject(k) ?: continue
-                                    val url = s.optString("url")
-                                    if (url.isNotBlank()) add(Source(s.optString("title", url), url))
-                                }
-                            }
-                            add(
-                                SavedChatMessage(
-                                    isUser = m.optBoolean("isUser", false),
-                                    text = text,
-                                    timestampMs = m.optLong("timestampMs", updated),
-                                    origin = origin,
-                                    keyPoints = keyPoints,
-                                    sources = sources,
-                                    lookupSuggestion = m.optString("lookupSuggestion").takeIf { it.isNotBlank() },
-                                ),
-                            )
-                        }
-                    }
-                    if (messages.isNotEmpty()) {
-                        add(SavedChatSession(id, title, created, updated, messages))
-                    }
-                }
-            }.sortedByDescending { it.updatedAtMs }
-        }.getOrDefault(emptyList())
+        val array = runCatching {
+            val text = LocalFileCrypto.decryptFromBytes(Files.readAllBytes(file.toPath()))
+            JSONArray(text)
+        }.getOrElse {
+            quarantineCorruptFile()
+            return emptyList()
+        }
+        return buildList {
+            for (i in 0 until array.length()) {
+                val parsed = runCatching { parseSession(array.optJSONObject(i)) }.getOrNull()
+                if (parsed != null) add(parsed)
+            }
+        }.sortedByDescending { it.updatedAtMs }
+    }
+
+    private fun parseSession(obj: JSONObject?): SavedChatSession? {
+        if (obj == null) return null
+        val id = obj.optString("id").takeIf { it.isNotBlank() } ?: return null
+        val title = obj.optString("title").ifBlank { "Conversation" }
+        val created = obj.optLong("createdAtMs", 0L)
+        val updated = obj.optLong("updatedAtMs", created)
+        val msgsJson = obj.optJSONArray("messages") ?: JSONArray()
+        val messages = buildList {
+            for (j in 0 until msgsJson.length()) {
+                val msg = runCatching { parseMessage(msgsJson.optJSONObject(j), updated) }.getOrNull()
+                if (msg != null) add(msg)
+            }
+        }
+        return if (messages.isEmpty()) null else SavedChatSession(id, title, created, updated, messages)
+    }
+
+    private fun parseMessage(m: JSONObject?, fallbackTs: Long): SavedChatMessage? {
+        if (m == null) return null
+        val text = m.optString("text")
+        if (text.isEmpty()) return null
+        val originName = m.optString("origin", AnswerOrigin.LOCAL.name)
+        val origin = runCatching { AnswerOrigin.valueOf(originName) }.getOrDefault(AnswerOrigin.LOCAL)
+        val kpArray = m.optJSONArray("keyPoints") ?: JSONArray()
+        val keyPoints = List(kpArray.length()) { kpArray.optString(it) }.filter { it.isNotBlank() }
+        val srcArray = m.optJSONArray("sources") ?: JSONArray()
+        val sources = buildList {
+            for (k in 0 until srcArray.length()) {
+                val s = srcArray.optJSONObject(k) ?: continue
+                val url = s.optString("url")
+                if (url.isNotBlank()) add(Source(s.optString("title", url), url))
+            }
+        }
+        return SavedChatMessage(
+            isUser = m.optBoolean("isUser", false),
+            text = text,
+            timestampMs = m.optLong("timestampMs", fallbackTs),
+            origin = origin,
+            keyPoints = keyPoints,
+            sources = sources,
+            lookupSuggestion = m.optString("lookupSuggestion").takeIf { it.isNotBlank() },
+        )
+    }
+
+    private fun quarantineCorruptFile() {
+        runCatching {
+            val backup = File(file.parentFile, "${file.name}.corrupt.${System.currentTimeMillis()}")
+            LocalFileCrypto.atomicMoveWithFallback(file.toPath(), backup.toPath())
+        }
     }
 
     private fun writeAllLocked(sessions: List<SavedChatSession>) {
@@ -168,11 +186,12 @@ class ChatHistoryStore(filesDir: File) {
                     .put("messages", msgsArray),
             )
         }
-        val tmp = File(file.parentFile, "${file.name}.tmp")
-        tmp.writeText(array.toString(), Charsets.UTF_8)
-        if (!tmp.renameTo(file)) {
-            file.writeText(array.toString(), Charsets.UTF_8)
-            tmp.delete()
+        val tmp = File(file.parentFile, "${file.name}.tmp").toPath()
+        try {
+            Files.write(tmp, LocalFileCrypto.encryptToBytes(array.toString()))
+            LocalFileCrypto.atomicMoveWithFallback(tmp, file.toPath())
+        } finally {
+            Files.deleteIfExists(tmp)
         }
     }
 

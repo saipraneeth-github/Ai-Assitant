@@ -185,7 +185,8 @@ internal class RoutineSkill(
             val name = reply.raw.trim().take(80)
             if (name.isEmpty()) return AssistantResponse("Okay, no ETA draft.")
             val body = "I'm on my way, leaving now."
-            val result = smsSkill!!.run(
+            val sms = smsSkill ?: return AssistantResponse("Okay, no ETA draft.")
+            val result = sms.run(
                 ctx,
                 Utterance("text $name saying $body"),
                 Match(1f, mapOf("name" to name, "body" to body)),

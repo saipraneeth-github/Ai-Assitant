@@ -88,7 +88,7 @@ class OrchestratorTest {
         val assistant = Orchestrator(stt, tts, SkillRouter(listOf(EchoSkill())), stubContext, this)
         assistant.onWakeWord()?.join()
         assertEquals(2, stt.attempts)
-        assertEquals(listOf("Hey Sai. What's on your mind? Listening.", "Please say that again. Listening.", "ready"), tts.spoken)
+        assertEquals(listOf("What's on your mind? Listening.", "Please say that again. Listening.", "ready"), tts.spoken)
     }
 
     @Test
@@ -177,7 +177,7 @@ class OrchestratorTest {
         val assistant = Orchestrator(stt, tts, SkillRouter(listOf(EchoSkill())), stubContext, this)
         assistant.onSystemAssist()
         advanceUntilIdle()
-        assertEquals(listOf("Hello Sai", "ready"), tts.spoken)
+        assertEquals(listOf("Hello", "ready"), tts.spoken)
         assertEquals(AssistantState.IDLE, assistant.state.value)
     }
 
@@ -489,6 +489,26 @@ class OrchestratorTest {
         advanceUntilIdle()
         assertEquals(listOf("first", "second"), tts.spoken)
         assertEquals(AssistantState.IDLE, o.state.value)
+    }
+
+    @Test
+    fun custom_user_display_name_is_used_in_greetings() = runTest {
+        val tts = FakeTts()
+        val assistant = Orchestrator(
+            FakeStt(ArrayDeque(listOf(SttResult.Text("Echo one"), SttResult.Text("Echo two")))),
+            tts,
+            SkillRouter(listOf(EchoSkill())),
+            stubContext,
+            this,
+            userDisplayName = { "Sai" },
+        )
+        assistant.onWakeWord()?.join()
+        assistant.onSystemAssist()
+        advanceUntilIdle()
+        assertEquals(
+            listOf("Hey Sai. What's on your mind? Listening.", "one", "Hello Sai", "two"),
+            tts.spoken,
+        )
     }
 
     private class CallPermissionSkill : Skill {
