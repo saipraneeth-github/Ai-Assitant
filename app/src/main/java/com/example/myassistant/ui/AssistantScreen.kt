@@ -162,6 +162,14 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     var showInterpreter by rememberSaveable { mutableStateOf(false) }
     var showMemory by rememberSaveable { mutableStateOf(false) }
     var showIrRemote by rememberSaveable { mutableStateOf(false) }
+    var showCommuteMode by rememberSaveable { mutableStateOf(false) }
+    val openCommuteModeEvent by viewModel.openCommuteModeEvent.collectAsState()
+    LaunchedEffect(openCommuteModeEvent) {
+        if (openCommuteModeEvent) {
+            showCommuteMode = true
+            viewModel.consumeOpenCommuteModeEvent()
+        }
+    }
     var irSweepCategory by rememberSaveable { mutableStateOf<String?>(null) }
     val openIrEvent by viewModel.openIrRemoteEvent.collectAsState()
     LaunchedEffect(openIrEvent) {
@@ -187,6 +195,10 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
             showIrRemote = false
             irSweepCategory = null
         }
+        return
+    }
+    if (showCommuteMode) {
+        CommuteModeScreen(viewModel) { showCommuteMode = false }
         return
     }
 

@@ -29,6 +29,7 @@ internal class RoutineSkill(
     private val savePlace: (suspend (String, String) -> Boolean)? = null,
     private val preferredMusicApp: suspend () -> String = { "" },
     private val irSkill: Skill? = null,
+    private val onOpenCommuteMode: () -> Unit = {},
 ) : Skill {
     override val id = "routine"
 
@@ -129,6 +130,7 @@ internal class RoutineSkill(
     }
 
     private suspend fun runDrivingMode(ctx: SkillContext, destination: String): AssistantResponse {
+        onOpenCommuteMode()
         val steps = mutableListOf<String>()
         if (destination.isNotBlank()) {
             val resolved = lookupPlace(destination.lowercase()) ?: destination

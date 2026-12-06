@@ -119,6 +119,13 @@ class AppContainer(application: Context) {
         _openIrRemoteEvents.tryEmit(sweepCategory ?: "__OPEN__")
     }
 
+    private val _openCommuteModeEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 2)
+    val openCommuteModeEvents: SharedFlow<Unit> = _openCommuteModeEvents.asSharedFlow()
+
+    internal fun requestOpenCommuteMode() {
+        _openCommuteModeEvents.tryEmit(Unit)
+    }
+
     val irHardware: com.example.myassistant.ir.IrHardware by lazy {
         com.example.myassistant.ir.AndroidIrTransmitter(appContext)
     }
@@ -377,6 +384,7 @@ class AppContainer(application: Context) {
             savePlace = { label, address -> placesStore.save(label, address) },
             preferredMusicApp = { settings.preferredMusicApp.first() },
             irSkill = irSkill,
+            onOpenCommuteMode = ::requestOpenCommuteMode,
         )
     }
 

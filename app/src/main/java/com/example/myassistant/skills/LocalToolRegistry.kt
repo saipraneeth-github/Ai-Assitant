@@ -76,8 +76,15 @@ internal class LocalToolRegistry(
 
     suspend fun select(request: String): List<LocalTool<*>> {
         val words = request.split(Regex("[^\\p{L}\\p{N}]+")).toSet()
-        return byName.values.filter { effective(it) != ToolPermission.DISABLED }
-            .sortedByDescending { tool -> tool.keywords.count(words::contains) }.take(6)
+        val enabled = byName.values.filter { effective(it) != ToolPermission.DISABLED }
+        val ranked = enabled.sortedByDescending { tool -> tool.keywords.count(words::contains) }.take(6).toMutableList()
+        // Always keep phone_skill in the prompt so Gemma can route natural speech to any skill
+        // even when the user's phrasing doesn't contain a hardcoded keyword.
+        val delegation = enabled.firstOrNull { it.name == "phone_skill" }
+        if (delegation != null && ranked.none { it.name == "phone_skill" }) {
+            if (ranked.size >= 6) ranked[ranked.lastIndex] = delegation else ranked.add(delegation)
+        }
+        return ranked
     }
 
     suspend fun dispatch(

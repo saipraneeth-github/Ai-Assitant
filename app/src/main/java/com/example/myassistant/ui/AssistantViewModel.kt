@@ -472,6 +472,13 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _undoBanner = MutableStateFlow<String?>(null)
     val undoBanner: StateFlow<String?> = _undoBanner
+
+    private val _openCommuteModeEvent = MutableStateFlow(false)
+    val openCommuteModeEvent: StateFlow<Boolean> = _openCommuteModeEvent
+
+    fun consumeOpenCommuteModeEvent() {
+        _openCommuteModeEvent.value = false
+    }
     private var undoBannerJob: Job? = null
 
     private val _patternSuggestion = MutableStateFlow<PatternSuggestion?>(null)
@@ -519,6 +526,11 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         refreshModelStatus()
+        viewModelScope.launch {
+            container.openCommuteModeEvents.collect {
+                _openCommuteModeEvent.value = true
+            }
+        }
         viewModelScope.launch(Dispatchers.IO) {
             val logs = runCatching { container.database.actionLogDao().latest(256) }.getOrDefault(emptyList())
             _patternSuggestion.value = ActivityPatternsSkill.detectSuggestions(logs).firstOrNull()

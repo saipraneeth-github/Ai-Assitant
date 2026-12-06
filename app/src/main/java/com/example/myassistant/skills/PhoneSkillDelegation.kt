@@ -27,7 +27,7 @@ private val commandForms = mapOf(
     "personal_search" to "search my notes for TOPIC",
     "reminder" to "remind me to TASK at TIME",
     "reminder_status" to "show my reminders / show my reminders for today / what reminders do I have tomorrow",
-    "routine" to "focus mode for DURATION / start my commute / commute home / driving mode / start my day / good night / save my home address as ADDRESS",
+    "routine" to "focus mode for DURATION / start my commute / commute home / driving mode / movie mode / start my day / good night / save my home address as ADDRESS",
     "sms" to "text NAME saying BODY",
     "time_date" to "what time is it / what is today's date",
     "timer" to "set a timer for DURATION",
@@ -70,15 +70,15 @@ internal fun phoneSkillDelegation(skills: List<Skill>): LocalTool<Pair<Skill, St
             val input = Utterance(command)
             val match = skill.match(input)
             if (match == null) null else {
-                val readOnly = skill.id == "time_date" ||
-                    skill.id == "reminder_status" ||
-                    skill.id == "activity_patterns" ||
-                    skill.id == "notifications" ||
-                    skill.id == "personal_search" ||
+                val autoSafe = skill.id in setOf(
+                    "time_date", "reminder_status", "activity_patterns", "notifications",
+                    "personal_search", "calculator", "unit_convert", "ir_remote",
+                    "media", "device", "note", "timer", "alarm",
+                ) ||
                     (skill.id == "create_calendar_event" && match.slots.containsKey("agenda")) ||
                     (skill.id == "briefing" && match.slots["weather"] != "true") ||
                     (skill.id == "list" && match.slots["op"] in setOf("read", "remaining"))
-                if (readOnly) skill.run(ctx, input, match)
+                if (autoSafe) skill.run(ctx, input, match)
                 else AssistantResponse("Did you mean: $command?", pending = Confirm(onYes = { skill.run(ctx, input, match) }))
             }
         },

@@ -1,6 +1,8 @@
 package com.example.myassistant.ui
 
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -28,11 +30,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.example.myassistant.AppContainer
 import com.example.myassistant.MyAssistantApp
 import com.example.myassistant.core.AssistantResponse
 import com.example.myassistant.data.ActionLogEntity
+import com.example.myassistant.data.LocalDocumentReader
 import com.example.myassistant.data.NoteEntity
 import com.example.myassistant.llm.InterpreterLanguage
 import com.example.myassistant.llm.LocalTranslator
@@ -47,20 +51,26 @@ private enum class ShareAction(val label: String) {
     TRANSLATE("Translate"),
 }
 
+private data class SharePayload(
+    val text: String = "",
+    val streamUri: Uri? = null,
+    val mimeType: String? = null,
+)
+
 /**
- * Multi-action Android Share Sheet target for text/plain URLs or text (T-056+):
+ * Multi-action Android Share Sheet target for text/plain URLs, text files, and PDFs (Phase 4):
  * Summarize locally via PrivatePipeline, save directly to local Notes, or translate offline with Gemma.
  */
 class ShareActivity : ComponentActivity() {
-    private var sharedText by mutableStateOf("")
+    private var payload by mutableStateOf(SharePayload())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val container = (application as MyAssistantApp).container
-        sharedText = intent?.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+        payload = extractPayload(intent)
         setContent {
             MyAssistantTheme {
-                ShareScreen(sharedText, container) { finish() }
+                ShareScreen(payload, container) { finish() }
             }
         }
     }
@@ -68,18 +78,54 @@ class ShareActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+        payload = extractPayload(intent)
+    }
+
+    private fun extractPayload(intent: Intent?): SharePayload {
+        if (intent == null) return SharePayload()
+        val uri = if (Build.VERSION.SDK_INT >= 33) {
+            intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        }
+        return SharePayload(
+            text = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty(),
+            streamUri = uri,
+            mimeType = intent.type,
+        )
     }
 }
 
 @Composable
-private fun ShareScreen(text: String, container: AppContainer, onClose: () -> Unit) {
-    var selectedAction by remember(text) { mutableStateOf(ShareAction.SUMMARIZE) }
+private fun ShareScreen(payload: SharePayload, container: AppContainer, onClose: () -> Unit) {
+    val context = LocalContext.current
+    var selectedAction by remember(payload) { mutableStateOf(ShareAction.SUMMARIZE) }
     var targetLanguage by remember { mutableStateOf(InterpreterLanguage.TELUGU) }
-    var response by remember(text, selectedAction, targetLanguage) { mutableStateOf<AssistantResponse?>(null) }
-    var error by remember(text, selectedAction, targetLanguage) { mutableStateOf<String?>(null) }
+    var documentTitle by remember(payload) { mutableStateOf<String?>(null) }
+    var resolvedText by remember(payload) { mutableStateOf(payload.text) }
+    var response by remember(payload, selectedAction, targetLanguage) { mutableStateOf<AssistantResponse?>(null) }
+    var error by remember(payload, selectedAction, targetLanguage) { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(text, selectedAction, targetLanguage) {
+    LaunchedEffect(payload, selectedAction, targetLanguage) {
+        val text = if (payload.text.isNotBlank()) {
+            payload.text
+        } else if (payload.streamUri != null) {
+            val doc = LocalDocumentReader.read(context, payload.streamUri, payload.mimeType)
+            documentTitle = doc?.title
+            if (doc == null) {
+                error = "Unsupported or unreadable shared file."
+                return@LaunchedEffect
+            }
+            if (doc.text.isBlank()) {
+                error = doc.note ?: "No extractable text found in ${doc.title}."
+                return@LaunchedEffect
+            }
+            doc.text
+        } else {
+            ""
+        }
+        resolvedText = text
         if (text.isBlank()) {
             error = "Nothing to process."
             return@LaunchedEffect
@@ -87,12 +133,13 @@ private fun ShareScreen(text: String, container: AppContainer, onClose: () -> Un
         try {
             response = when (selectedAction) {
                 ShareAction.SUMMARIZE -> {
-                    val url = extractCleanUrl(text)
+                    val url = if (payload.streamUri == null) extractCleanUrl(text) else null
                     if (url != null) container.privatePipeline.summarizeUrl(url)
                     else container.privatePipeline.summarizeText(text)
                 }
                 ShareAction.SAVE_NOTE -> {
-                    val clean = text.trim().take(4_000)
+                    val prefix = documentTitle?.let { "[$it] " }.orEmpty()
+                    val clean = (prefix + text.trim()).take(4_000)
                     withContext(Dispatchers.IO) {
                         val rowId = container.database.noteDao().insert(
                             NoteEntity(text = clean, createdAt = System.currentTimeMillis()),
@@ -146,7 +193,10 @@ private fun ShareScreen(text: String, container: AppContainer, onClose: () -> Un
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("MyAssistant · Local Share", style = MaterialTheme.typography.titleMedium)
+            Text(
+                text = documentTitle?.let { "MyAssistant · $it" } ?: "MyAssistant · Local Share",
+                style = MaterialTheme.typography.titleMedium,
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -195,7 +245,7 @@ private fun ShareScreen(text: String, container: AppContainer, onClose: () -> Un
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = onClose) { Text("Done") }
-                if (selectedAction != ShareAction.SAVE_NOTE && text.isNotBlank()) {
+                if (selectedAction != ShareAction.SAVE_NOTE && resolvedText.isNotBlank()) {
                     OutlinedButton(onClick = { selectedAction = ShareAction.SAVE_NOTE }) { Text("Save to Notes") }
                 }
             }
