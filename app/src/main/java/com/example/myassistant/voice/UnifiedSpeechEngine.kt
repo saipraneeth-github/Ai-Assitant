@@ -317,6 +317,7 @@ class UnifiedSpeechEngine(
         val scorer = withContext(Dispatchers.IO) { vadFactory() }
         val vad = VadSegmenter(
             scorer = scorer,
+            speechThreshold = 0.28f,
             silenceDurationMs = request.silenceDurationMs,
             startTimeoutMs = request.startTimeoutMs,
             maxUtteranceMs = request.maxUtteranceMs,

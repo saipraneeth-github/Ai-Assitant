@@ -349,6 +349,13 @@ class AndroidSttEngine(
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, !allowOnline)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, if (confirmation) 2 else 3)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, !confirmation)
+            if (!confirmation && replyHints == null) {
+                // Offline on-device SpeechRecognizer endpoints aggressively on short pauses;
+                // allow natural pauses between clauses so complete sentences are captured.
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2_400L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2_000L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1_500L)
+            }
             if (replyHints != null) {
                 if (Build.VERSION.SDK_INT >= 33 && replyHints.isNotEmpty()) {
                     putStringArrayListExtra(RecognizerIntent.EXTRA_BIASING_STRINGS, ArrayList(replyHints))

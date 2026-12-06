@@ -343,6 +343,9 @@ class AppContainer(application: Context) {
     val placesStore: PlacesStore by lazy { PlacesStore(appContext) }
     private val navigationSkill by lazy { NavigationSkill { label -> placesStore.lookup(label) } }
     private val mediaSkill by lazy { MediaSkill { settings.preferredMusicApp.first() } }
+    private val irSkill by lazy {
+        guarded(com.example.myassistant.skills.IrSkill(irHardware, irRemoteStore) { sweepCat -> requestOpenIrRemote(sweepCat) })
+    }
     private val routineSkill by lazy {
         RoutineSkill(
             timerSkill = guardedTimer,
@@ -354,13 +357,14 @@ class AppContainer(application: Context) {
             lookupPlace = { label -> placesStore.lookup(label) },
             savePlace = { label, address -> placesStore.save(label, address) },
             preferredMusicApp = { settings.preferredMusicApp.first() },
+            irSkill = irSkill,
         )
     }
 
     // Order matters: specific skills before the web catch-all (ARCHITECTURE §7).
     val skills: List<Skill> by lazy {
         listOf(
-            guarded(com.example.myassistant.skills.IrSkill(irHardware, irRemoteStore) { sweepCat -> requestOpenIrRemote(sweepCat) }),
+            irSkill,
             guarded(com.example.myassistant.skills.TimeDateSkill()),
             guarded(
                 com.example.myassistant.skills.ReminderStatusSkill(database.reminderDao()) { id ->

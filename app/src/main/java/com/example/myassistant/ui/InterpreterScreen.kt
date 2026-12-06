@@ -366,6 +366,10 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
                 session.clear()
                 showTranscript = false
             },
+            onReplayTurn = { turn ->
+                showTranscript = false
+                session.replay(turn)
+            },
             onSaveToNotes = {
                 viewModel.saveTranscriptToNotes { ok ->
                     showTranscript = false
@@ -606,6 +610,7 @@ private fun InterpreterTranscriptDialog(
     turns: List<InterpreterSession.Turn>,
     onDismiss: () -> Unit,
     onClear: () -> Unit,
+    onReplayTurn: (InterpreterSession.Turn) -> Unit,
     onSaveToNotes: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -622,24 +627,50 @@ private fun InterpreterTranscriptDialog(
             ) {
                 turns.forEach { turn ->
                     Surface(
+                        onClick = { onReplayTurn(turn) },
                         shape = RoundedCornerShape(12.dp),
                         color = colors.surfaceVariant,
+                        border = BorderStroke(1.dp, colors.outlineVariant),
                     ) {
-                        Column(
+                        Row(
                             modifier = Modifier.fillMaxWidth().padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(
-                                text = "${turn.speaker.label}: ${turn.source}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.onSurfaceVariant,
-                            )
-                            Text(
-                                text = "${turn.target.label}: ${turn.translated}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.onSurface,
-                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = "${turn.speaker.label}: ${turn.source}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = "${turn.target.label}: ${turn.translated}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.onSurface,
+                                )
+                            }
+                            Surface(
+                                onClick = { onReplayTurn(turn) },
+                                shape = CircleShape,
+                                color = colors.primaryContainer,
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    AssistantGlyph(AssistantIcon.WAVE, Modifier.size(13.dp), colors.onPrimaryContainer)
+                                    Text(
+                                        text = "Replay",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.onPrimaryContainer,
+                                    )
+                                }
+                            }
                         }
                     }
                 }

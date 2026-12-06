@@ -11,6 +11,7 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -144,6 +145,7 @@ class AudioCaptureManager(private val context: Context) {
 
             var aec: AcousticEchoCanceler? = null
             var ns: NoiseSuppressor? = null
+            var agc: AutomaticGainControl? = null
             val cancelHandle = currentCoroutineContext().job.invokeOnCompletion {
                 runCatching {
                     if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
@@ -160,6 +162,7 @@ class AudioCaptureManager(private val context: Context) {
                     focusRequest = checkNotNull(requestVoiceAudioFocus(audioManager, focusLost)) { "Microphone audio focus denied" }
                 }
                 val sessionId = recorder.audioSessionId
+                agc = attachAgc(sessionId)
                 if (useCommunicationSource) {
                     aec = attachAec(sessionId)
                     ns = attachNs(sessionId)
@@ -207,7 +210,7 @@ class AudioCaptureManager(private val context: Context) {
                     }
 
                     val gateOpen = audioGate.get()
-                    val frameCopy = if (gateOpen) readBuffer.copyOf() else ShortArray(frameSamples)
+                    val frameCopy = if (gateOpen) boostLowLevelSpeech(readBuffer.copyOf()) else ShortArray(frameSamples)
                     val rms = if (gateOpen) computeNormalizedRms(frameCopy) else 0f
                     _audioLevel.value = rms
 
@@ -224,6 +227,7 @@ class AudioCaptureManager(private val context: Context) {
                 nsAttached = false
                 runCatching { aec?.release() }
                 runCatching { ns?.release() }
+                runCatching { agc?.release() }
                 try {
                     if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
                         runCatching { recorder.stop() }
@@ -249,6 +253,11 @@ class AudioCaptureManager(private val context: Context) {
         NoiseSuppressor.create(sessionId)?.apply { enabled = true }
     }.getOrNull()
 
+    private fun attachAgc(sessionId: Int): AutomaticGainControl? = runCatching {
+        if (!AutomaticGainControl.isAvailable()) return null
+        AutomaticGainControl.create(sessionId)?.apply { enabled = true }
+    }.getOrNull()
+
     private fun requestVoiceAudioFocus(audioManager: AudioManager, focusLost: AtomicBoolean): AudioFocusRequest? = runCatching {
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ASSISTANT)
@@ -272,6 +281,34 @@ class AudioCaptureManager(private val context: Context) {
         const val SAMPLE_RATE = 16_000
         /** 32 ms at 16 kHz = 512 samples (exact frame size required by Silero VAD v5 at 16 kHz). */
         const val DEFAULT_FRAME_SAMPLES = 512
+
+        /**
+         * Gently boosts quiet conversational speech (e.g., softer English input in Interpreter)
+         * while leaving near-silence noise floor and normal/loud speech untouched.
+         */
+        internal fun boostLowLevelSpeech(samples: ShortArray): ShortArray {
+            if (samples.isEmpty()) return samples
+            var sumSq = 0.0
+            var peak = 0
+            for (sample in samples) {
+                val n = sample / 32768.0
+                sumSq += n * n
+                val abs = kotlin.math.abs(sample.toInt())
+                if (abs > peak) peak = abs
+            }
+            val rms = sqrt(sumSq / samples.size).toFloat()
+            // Only boost quiet speech above ambient floor (0.004) and below normal level (0.065).
+            if (rms !in 0.004f..0.065f || peak <= 0) return samples
+            val desiredGain = (0.085f / rms).coerceIn(1.0f, 2.4f)
+            val safeMaxGain = (26_000f / peak).coerceAtLeast(1.0f)
+            val gain = minOf(desiredGain, safeMaxGain)
+            if (gain <= 1.05f) return samples
+            for (i in samples.indices) {
+                val scaled = (samples[i] * gain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                samples[i] = scaled.toShort()
+            }
+            return samples
+        }
 
         internal fun computeNormalizedRms(samples: ShortArray): Float {
             if (samples.isEmpty()) return 0f

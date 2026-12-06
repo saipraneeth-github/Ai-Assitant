@@ -28,6 +28,7 @@ internal class RoutineSkill(
     private val lookupPlace: suspend (String) -> String? = { null },
     private val savePlace: (suspend (String, String) -> Boolean)? = null,
     private val preferredMusicApp: suspend () -> String = { "" },
+    private val irSkill: Skill? = null,
 ) : Skill {
     override val id = "routine"
 
@@ -54,6 +55,9 @@ internal class RoutineSkill(
         if (morningPattern.matches(text)) {
             return Match(1.0f, mapOf("kind" to "morning"))
         }
+        if (moviePattern.matches(text)) {
+            return Match(1.0f, mapOf("kind" to "movie"))
+        }
         // Save-place phrases match the raw text so the address keeps its original casing.
         val raw = utterance.raw.trim()
         saveHomeWork.matchEntire(raw)?.let { m ->
@@ -78,6 +82,7 @@ internal class RoutineSkill(
             "commute" -> runCommute(ctx, match.slots["destination"].orEmpty().ifBlank { "work" })
             "driving" -> runDrivingMode(ctx, match.slots["destination"].orEmpty())
             "morning" -> runMorning(ctx)
+            "movie" -> runMovieMode(ctx)
             "save_place" -> savePlaceCommand(match.slots.getValue("label"), match.slots.getValue("address"))
             else -> runBedtime(ctx)
         }
@@ -206,19 +211,50 @@ internal class RoutineSkill(
     }
 
     private suspend fun runBedtime(ctx: SkillContext): AssistantResponse {
-        val mute = runStep(ctx, deviceSkill, "mute")
-        val torch = runStep(ctx, deviceSkill, "turn off flashlight")
+        val steps = mutableListOf(
+            runStep(ctx, deviceSkill, "mute"),
+            runStep(ctx, deviceSkill, "turn off flashlight"),
+        )
+        irSkill?.let { ir ->
+            val tvStep = runOptionalIrStep(ctx, ir, "turn off tv")
+            if (tvStep != null) steps += tvStep
+        }
         val next = reminderDao.pending().firstOrNull()
         val reminderNote = if (next != null) {
             "Next reminder: ${next.text}, ${briefingTime(next.triggerAt)}."
         } else {
             "No upcoming reminders scheduled."
         }
+        steps += reminderNote
         return AssistantResponse(
-            spoken = "Good night. $mute $torch $reminderNote",
+            spoken = "Good night. ${steps.joinToString(" ")}",
             display = "Bedtime routine",
-            keyPoints = listOf(mute, torch, reminderNote),
+            keyPoints = steps,
         )
+    }
+
+    private suspend fun runMovieMode(ctx: SkillContext): AssistantResponse {
+        val steps = mutableListOf<String>()
+        irSkill?.let { ir ->
+            steps += runStep(ctx, ir, "turn on tv")
+        }
+        steps += runStep(ctx, deviceSkill, "turn off flashlight")
+        steps += runStep(ctx, deviceSkill, "unmute")
+        return AssistantResponse(
+            spoken = "Movie mode ready. ${steps.joinToString(" ")}",
+            display = "Movie mode",
+            keyPoints = steps,
+        )
+    }
+
+    private suspend fun runOptionalIrStep(ctx: SkillContext, ir: Skill, text: String): String? {
+        val command = Utterance(text)
+        val match = ir.match(command) ?: return null
+        val display = ir.run(ctx, command, match).display
+        if (display.contains("no ir blaster", ignoreCase = true) || display.contains("couldn't find", ignoreCase = true)) {
+            return null
+        }
+        return display
     }
 
     private suspend fun runStep(ctx: SkillContext, skill: Skill, text: String): String {
@@ -234,6 +270,7 @@ internal class RoutineSkill(
         val commuteHomePattern = Regex("""^(?:(?:start |begin )?(?:my )?commute home|heading home|leaving work)$""")
         val drivingModePattern = Regex("""^(?:start\s+)?(?:driving|car)\s+mode(?:\s+(?:to|for)\s+(.+))?$""")
         val morningPattern = Regex("""^(?:start\s+my\s+day|morning\s+routine)$""")
+        val moviePattern = Regex("""^(?:(?:start|turn on|enable|activate)\s+)?(?:movie|cinema)\s*(?:mode|night)$""")
         val saveHomeWork = Regex("""^(?:save|set) (?:my )?(home|work) address (?:as|to) (.+)$""", RegexOption.IGNORE_CASE)
         val saveReverse = Regex("""^save (.+?) as (?:my )?(home|work)$""", RegexOption.IGNORE_CASE)
         val saveCustom = Regex("""^save place ([a-z0-9 -]+) as (.+)$""", RegexOption.IGNORE_CASE)

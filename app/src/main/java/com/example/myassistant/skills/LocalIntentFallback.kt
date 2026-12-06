@@ -31,6 +31,9 @@ internal class LocalIntentFallback(
 ) {
     private val recent = ArrayDeque<String>()
     private val refinement = IntentRefinement(llm)
+    private var lastToolName: String? = null
+    private var lastToolRequest: String? = null
+    private var lastToolAtMs: Long = 0L
     private val registry = LocalToolRegistry(
         LocalTool(
             name = "set_timer",
@@ -61,6 +64,9 @@ internal class LocalIntentFallback(
 
     fun clearContext() {
         recent.clear()
+        lastToolName = null
+        lastToolRequest = null
+        lastToolAtMs = 0L
         onContextCleared()
     }
 
@@ -75,9 +81,23 @@ internal class LocalIntentFallback(
             return AssistantResponse("Conversation context cleared.")
         }
         if (request.length !in 1..400 || cancelled.containsMatchIn(request)) return null
-        val tools = registry.select(request)
+        val isFollowUpRevision = lastToolName != null &&
+            (nowMillis() - lastToolAtMs) in 0..90_000L &&
+            revisionHint.containsMatchIn(request)
+        val effectiveRequest = if (isFollowUpRevision && lastToolRequest != null) {
+            "$lastToolRequest | revision: $request"
+        } else {
+            request
+        }
+        val tools = registry.select(effectiveRequest)
         val allowed = tools.mapTo(mutableSetOf()) { it.name }
-        val prompt = gemmaToolPrompt(tools, recent.toList(), utterance.raw) + if (allowQuestion)
+        lastToolName?.takeIf { isFollowUpRevision }?.let { allowed.add(it) }
+        val promptInput = if (isFollowUpRevision && lastToolRequest != null) {
+            "Previous action: $lastToolRequest\nUpdate it with: ${utterance.raw}"
+        } else {
+            utterance.raw
+        }
+        val prompt = gemmaToolPrompt(tools, recent.toList(), promptInput) + if (allowQuestion)
             "\nIf one detail is missing use {\"intent\":\"clarify\",\"question\":\"...\"}." else "\nDo not ask another question."
         fun prepareQuestion(json: JSONObject): (suspend () -> AssistantResponse?)? {
             if (!allowQuestion) return null
@@ -93,16 +113,27 @@ internal class LocalIntentFallback(
                 }
             }) }
         }
+        var matchedIntent: String? = null
         val action = try {
             withTimeoutOrNull(if (llm.isLoaded) 45_000L else 120_000L) {
                 refinement.prepare(prompt) { proposal ->
-                    prepareQuestion(proposal) ?: registry.prepare(proposal, ctx, utterance, request, allowed)
+                    val prepared = prepareQuestion(proposal) ?: registry.prepare(proposal, ctx, utterance, request, allowed)
+                    if (prepared != null) {
+                        val intent = proposal.optString("intent").takeIf { it.isNotBlank() && it != "clarify" }
+                        if (intent != null) matchedIntent = intent
+                    }
+                    prepared
                 }
             }
         } catch (_: LlmException) {
             null
         } ?: return null
         val response = action() ?: return null
+        if (matchedIntent != null) {
+            lastToolName = matchedIntent
+            lastToolRequest = utterance.raw.trim()
+            lastToolAtMs = nowMillis()
+        }
         if (recent.size >= 6) recent.removeFirst()
         recent.addLast(request)
         return response
@@ -207,6 +238,7 @@ internal class LocalIntentFallback(
 
     private companion object {
         // Keep "don't let me forget" allowed while still blocking "don't set..." / "cancel..."
+        val revisionHint = Regex("""\b(?:instead|actually|make it|change (?:it|that)|move (?:it|that)|update (?:it|that)|no,?\s+make)\b""", RegexOption.IGNORE_CASE)
         val cancelled = Regex("""^(?:please )?(?:no|never|cancel|don't (?:set|start|remind|send|call|text)|dont (?:set|start|remind|send|call|text)|do not (?:set|start|remind|send|call|text))\b""")
         val negativeTimerWords = Regex("""\b(?:not|don't|dont|never|cancel|stop|instead)\b""")
         const val politeLead = """^(?:(?:please|hey|can you|could you|would you|will you|help me|i need you to)\s+)*"""
