@@ -1,6 +1,7 @@
 # Version catalog — verified against official sources on 2026-11-28 (see docs/PROGRESS.md).
 # AGP 9.x uses built-in Kotlin: do NOT apply org.jetbrains.kotlin.android (see docs/ARCHITECTURE build note).
 [versions]
+sherpaOnnx = "2.0.3"
 litertLm = "0.18.0"
 onnxRuntime = "1.24.3"
 agp = "9.5.3"                     # dl.google.com maven-metadata (latest stable 9.5.x)

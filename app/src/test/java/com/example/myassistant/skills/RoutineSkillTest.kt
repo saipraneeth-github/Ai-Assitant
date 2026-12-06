@@ -111,6 +111,41 @@ class RoutineSkillTest {
         assertEquals(listOf("home" to "12 MG Road, Hyderabad"), saved)
     }
 
+    @Test fun commute_home_navigates_to_saved_home_address() = runTest {
+        val navigation = StepSkill("navigate", "Starting navigation to 12 MG Road.")
+        val media = StepSkill("media", "Playback command sent.")
+        val sms = RecordingSkill("sms", "Opening a message.")
+        val routine = skill(navigation, media, sms, places = mapOf("home" to "12 MG Road, Hyderabad"))
+        val utterance = Utterance("Commute home")
+        val response = routine.run(stubContext, utterance, routine.match(utterance)!!)
+        assertEquals(listOf("navigate to 12 mg road hyderabad"), navigation.calls)
+        assertTrue(response.display.contains("Commute home"))
+        assertNotNull(response.pending)
+    }
+
+    @Test fun driving_mode_plays_music_navigates_and_summarizes_next_reminder() = runTest {
+        reminders.insert(ReminderEntity(text = "Pick up groceries", triggerAt = 12_000))
+        val navigation = StepSkill("navigate", "Starting navigation to HITEC City.")
+        val media = StepSkill("media", "Opened Spotify.")
+        val routine = skill(navigation = navigation, media = media, preferredMusic = "Spotify")
+        val utterance = Utterance("Start driving mode to work")
+        val response = routine.run(stubContext, utterance, routine.match(utterance)!!)
+        assertEquals(listOf("navigate to hitec city hyderabad"), navigation.calls)
+        assertEquals(listOf("play music in app spotify"), media.calls)
+        assertTrue(response.spoken.contains("Next reminder: Pick up groceries"))
+        assertNull(response.pending)
+    }
+
+    @Test fun morning_routine_unmutes_and_reads_pending_reminders() = runTest {
+        reminders.insert(ReminderEntity(text = "Team standup", triggerAt = 15_000))
+        val device = StepSkill("device", "Unmuted.")
+        val routine = RoutineSkill(StepSkill("timer", "unused"), device, reminders)
+        val utterance = Utterance("Start my day")
+        val response = routine.run(stubContext, utterance, routine.match(utterance)!!)
+        assertEquals(listOf("unmute"), device.calls)
+        assertTrue(response.spoken.contains("Team standup"))
+    }
+
     @Test fun save_custom_place_label() = runTest {
         val saved = mutableListOf<Pair<String, String>>()
         val routine = skill(saved = saved)

@@ -177,7 +177,7 @@ class ChatHistoryStore(filesDir: File) {
     }
 
     private companion object {
-        const val MAX_SESSIONS = 40
-        const val MAX_MESSAGES_PER_SESSION = 100
+        const val MAX_SESSIONS = 100
+        const val MAX_MESSAGES_PER_SESSION = 2_000
     }
 }

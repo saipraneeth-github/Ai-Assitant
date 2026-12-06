@@ -37,7 +37,7 @@ object TimeParser {
     private val midnightPattern = Regex("""\bmidnight\b""")
 
     fun parse(text: String): ParsedTime? {
-        val t = text.lowercase()
+        val t = ReminderClock.normalizePeriod(text.lowercase())
         val dayOffset = if (tomorrowPattern.containsMatchIn(t)) 1 else 0
         val meridiem = meridiemPattern.find(t)?.groupValues?.get(1)
 

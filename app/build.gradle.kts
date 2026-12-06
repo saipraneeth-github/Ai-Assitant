@@ -1,4 +1,5 @@
 import com.android.build.api.variant.BuildConfigField
+import java.security.MessageDigest
 import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
@@ -16,6 +17,26 @@ val localProps = Properties().apply {
 }
 fun secret(name: String): String = localProps.getProperty(name) ?: ""
 
+// Resolve the small VAD model at build time so a fresh install works offline.
+val sileroModel = configurations.create("sileroModel")
+abstract class PrepareVadAssets : DefaultTask() {
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val model: ConfigurableFileCollection
+    @get:OutputDirectory abstract val output: DirectoryProperty
+
+    @TaskAction fun prepare() {
+        val bytes = model.singleFile.readBytes()
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        check(digest.toHexString() == "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6") {
+            "Silero VAD release checksum mismatch"
+        }
+        val directory = output.get().asFile
+        directory.mkdirs()
+        directory.resolve("silero_vad.onnx").writeBytes(bytes)
+    }
+}
+
 android {
     namespace = "com.example.myassistant"
     compileSdk {
@@ -31,9 +52,6 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        if (providers.gradleProperty("arm64Only").orNull == "true") {
-            ndk.abiFilters += "arm64-v8a"
-        }
     }
 
     buildTypes {
@@ -42,6 +60,13 @@ android {
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
+    }
+
+    // Upstream statically links ORT for ARM and x86_64. Its 32-bit x86 JNI
+    // needs a conflicting ORT ABI, so that ABI uses the existing local decoders.
+    packaging.jniLibs {
+        pickFirsts += "lib/x86/libonnxruntime.so"
+        excludes += "lib/x86/libsherpa-onnx*.so"
     }
 
     buildFeatures {
@@ -64,6 +89,10 @@ android {
 // Verified against the official android/gradle-recipes "addCustomBuildConfigFields" recipe (agp-9.0 branch).
 androidComponents {
     onVariants { variant ->
+        val prepareVad = tasks.register<PrepareVadAssets>("prepare${variant.name.replaceFirstChar(Char::uppercase)}VadAssets") {
+            model.from(sileroModel)
+        }
+        variant.sources.assets?.addGeneratedSourceDirectory(prepareVad, PrepareVadAssets::output)
         variant.buildConfigFields?.put(
             "GEMINI_API_KEY",
             BuildConfigField(type = "String", value = "\"${secret("GEMINI_API_KEY")}\"", comment = "From local.properties"),
@@ -96,6 +125,7 @@ ksp {
 }
 
 dependencies {
+    sileroModel("com.k2fsa:silero_vad:asr-models@onnx")
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
@@ -117,6 +147,7 @@ dependencies {
     implementation(libs.datastore.preferences)
     implementation(libs.litert.lm)
     implementation(libs.onnx.runtime)
+    implementation("com.k2fsa:sherpa-onnx-static-link-onnxruntime:${libs.versions.sherpaOnnx.get()}@aar")
     implementation(libs.okhttp)
     implementation(libs.jsoup)
     implementation(libs.readability4j)

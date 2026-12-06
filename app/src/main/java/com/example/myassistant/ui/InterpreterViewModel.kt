@@ -7,6 +7,8 @@ import com.example.myassistant.MyAssistantApp
 import com.example.myassistant.llm.LocalTranslator
 import com.example.myassistant.service.VoiceForegroundService
 import java.util.Locale
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 /**
  * Two-speaker split-screen AI interpreter powered directly by local Gemma.
@@ -27,7 +29,14 @@ class InterpreterViewModel(app: Application) : AndroidViewModel(app) {
         },
         speak = { text, language ->
             val locale = Locale.forLanguageTag(language.tag)
-            val played = VoiceForegroundService.withPlayback { container.indicVoicePlayback.speak(text, locale.language) }
+            val played = container.indicVoicePlayback.isInstalled(locale.language) && VoiceForegroundService.withPlayback {
+                container.stt.onTtsStart()
+                try {
+                    container.indicVoicePlayback.speak(text, locale.language)
+                } finally {
+                    withContext(NonCancellable) { container.stt.onTtsComplete() }
+                }
+            }
             if (!played) {
                 container.voicePlayback.speakIn(text, locale)
             }
@@ -39,8 +48,8 @@ class InterpreterViewModel(app: Application) : AndroidViewModel(app) {
             container.indicVoicePlayback.isInstalled(locale.language) ||
                 container.voicePlayback.offlineVoices(locale).isNotEmpty()
         },
-        cancelListening = container.stt::cancel,
-        stopSpeaking = container.tts::stop,
+        cancelListening = { container.stt.cancel() },
+        stopSpeaking = { container.voicePlayback.stop() },
     )
 
     val modelInstalled: Boolean

@@ -51,9 +51,19 @@ class LocalTranslator(
                 withTimeoutOrNull(45_000L) { llm.load() } ?: return Translation.Timeout
             }
             val output = withTimeoutOrNull(timeoutMs) {
-                llm.generate(prompt(source, from, to), maxTokens = 260)
+                llm.generate(prompt(source, from, to), maxTokens = 320)
             } ?: return Translation.Timeout
-            val cleaned = sanitize(output)
+            var cleaned = sanitize(output)
+            if (needsScriptRetry(cleaned, from, to)) {
+                val corrective = prompt(source, from, to) +
+                    "\nCRITICAL: Output ONLY in ${to.label} script (${to.nativeLabel}). Never answer in ${from.label}."
+                val retried = withTimeoutOrNull(timeoutMs) {
+                    llm.generate(corrective, maxTokens = 320)
+                }?.let(::sanitize).orEmpty()
+                if (retried.isNotEmpty() && !needsScriptRetry(retried, from, to)) {
+                    cleaned = retried
+                }
+            }
             if (cleaned.isEmpty()) Translation.Empty else Translation.Ok(cleaned)
         } catch (e: CancellationException) {
             throw e
@@ -62,18 +72,41 @@ class LocalTranslator(
         }
     }
 
-    internal fun prompt(source: String, from: InterpreterLanguage, to: InterpreterLanguage): String = """
-        Translate from ${from.promptName} to ${to.promptName} using natural, everyday language.
-        The input may be in native ${from.label} script OR written phonetically in English letters (transliteration from speech recognition). Understand the spoken meaning and translate it accurately into natural ${to.label}.
-        Preserve names, prices, dates, and negation. Keep every number exact.
-        Reply with ONLY the ${to.label} translation in its native script—no commentary, no markdown, no quotes.
+    internal fun prompt(source: String, from: InterpreterLanguage, to: InterpreterLanguage): String = buildString {
+        appendLine("Translate from ${from.promptName} to ${to.promptName} using natural, everyday language.")
+        appendLine("The input may be in native ${from.label} script OR written phonetically in English letters (transliteration from speech recognition). Understand the spoken meaning and translate it accurately into natural ${to.label}.")
+        if (to == InterpreterLanguage.ODIA) {
+            appendLine("Use Odia script ONLY (letters like କ ଖ ଗ ଘ ଅ ଆ ଇ ଏ ଓ ା ି ୀ, e.g. \"ନମସ୍କାର\" or \"ବସ୍ କେତେବେଳେ ଆସିବ?\"). Never output Telugu, Devanagari, or Bengali script.")
+        }
+        appendLine("Preserve names, prices, dates, and negation. Keep every number exact.")
+        appendLine("Reply with ONLY the ${to.label} translation in its native script—no commentary, no markdown, no quotes.")
+        appendLine()
+        appendLine("<text>$source</text>")
+        append("Translation (${to.label}):")
+    }
 
-        <text>$source</text>
-        Translation (${to.label}):
-    """.trimIndent()
+    internal fun needsScriptRetry(text: String, from: InterpreterLanguage, to: InterpreterLanguage): Boolean {
+        if (text.isBlank()) return false
+        val targetRange = to.scriptRange ?: return false
+        val sourceRange = from.scriptRange
+        val hasTargetScript = text.any { it in targetRange }
+        val sourceChars = if (sourceRange != null && sourceRange != targetRange) text.count { it in sourceRange } else 0
+        return !hasTargetScript || sourceChars > 0
+    }
 
     private val InterpreterLanguage.promptName: String
         get() = if (this == InterpreterLanguage.ODIA) "Odia (Oriya, ଓଡ଼ିଆ)" else label
+
+    private val InterpreterLanguage.scriptRange: CharRange?
+        get() = when (this) {
+            InterpreterLanguage.TELUGU -> '\u0C00'..'\u0C7F'
+            InterpreterLanguage.ODIA -> '\u0B00'..'\u0B7F'
+            InterpreterLanguage.HINDI -> '\u0900'..'\u097F'
+            InterpreterLanguage.BENGALI -> '\u0980'..'\u09FF'
+            InterpreterLanguage.TAMIL -> '\u0B80'..'\u0BFF'
+            InterpreterLanguage.KANNADA -> '\u0C80'..'\u0CFF'
+            InterpreterLanguage.ENGLISH, InterpreterLanguage.SPANISH, InterpreterLanguage.FRENCH, InterpreterLanguage.GERMAN -> null
+        }
 
     private companion object {
         fun sanitize(raw: String): String {

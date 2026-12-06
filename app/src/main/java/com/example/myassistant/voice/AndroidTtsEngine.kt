@@ -2,6 +2,7 @@ package com.example.myassistant.voice
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -16,6 +17,7 @@ import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -28,6 +30,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 class AndroidTtsEngine(
     private val context: Context,
     private val speechPreferences: suspend () -> SpeechPreferences = { SpeechPreferences() },
+    private val onPlaybackStart: () -> Unit = {},
+    private val onPlaybackEnd: suspend () -> Unit = {},
 ) : TtsEngine {
 
     data class OfflineVoice(val id: String, val locale: Locale)
@@ -35,7 +39,7 @@ class AndroidTtsEngine(
         val locale: Locale,
         val voiceId: String,
         val rate: Float,
-        val offlineOnly: Boolean = false,
+        val allowDefaultLocale: Boolean = false,
         val audioUsage: Int = AudioAttributes.USAGE_MEDIA,
     )
 
@@ -75,20 +79,20 @@ class AndroidTtsEngine(
 
     override suspend fun speak(text: String) {
         val preferences = speechPreferences().normalized()
-        speakWith(text, Configuration(preferences.locale(), preferences.voiceId, preferences.rate))
+        speakWith(text, Configuration(preferences.locale(), preferences.voiceId, preferences.rate, allowDefaultLocale = true))
     }
 
     /** Interpreter playback (T-079): speaks in an explicit locale with any usable installed voice. */
     suspend fun speakIn(text: String, locale: Locale): Boolean {
         val preferences = speechPreferences().normalized()
-        return speakWith(text, Configuration(locale, voiceId = "", rate = preferences.rate, offlineOnly = true))
+        return speakWith(text, Configuration(locale, voiceId = "", rate = preferences.rate))
     }
 
     suspend fun speakReminder(text: String): Boolean {
         val preferences = speechPreferences().normalized()
         return speakWith(text, Configuration(
             preferences.locale(), preferences.voiceId, preferences.rate,
-            offlineOnly = true, audioUsage = AudioAttributes.USAGE_ALARM,
+            audioUsage = AudioAttributes.USAGE_ALARM,
         ))
     }
 
@@ -99,13 +103,18 @@ class AndroidTtsEngine(
                 val engine = ensureReady() ?: return@withLock false
                 if (!configurePlayback(engine, configuration)) return@withLock false
                 val chunks = chunkText(text)
-                for (chunk in chunks) {
-                    if (!speakChunk(engine, chunk, configuration.rate)) {
-                        configured = null
-                        return@withLock false
+                onPlaybackStart()
+                try {
+                    for (chunk in chunks) {
+                        if (!speakChunk(engine, chunk, configuration.rate)) {
+                            configured = null
+                            return@withLock false
+                        }
                     }
+                    true
+                } finally {
+                    withContext(NonCancellable) { onPlaybackEnd() }
                 }
-                true
             }
         }
     }
@@ -165,10 +174,10 @@ class AndroidTtsEngine(
                 .build())
             val voices = installedVoices(engine, configuration.locale)
             val ordered = voices.sortedBy { it.name != configuration.voiceId }
+            val defaultLocale = Locale.getDefault()
             val voiceSelected = ordered.any { engine.setVoice(it) == TextToSpeech.SUCCESS } ||
-                (!configuration.offlineOnly &&
-                    (engine.setLanguage(configuration.locale) >= TextToSpeech.LANG_AVAILABLE ||
-                        engine.setLanguage(Locale.getDefault()) >= TextToSpeech.LANG_AVAILABLE))
+                (configuration.allowDefaultLocale && defaultLocale.language != configuration.locale.language &&
+                    installedVoices(engine, defaultLocale).any { engine.setVoice(it) == TextToSpeech.SUCCESS })
             if (!voiceSelected) {
                 Log.w(TAG, "No usable TTS voice for locale")
                 false
@@ -202,7 +211,10 @@ class AndroidTtsEngine(
         playback = current
         var finished = false
         try {
-            val result = runCatching { engine.speak(text, TextToSpeech.QUEUE_FLUSH, null, current.id) }
+            val params = Bundle().apply {
+                putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1.0f)
+            }
+            val result = runCatching { engine.speak(text, TextToSpeech.QUEUE_FLUSH, params, current.id) }
                 .getOrDefault(TextToSpeech.ERROR)
             if (result != TextToSpeech.SUCCESS) return false
             // Generous per-chunk timeout so slow speech rates or long sentences never clip mid-utterance.

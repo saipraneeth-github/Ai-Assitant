@@ -5,6 +5,10 @@
     <string name="widget_talk">Talk to MyAssistant</string>
     <string name="tile_label">Assistant</string>
     <string name="widget_label">MyAssistant</string>
+    <string name="voice_service_channel_name">Voice capture</string>
+    <string name="voice_service_title">MyAssistant Voice Core</string>
+    <string name="voice_service_text">Microphone active for hands-free speech recognition</string>
+    <string name="voice_service_stop">Stop</string>
     <string name="wake_word_title">Hey Echo</string>
     <string name="wake_word_notification">Say “Hey Echo”, then speak after you hear “Listening”.</string>
     <string name="wake_word_description">Listen for “Hey Echo” on this device, including when the app is in the background.</string>

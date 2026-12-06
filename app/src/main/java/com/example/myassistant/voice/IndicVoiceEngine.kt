@@ -6,6 +6,7 @@ import ai.onnxruntime.OrtSession
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.media.audiofx.LoudnessEnhancer
 import java.io.File
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
@@ -71,8 +72,9 @@ internal class IndicVoiceEngine(private val directory: File) {
         }
     }
 
-    private suspend fun play(samples: ShortArray, sampleRate: Int): Boolean {
-        if (samples.isEmpty()) return false
+    private suspend fun play(rawSamples: ShortArray, sampleRate: Int): Boolean {
+        if (rawSamples.isEmpty()) return false
+        val samples = amplifySpeechPcm(rawSamples)
         val track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
@@ -85,7 +87,14 @@ internal class IndicVoiceEngine(private val directory: File) {
             .setBufferSizeInBytes(samples.size * Short.SIZE_BYTES)
             .setTransferMode(AudioTrack.MODE_STATIC)
             .build()
+        val enhancer = runCatching {
+            LoudnessEnhancer(track.audioSessionId).apply {
+                setTargetGain(800) // +8 dB hardware loudness boost for vocoder TTS clarity on speakerphone
+                enabled = true
+            }
+        }.getOrNull()
         try {
+            track.setVolume(AudioTrack.getMaxVolume())
             if (track.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING) != samples.size) return false
             track.play()
             val durationMs = samples.size * 1_000L / sampleRate
@@ -94,6 +103,7 @@ internal class IndicVoiceEngine(private val directory: File) {
                 true
             } ?: false
         } finally {
+            runCatching { enhancer?.release() }
             runCatching { track.stop() }
             track.release()
         }
@@ -102,6 +112,36 @@ internal class IndicVoiceEngine(private val directory: File) {
     private companion object {
         val SUPPORTED_LANGUAGES = setOf("or", "bn", "hi", "te", "ta", "kn", "en", "ml")
         val GRAPH_NAMES = listOf("text_encoder", "flow_decoder", "vocoder")
+    }
+}
+
+/**
+ * Normalizes and boosts low-amplitude neural vocoder speech up to ~90% full-scale while
+ * soft-limiting peaks so translated Indic speech sounds clear and loud on device speakers.
+ */
+internal fun amplifySpeechPcm(samples: ShortArray): ShortArray {
+    if (samples.isEmpty()) return samples
+    var peak = 0
+    var sumSq = 0.0
+    for (s in samples) {
+        val v = kotlin.math.abs(s.toInt())
+        if (v > peak) peak = v
+        val f = s / 32768.0
+        sumSq += f * f
+    }
+    if (peak < 64) return samples
+    val rms = kotlin.math.sqrt(sumSq / samples.size)
+    val peakGain = (0.92 * Short.MAX_VALUE) / peak
+    val rmsGain = if (rms > 1e-4) 0.24 / rms else peakGain
+    val gain = maxOf(peakGain, minOf(rmsGain, peakGain * 1.8)).coerceIn(1.0, 6.0)
+    return ShortArray(samples.size) { i ->
+        val scaled = (samples[i] / 32768.0) * gain
+        val limited = if (kotlin.math.abs(scaled) > 0.85) {
+            kotlin.math.tanh(scaled)
+        } else {
+            scaled
+        }
+        (limited.coerceIn(-0.98, 0.98) * Short.MAX_VALUE).toInt().toShort()
     }
 }
 

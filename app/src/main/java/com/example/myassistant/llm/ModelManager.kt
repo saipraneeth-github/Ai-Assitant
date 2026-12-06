@@ -37,6 +37,7 @@ class ModelManager(
     val modelsDir: File,
     idleTimeout: Flow<Long> = flowOf(DEFAULT_IDLE_TIMEOUT_MS),
     private val internalModelsDir: File? = null,
+    unlockRamRestriction: Flow<Boolean> = flowOf(false),
 ) {
 
     /** The model currently selected. */
@@ -47,6 +48,11 @@ class ModelManager(
     /** Global idle-unload timeout (D11). Updated from SettingsStore; default 10 minutes. */
     @Volatile
     var idleTimeoutMs: Long = DEFAULT_IDLE_TIMEOUT_MS
+
+    /** When true, skips automatic trim-memory and idle unloads so the model stays resident in RAM. */
+    @Volatile
+    var unlockRam: Boolean = false
+        private set
 
     private val lock = Any()
     private var engineFile: File = modelFile(active)
@@ -91,6 +97,12 @@ class ModelManager(
 
     init {
         scope.launch { idleTimeout.collect { idleTimeoutMs = it } }
+        scope.launch {
+            unlockRamRestriction.collect { unlocked ->
+                unlockRam = unlocked
+                if (unlocked) synchronized(lock) { idleJob?.cancel() }
+            }
+        }
     }
 
     /** Prefer an app-owned model previously staged with `adb shell run-as`. */
@@ -150,6 +162,7 @@ class ModelManager(
      * RUNNING_CRITICAL (15) or at least BACKGROUND (40). Constants verified against AOSP.
      */
     fun onTrimMemory(level: Int) {
+        if (unlockRam) return
         if (level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
             level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
         ) {
@@ -176,14 +189,14 @@ class ModelManager(
         scheduleIdleUnload()
     }
 
-    /** (Re)starts the idle-unload countdown. No-op while busy or when nothing is loaded. */
+    /** (Re)starts the idle-unload countdown. No-op while busy, unlocked, or when nothing is loaded. */
     private fun scheduleIdleUnload() {
         idleJob?.cancel()
-        if (busy > 0 || !engine.isLoaded || idleTimeoutMs == Long.MAX_VALUE) return
+        if (unlockRam || busy > 0 || !engine.isLoaded || idleTimeoutMs == Long.MAX_VALUE) return
         idleJob = scope.launch {
             delay(idleTimeoutMs)
             synchronized(lock) {
-                if (busy == 0 && engine.isLoaded) engine.unload()
+                if (!unlockRam && busy == 0 && engine.isLoaded) engine.unload()
             }
         }
     }

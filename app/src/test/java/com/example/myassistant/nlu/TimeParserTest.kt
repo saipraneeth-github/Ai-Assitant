@@ -27,6 +27,15 @@ class TimeParserTest {
     @Test fun half_past_pm() = assertEquals(ParsedTime(18, 30), p("half past six pm"))
     @Test fun twelve_am() = assertEquals(ParsedTime(0, 0), p("12 am"))
     @Test fun twelve_pm() = assertEquals(ParsedTime(12, 0), p("12 pm"))
+    @Test fun dotted_and_spaced_meridiem() {
+        assertEquals(ParsedTime(7, 0), p("7 a.m."))
+        assertEquals(ParsedTime(7, 0), p("7 a m"))
+        assertEquals(ParsedTime(19, 0), p("7 p.m."))
+        assertEquals(ParsedTime(19, 0), p("7 p m"))
+        assertEquals(ParsedTime(18, 0), p("6 in the evening"))
+        assertEquals(ParsedTime(8, 0), p("8 in the morning"))
+        assertEquals(ParsedTime(21, 0), p("9 tonight"))
+    }
 
     // negatives: must not parse durations or unrelated text
     @Test fun duration_not_a_time() = assertNull(p("remind me in 5 minutes"))

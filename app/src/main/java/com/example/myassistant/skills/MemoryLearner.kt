@@ -67,7 +67,7 @@ internal class MemoryLearner(
             RegexOption.IGNORE_CASE,
         )
         val personalSignal = Regex(
-            """\b(?:i'm|i am|my |i work|i study|i prefer|i like|i love|i hate|i usually|i always|i never|remind me|my project|my goal)\b""",
+            """\b(?:i'm|i am|my |i work|i study|i prefer|i like|i love|i hate|i usually|i always|i never|i drive|i commute|i wake|i leave|remind me|my project|my goal|my car|my office|my home|my wife|my husband|my schedule)\b""",
             RegexOption.IGNORE_CASE,
         )
 
@@ -80,6 +80,27 @@ internal class MemoryLearner(
             },
             Rule(Regex("""\bi (?:work as|am a|am an)\s+([^.;!?]{3,70})""", RegexOption.IGNORE_CASE)) {
                 "Works as / is $it"
+            },
+            Rule(Regex("""\bmy (?:office|workplace|company) is(?:\s+(?:at|in))?\s+([^.;!?]{2,90})""", RegexOption.IGNORE_CASE)) {
+                "Workplace: $it"
+            },
+            Rule(Regex("""\b(?:i commute by|i usually commute by)\s+([^.;!?]{2,60})""", RegexOption.IGNORE_CASE)) {
+                "Commutes by $it"
+            },
+            Rule(Regex("""\b(?:i drive a|my car is(?: a)?)\s+([^.;!?]{2,60})""", RegexOption.IGNORE_CASE)) {
+                "Drives $it"
+            },
+            Rule(Regex("""\bi (?:usually )?wake up at\s+([^.;!?]{2,40})""", RegexOption.IGNORE_CASE)) {
+                "Usually wakes up at $it"
+            },
+            Rule(Regex("""\bi (?:usually )?leave for work at\s+([^.;!?]{2,40})""", RegexOption.IGNORE_CASE)) {
+                "Leaves for work at $it"
+            },
+            Rule(Regex("""\bmy (?:wife|husband|partner|mom|mother|dad|father|boss)(?:'s)? name is\s+([A-Za-z][A-Za-z\s.'-]{1,50})""", RegexOption.IGNORE_CASE)) {
+                "Family/contact note: $it"
+            },
+            Rule(Regex("""\bi(?:'m| am) allergic to\s+([^.;!?]{2,80})""", RegexOption.IGNORE_CASE)) {
+                "Allergic to $it"
             },
             Rule(Regex("""\bi(?:'m| am) (?:preparing for|studying|learning|building|working on)\s+([^.;!?]{3,100})""", RegexOption.IGNORE_CASE)) {
                 "Currently working on / preparing for $it"

@@ -17,6 +17,13 @@ class NavigationParserTest {
     @Test fun take_me_to() = assertEquals("work", NavigationParser.parse("take me to work"))
     @Test fun get_directions_to() = assertEquals("central park", NavigationParser.parse("get directions to central park"))
     @Test fun navigate_without_to() = assertEquals("the station", NavigationParser.parse("navigate the station"))
+    @Test fun drive_home() = assertEquals("home", NavigationParser.parse("drive home"))
+    @Test fun drive_me_to_work() = assertEquals("work", NavigationParser.parse("drive me to work"))
+    @Test fun head_to_airport() = assertEquals("the airport", NavigationParser.parse("head to the airport"))
+    @Test fun open_google_maps_and_drive() = assertEquals(
+        NavigationCommand("the airport", "Google Maps"),
+        NavigationParser.command("Open Google Maps and drive to the airport."),
+    )
 
     @Test fun not_navigation() = assertNull(NavigationParser.parse("set a timer"))
     @Test fun open_app_not_navigation() = assertNull(NavigationParser.parse("open spotify"))

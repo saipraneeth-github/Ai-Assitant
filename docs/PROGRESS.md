@@ -1,5 +1,160 @@
 # PROGRESS (handoff log: newest entry on top)
 
+## 2026-12-06 · T-088a Speech capture and offline recovery audit
+
+- Notification Stop cancels the turn holding the shared microphone lock. Android's
+  on-device fallback remains available on connected devices, and the speech state returns to
+  idle when unified recognition releases the microphone. The interpreter stops its own turn.
+- When the English command model returns empty text or fails to decode, another
+  installed local model can retry the captured audio. Regional retries clear stale partials.
+  Reminder replies use the English grammar, and system partials require a caller request.
+- Chat assigns a session ID before saving the first transcript entry. Saves, deletes,
+  and clears are serialized so a fast response stays with its original session.
+- Changes are in `AppContainer.kt`, `service/{AssistantRecognitionService,VoiceForegroundService}.kt`,
+  `voice/{AndroidSttEngine,AndroidTtsEngine,EmergencyAndroidSttFallback,EnglishCommandSpeechRecognizer,OfflineAsrEngine,SherpaQwenAsr,UnifiedSpeechEngine}.kt`,
+  `ui/{AssistantViewModel,InterpreterViewModel}.kt`, `UnifiedSpeechCoreTest.kt`, build configuration
+  and speech docs.
+- The restored English capture profile and primary decoder are used first. This patch removed
+  production cloud speech wiring and its build-time key under the project's on-device rule.
+  Playback chooses only voices that Android reports as installed and offline.
+- The debug and instrumentation APKs built. All 482 JVM tests passed, and lint reported
+  zero errors, eight warnings, and three hints. The new tests cover microphone cancellation,
+  connected-device fallback, and same-buffer recovery with incomplete model packs.
+- Installed and opened the debug APK on the I2220. All five selected phone tests passed,
+  covering real microphone capture and release, synthetic call and weather phrases,
+  audio segmentation, and recovery after an empty decode.
+- For the manual phone test, tap the Assistant mic, stop from the notification, and tap the
+  mic again. Repeat in AI Chat, then turn on airplane mode and say “Set a timer for two
+  minutes.” In a fresh chat, send “2+2” and reopen History to check that the question and
+  answer are in one saved session.
+- Live checks remain for English, Telugu and Odia microphone accuracy, headset capture,
+  system recognition callbacks and offline playback on the handset. Finish the live T-088
+  reliability checks after the T-088a phone checks.
+
+## 2026-12-06 - Restore pre-upgrade Assistant and Chat recognition
+
+The user reported continued speech regressions after the unified capture and model changes. Assistant and AI Chat now use the AndroidSttEngine routing and English Moonshine decoder from commit 7578278, with the earlier English Command and Dictation setting behavior. Command capture still shares the foreground service and recorder. Interpreter and other unified callers retain their existing engine. The rollback was installed on the I2220 and passed five phone tests including the synthetic call fixture through the restored English decoder. Live user speech remains unverified.
+
+
+## 2026-12-06 - Restore offline English command capture
+
+The old command path used Android's speech-recognition microphone source and an RMS endpoint tuned for quiet speech. Phase 1 replaced those with the voice-communication source and Silero endpoint. Offline English Assistant and Chat turns now reuse the earlier capture profile inside the shared foreground-service microphone lock. Moonshine again retries an empty decode with the earlier padding and rejects a partial result when it emits a special token.
+
+Debug build, 479 JVM tests, lint and four I2220 instrumentation tests passed. The tests cover the synthetic call and weather phrases, recorder acquisition and release, and same-buffer decoder fallback. The live contact phrase still requires owner verification.
+
+
+## 2026-12-06 - Larger offline speech model
+
+The latest reported turns reached Whisper Tiny and produced text. The Orchestrator displays the speech decoder result before handing it to the intent router. Added support for the larger multilingual Whisper Base pack in files/asr/sherpa-onnx-whisper-base and installed it on the I2220. General utterances prefer Base over Tiny. Short call, device, media and confirmation behavior keeps its existing path.
+
+Debug build, 479 unit tests, lint and four phone tests passed. Phone diagnostics confirmed Base produced text on the synthetic weather test. The exact transcript from the owner's live retest still needs confirmation.
+
+
+## 2026-12-06 - Offline weather question regression
+
+The phone accepted nonempty English command-model transcripts and skipped Whisper even for open-ended questions. The offline engine now checks those questions with the installed Whisper pack. The weather parser accepts "how is the weather" and its contraction. An initial Whisper-first change broke the synthetic call fixture and was replaced before the final install.
+
+Final checks on the I2220 passed for synthetic spoken "How is the weather today?" through Silero, offline ASR and the weather parser, the synthetic call fixture, real microphone acquisition/release and empty-decoder recovery. Debug build, 479 JVM tests and lint passed. The original user recording was unavailable for replay.
+
+
+## 2026-12-06 - Phase 1 offline no-match recovery
+
+Two live turns delivered 22,528 and 20,480 PCM samples to Moonshine and returned no text. The offline engine previously tried only the first eligible decoder. It now retries the same utterance using the next installed backend, including the quantized multilingual Whisper Tiny pack installed on the I2220. No model weights were added to Git.
+
+Debug build and all 478 unit tests passed. Lint reported zero errors. Three tests passed on the phone, including an intentionally empty first decode followed by Whisper recognizing the synthetic settings command. The other two exercised microphone capture/release and the existing Silero-to-Moonshine path. The original spoken audio was not retained and could not be replayed.
+
+
+## 2026-12-06 ? Phase 1 shared speech recognition (verification open)
+
+- Assistant/chat, interpreter and system recognition use UnifiedSpeechEngine. Wake and command capture share the AudioCaptureManager recorder. Foreground promotion precedes command capture.
+- Sarvam realtime uses automatic language ID and retains PCM for offline decoding. Partial text is display-only. Installed local models precede Android on-device recognition.
+- The APK includes checksum-verified Silero VAD. The statically linked Sherpa 2.0.3 Android library avoids a native runtime version conflict on ARM and x86_64. On 32-bit x86 the existing local decoders and energy detector remain available. An optional Qwen pack is discovered in files/asr/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25.
+- Gradle debug, instrumentation APK, unit tests (478 passed), and lint passed. On an I2220 running API 36, two instrumentation tests passed. The bundled Sherpa VAD segmented the synthetic call fixture and Moonshine decoded it correctly. A separate foreground microphone test captured and released real 16 kHz frames with AEC and NS attached.
+- Open checks include authenticated Sarvam streaming and latency, mid-turn socket loss, Telugu/Tenglish accuracy, the optional Qwen pack, emergency system recognition and other Android versions. SARVAM_API_KEY was absent from the local build. Phase 2 remains pending.
+
+## 2026-12-05 · T-088 AI Chat speech trace and decoder limit
+
+- AI Chat's Talk control calls the ViewModel and then the Orchestrator. The
+  Orchestrator prepares the audio route and uses AndroidSttEngine. In English
+  Command mode, that engine uses the installed Moonshine command pack.
+  CommandAudioCapture collects 16 kHz PCM and stops after silence. The
+  English decoder returned a nonempty result for the live mismatch, so the
+  Orchestrator published it as heard and handed it to the same router used
+  by typed input. CallSkill checks the command and gates a resolved contact
+  behind confirmation before an Android call.
+- In Dictation the app uses Android offline recognition. The observed
+  language-unavailable, no-match and timeout events came from that path.
+  Interpreter, reminder replies and system recognition enter UnifiedSpeechEngine
+  separately. Its Moonshine fallback shared the fixed-length decoding defect.
+- Both Moonshine decoders now cap generated tokens by input duration and reject
+  output if the budget is exhausted. The minimum budget allows short commands
+  to include multiple tokens. This follows the Moonshine model card's guidance
+  to limit hallucination loops. It cannot validate every short transcript.
+- Desktop probes with Moonshine Base INT8 and full precision each matched two
+  of four synthetic call controls exactly with the production decoder. The
+  missed controls still changed the name. Both weight sets stayed in ignored
+  evaluation storage.
+- Debug and test APKs built, 478 JVM tests passed, and lint passed. The updated
+  debug APK installed on the iQOO 12 and passed the existing synthetic command
+  checks and the clean call control. A live Command attempt still failed:
+  1,540 ms captured, 840 ms above the speech threshold, and no usable
+  transcript. A longer attempt returned text, but exact wording was not logged.
+- The iQOO lists Gboard as the default keyboard and Google's speech component
+  as the default recognition service. The app's on-device recognizer request
+  still returned no match or timed out in live Dictation checks.
+
+## 2026-12-05 · T-088 AI Chat microphone follow-up
+
+- AI Chat uses the on-device speech path with the saved language and capture mode,
+  including the installed Indic packs and Android offline recognition.
+- Recognition failures appear in the chat and are read aloud.
+- The debug APK built, all 477 unit tests passed, and Android lint passed.
+- Installed the debug APK on the iQOO 12 after the prior build rejected two language
+  requests and ended the capture without a transcript. Two live turns on the updated
+  build returned usable local recognition results in about 2.6 and 4.5 seconds from
+  the mic tap. Both reached response playback, but the owner reported wrong or
+  missing words. A later Command turn returned an empty result. In Dictation,
+  two turns fell back to English (US) after Android reported language unavailable
+  and timed out without a partial or final transcript. Selecting English (US)
+  directly reached ready in under half a second. One turn detected speech and
+  returned Android's no-match error, and another timed out without text.
+- After switching back to Command mode, the owner reported that a spoken call
+  request appeared as an unrelated sentence. The corresponding capture used
+  the local English model. The log records that the result was nonempty and
+  contains no speech text or contact details.
+- Diagnostic build logged a silence stop after 1,700 ms of captured audio
+  with 820 ms above the voice threshold. The owner again observed unrelated text.
+- Direct on-device decoding of a synthetic call phrase bypassed microphone capture
+  and command routing. The local English model recognized one of four voices
+  exactly. Adding 100 ms of leading silence and 220 ms of trailing silence to the
+  three failing controls did not make any pass. This reproduces recognition errors
+  in the local model and decoder path independently of the recorder. The debug
+  and test APKs built, the JVM suite passed, and lint passed.
+
+## 2026-12-04 · T-088 reliability overhaul
+
+- Reproduced the screenshot paths in fixtures. Typed and dictated WhatsApp search now reaches
+  WhatsApp, group drafts use its recipient picker, and polite notification requests reach the
+  Android notification listener path. Inferred app names require confirmation.
+- Added exact phrase corrections in DataStore, read-only time-of-day patterns for notes and
+  reminders, and payload-free router failure categories. Ambiguous rule matches ask for
+  rephrasing. Local conversation history stays out of the outbound lookup query.
+- Android command capture returns the first usable final transcript. Dictation can still stitch
+  across pauses. Bluetooth communication routing waits for activation and releases before TTS.
+- Built debug and instrumentation APKs with the workspace Android SDK and full JDK 17.
+  The JVM XML reports show 464 tests, zero failures, zero skips. Lint completed with zero
+  errors. The Android 16 iQOO 12
+  instrumentation runner returned `OK (18 tests)`. Both APKs installed in place.
+  WhatsApp's installed `ExternalShareContactPicker` opened in a separate dry run.
+- Live Gemma regression run reported two failures in four tests. Shopping-list inference and
+  the translation fixture passed. Model-only timer revision and reminder follow-up failed.
+  Synthetic voice assist did not foreground the app. Android denied shell session invocation
+  because it requires `ACCESS_VOICE_INTERACTION_SERVICE`.
+- Telugu and Odia on-device speech-pack fixtures returned `OK (2 tests)` in 5.497 s.
+  This establishes the reference phrase assertions for those recordings.
+- [Audit and target design](RELIABILITY.md) · [Functionality matrix and headset procedure](FUNCTIONALITY_MATRIX.md).
+  Live microphone accuracy, Bluetooth headset button behavior and VAD model comparisons remain open.
+
 ## Current state
 - Latest desktop verification: debug app and instrumented-test APKs built, all 441 JVM
   tests passed with none skipped, and lint finished with zero errors, four warnings and two hints.
@@ -87,6 +242,201 @@
 - Decisions made: <short>
 - UNVERIFIED / owner must check: <list>
 - Next: T-0YY
+
+### 2026-12-04: T-085a Harness²-style local refinement
+
+- Nova uses the task-level pattern from Google Research's Harness² in its Kotlin tool fallback.
+  Gemma proposes an action, Nova validates it, and a rejected proposal gets one revision with
+  format or validation feedback. A failed probe runs no app or phone action.
+- The existing LiteRT-LM engine runs both generations. A valid first proposal or a decision to
+  decline ends the loop. Existing confirmation and per-tool settings still apply to revised proposals.
+- The app implements per-request refinement in Kotlin. Google's upstream Python package is
+  a desktop research framework. Nova discards the revision instructions after the turn.
+- Phone check with the existing model installed and Offline selected: “Give me five minutes to
+  stretch.” A synthetic instrumentation test can force a rejected first proposal and verify that
+  real Gemma produces the five-minute timer accepted by the validator.
+- The debug APK built. All seven `ToolGoldenTest` tests passed, including the 20-command
+  fixture. The full suite ran 457 tests with the same three existing `OfflineAnswerTest`
+  failures. Android lint reported zero errors, five warnings, and three hints.
+- Installed the app and instrumentation APKs on iQOO 12. The real-model revision test
+  completed in about 5.3 seconds on its second run. Gemma revised the synthetic one-hour
+  proposal to the requested five minutes. Only the five-minute proposal reached the
+  recording test handler, which creates no real timer.
+
+### 2026-12-04: T-025a missed 10:30 reminder and chat routing
+
+- The iQOO database contained the 10:30 AM reminder time with only `to` as its task and
+  its delivery flag unset. The original alarm delivery failure could not be reconstructed.
+- Nova asks for a task before saving a time-only reminder. On reboot, APK replacement, or
+  exact-alarm permission grant, it rearms valid pending reminders and skips incomplete rows.
+- Reminder history and alarm follow-up questions read saved reminders without scheduling
+  anything. Calendar agenda questions read Android's Calendar Provider after permission.
+- Installed the debug APK. On-phone checks verified the history question, the missing-task
+  status on the old entry, the task prompt for a new time-only reminder, and Calendar routing.
+  A test reminder delivered, accepted a new time, delivered again, and closed in the foreground.
+- The APK built. Android lint reported zero errors, five warnings, and three hints.
+  The full JVM suite ran 454 tests, with three existing failures in `OfflineAnswerTest`.
+
+### 2026-12-04: T-025a and T-080 reminder and contact follow-up
+
+- Reminder commands accept “set a reminder for” and spoken durations, and ask for missing times.
+  A due reminder is claimed once from Room, is read aloud, and offers a brief reply turn.
+  Postpone updates the same occurrence; Close stops it. Android can fall back to the notification's
+  Speak reply action if the device restricts the background microphone.
+- Contacts are grouped by saved name and canonical phone number before choices are shown.
+  Nova presents distinct options and confirms before dialing. On-device Gemma can reorder
+  fuzzy call suggestions using saved names with numbered indices. Deterministic matching is
+  used when the model is unavailable or returns an invalid ranking.
+- Installed the debug APK on iQOO 12. A typed natural-language test delivered its reminder
+  while Nova was visible, the Postpone flow scheduled the same occurrence again, and Close
+  dismissed it. With the screen asleep, Android started Nova's foreground service with
+  both playback and microphone types enabled. Live spoken reply recognition and audible
+  playback with the screen locked remain handset checks.
+- The build succeeded. The full JVM suite ran 450 tests with the same three pre-existing
+  `OfflineAnswerTest` failures. All 28 focused reminder-parser and contact-matching tests passed.
+
+### 2026-12-04: App handoffs, calendar, and Indian-language recognition
+
+- Media and navigation parse “open [app] and play [song]” and “open [app] and navigate
+  to [destination]” as single handoffs. OpenTune requires an intent with a URI and can
+  also advertise play-from-search through its media session. The client does not infer
+  successful playback from Android accepting a request.
+- Natural calendar requests ask for missing details and confirm the time, duration, and
+  target calendar before writing an event to the Android Calendar Provider. They use a
+  one-hour default duration and can accept phrases such as “for 30 minutes.” Confirmed
+  calendar writes request Android read and write permissions only when needed.
+- AI Chat and Interpreter share the same offline recognizer routing. Telugu and Odia
+  use the existing Nova packs when installed. Voice settings also offer Hindi and
+  English (India), using the handset’s Android offline languages where available.
+  Reminder replies use goal-specific speech hints and a bounded retry after a miss.
+- Research candidates for accent and mixed-language benchmarking include Whisper,
+  Bodhan AI’s Indic-Transcribe, and the AI4Bharat Svarah evaluation set. IndicTrans2 is
+  a translation option after transcription. No additional weights were installed.
+- Installed the debug APK on iQOO 12. The combined Maps command opened Google Maps,
+  and the requested OpenTune song reached its media session. OpenTune reported STOPPED
+  on this title. The calendar smoke check stopped before writing to a real account.
+  The full JVM suite ran 452 tests with three pre-existing `OfflineAnswerTest` failures.
+
+### 2026-12-04: T-070, T-071, T-079, T-082 and T-032a follow-up
+
+- Assistant speech uses offline recognition and can retry with an installed variant of the same
+  language. Ordinary commands stitch finalized segments across a brief pause. A timeout discards
+  unfinished speech. Interpreter mode returns a single final transcript. Voice settings show the
+  requested locale, and a failed contact lookup repeats the name the assistant heard.
+- Added a storage breakdown in Model, with Android totals, private and external model files,
+  recognition and playback packs, runtime and code caches, and other app data. Files are measured
+  on demand. The optional `-Parm64Only=true` build flag packages ARM64 libraries for the iQOO 12.
+  The final ARM64 APK was 94,003,668 bytes, down from 201,413,449 bytes for the earlier universal APK.
+  ZIP inspection confirmed ARM64 native libraries and no bundled model files.
+  Verified the cached playback pack checksums and found seven copies of the same 54.15 MB
+  vocoder. The debug installer shares that file when reinstalling the packs together, which can
+  recover approximately 325 MB. The cached Odia and Telugu recognition graphs are about 138 MB
+  each. The standard Gemma download is 2.59 GB according to its publisher.
+- Explicit SMS commands confirm recipient and message before using the default SMS SIM. Carrier
+  submission requires Android's SMS permission. New WhatsApp messages open in the compose field.
+  An active WhatsApp notification with a Reply action supports a confirmed reply from Nova.
+- Android's voice interaction session now requests an assistant activity directly. Settings point
+  to the MyAssistant Quick Settings tile or widget so the phone's power button can show Power menu.
+  Generic requests such as “Could you play some music?” can resume a player or ask a compatible
+  app to select music. The everyday-command reference covers language and command examples,
+  prerequisites, and the handset checks.
+- Measured on iQOO 12 over USB. The private active Gemma and `.previous` backup were 2.588 GB
+  each. The external 2.588 GB copy matched `.previous` byte for byte. Before cleanup, the app
+  cache occupied about 1.83 GB, including about 802 MB of CPU and GPU benchmark caches.
+  Recognition packs used 276 MB and the seven playback packs used 638 MB. The universal APK
+  was 201 MB. The private measurements account for approximately 8.13 GB before cleanup.
+- Installed the smaller APK and removed the redundant private backup and benchmark caches
+  after verifying the active model and the external backup. Verified the storage screen on
+  the handset and measured the requested speech locale as `en-US`. All seven playback packs
+  now use one verified shared vocoder. The packs fell from 638 MB to 313 MB, and both handset
+  playback tests passed, exercising all seven voices. The English and Odia round-trip and
+  English-to-Bengali text translation assertions also passed on the final build. The app's
+  storage screen reported 4.31 GB.
+- Restored long-press Power to the Android power menu and added the MyAssistant Quick Settings
+  tile on iQOO 12. Android policy confirmed both the restored power menu and the retained
+  digital-assistant role. An injected voice-assist key and the owner's physical headset button
+  did not launch Nova. Android accepted the app's explicit voice-command activity intent.
+  The new tile was registered in Quick Settings; the tile's tap and voice capture are
+  still unverified.
+- The final debug build succeeded. The JVM suite ran 448 tests with three pre-existing
+  `OfflineAnswerTest` failures. All 32 focused tests passed. Android lint reported zero
+  errors, five warnings, and three hints on the build before the final retry wording update.
+  One warning is expected for the optional ARM64 build, which excludes ChromeOS x86 libraries.
+- UNVERIFIED on phone: live recognizer and Interpreter quality, physical headset dispatch and
+  microphone route, SMS delivery, and actual music playback. “Hey Nova” background activation
+  remains open under T-078.
+
+### 2026-12-03: T-079 Odia offline microphone
+
+- Added the AI4Bharat Odia recognition model to the existing on-device speech path and installed
+  the updated debug APK and Odia pack on the iQOO 12. The Interpreter now opens the local Odia
+  microphone when the pack is present. With no active network, Speak Odia entered Listening,
+  the local model recognized reference words from a Common Voice Odia recording, and playback
+  completed. Gemma passed the Odia-to-English and English-to-Odia assertions. The separate
+  Bengali script assertion passed in the translation-only run and failed in the combined run.
+- Build succeeded. Lint found zero errors, four warnings and two hints. The full JVM suite ran
+  446 tests with nine existing failures. The speech-decoding regression test passed.
+- Manual check: with airplane mode on and Wi-Fi off, select Odia and English in Interpreter and
+  take turns tapping the two microphones. Verify that each translation appears and plays aloud.
+
+### 2026-12-03: T-079 Telugu offline microphone
+
+- Android on the iQOO 12 reported no downloadable Telugu recognition pack. Interpreter now
+  supports an app-private AI4Bharat Telugu model that runs through the existing ONNX Runtime.
+  The installer verifies and stages the 138 MB pack outside the APK and repository. Recordings are
+  held in memory for a single turn and the microphone is released before decoding.
+- Installed the debug APK and pack on the iQOO 12. The phone test transcribed Google FLEURS
+  `te_in` validation row 19 through the app's model and checked two reference phrases. The Telugu
+  button entered Listening with no active network. Debug and phone-test APKs built. The new CTC
+  unit test passed, and the full JVM run counted 446 tests with the same nine pre-existing failures.
+- Manual check: in airplane mode with Wi-Fi off, open Interpreter, select Telugu and English,
+  tap Speak Telugu, and say “రైల్వే స్టేషన్ ఎక్కడ ఉంది?” Check the Telugu transcript and English translation.
+
+### 2026-12-03: T-079 English offline microphone recovery
+
+- The iQOO 12 reported installed recognition packs for `en-US` and `hi-IN`. An Interpreter request
+  for `en-IN` displayed the unavailable message. The Interpreter now retries with an installed variant
+  of the same language if Android rejects the requested locale. The retry uses the on-device recognizer.
+- Rebuilt and installed the app. With no active network, tapping Speak English displayed Listening
+  on the handset. The owner then confirmed that the microphone worked.
+- The JVM suite ran 445 tests with the same nine pre-existing failures. Both locale-selection tests passed.
+
+### 2026-12-03: T-079 Standalone offline playback
+
+- Added local ONNX playback for Odia, Bengali, Hindi, Telugu, Tamil, Kannada, and Indian English
+  using Indic Tiny TTS. The voice installer pins publisher revisions, verifies model checksums, and
+  stages the packs in MyAssistant's private storage. Model weights are kept out of the repository.
+- Installed the debug build and all seven packs on the iQOO 12. Android reported no active network
+  during the playback checks, and all seven voices synthesized and played their test phrase
+  before and after removing Hear2Read. The JVM suite ran 443 tests with the same nine pre-existing
+  speech-session and offline-answer failures. The new waveform reconstruction test passed.
+  Lint reported zero errors, four warnings, and two hints.
+- Manual check: open Interpreter, select English and Odia, and type “The ticket to Puri costs
+  250 rupees.” Verify that the Odia text appears and is read aloud.
+- The standalone packs provide playback. Language recognition still uses Android's available
+  offline microphone packs. Keep T-079 in progress pending the live five-turn conversation check.
+
+### 2026-12-03: T-079 Odia and Bengali Interpreter
+
+- Added Odia and Bengali to the language picker. Interpreter text uses the installed Gemma model.
+  Capture uses Android's on-device recognizer for the selected language, and playback selects
+  an installed offline voice for the translation language. Missing speech support leaves the
+  keyboard and on-screen translation available.
+- The iQOO 12 translated a Puri ticket-price example in both directions between English and Odia,
+  and produced Bengali script for a station question. The Android recognizer did not offer offline
+  Odia, Bengali, or Telugu capture. It reported English capture installed. The Hindi pack
+  download timed out in the requesting app, then Android reported it installed on the next check.
+  The phone had offline English, Hindi, and Telugu playback voices, with none installed for Odia
+  or Bengali. Malayalam did not pass the handset check and was left out of the picker.
+- Built and installed the app and matching test APK. Both handset checks passed on the final
+  build. The English–Odia round trip and Bengali text check also passed while Android reported no
+  active network. The Interpreter screen displayed the Odia translation with the price preserved.
+  The JVM suite ran 442 tests with the same nine speech-session and offline-answer failures as
+  before this update.
+- Manual check: in airplane mode choose English and Odia, then type “The ticket to Puri costs
+  250 rupees.” Verify the Odia text preserves Puri and the price.
+- UNVERIFIED: live on-device speech and audible playback for the supported languages. Keep T-079
+  in progress pending the five-turn conversation check.
 
 ### 2026-12-02: Full Updates package handset verification
 

@@ -62,7 +62,8 @@ internal class OfflineAnswer(
 
     suspend fun answer(ctx: SkillContext, question: Utterance): AssistantResponse {
         if (question.raw.length > 1_200) return AssistantResponse("Try a shorter question.")
-        val need = KnowledgeNeed.detect(question.text)
+        val hasHistory = recent.isNotEmpty()
+        val need = KnowledgeNeed.detect(question.text, hasHistory = hasHistory)
         if (need == KnowledgeNeed.LIVE && lookupsEnabled()) return lookup(ctx, question)
 
         val name = runCatching { assistantName().trim() }.getOrDefault("").ifEmpty { "MyAssistant" }
@@ -73,7 +74,14 @@ internal class OfflineAnswer(
 
         val prompt = buildDialoguePrompt(name, nowStamp, city, memories, reminders, question.raw)
         val result = try {
-            withTimeoutOrNull(25_000) {
+            if (!llm.isLoaded) {
+                val loaded = withTimeoutOrNull(45_000L) {
+                    llm.load()
+                    true
+                }
+                if (loaded != true) return AssistantResponse("The local model took too long to load. Try again.")
+            }
+            withTimeoutOrNull(45_000) {
                 val buffer = StringBuilder()
                 llm.generateStream(prompt, maxTokens = 512).collect { delta ->
                     buffer.append(delta)
@@ -124,19 +132,27 @@ internal class OfflineAnswer(
         reminders: List<String>,
         current: String,
     ): String = buildString {
-        appendLine("System: You are $name, an intelligent, decisive on-device personal AI assistant.")
+        appendLine("System: You are $name, a fast, decisive on-device daily-driver and hands-free assistant.")
         appendLine("Core Rules:")
-        appendLine("1. Give a direct, smart, concrete answer immediately. Do NOT stall with unnecessary clarifying questions when you can answer or search.")
+        appendLine("1. Give a direct, spoken-friendly answer immediately (2-3 crisp sentences unless asked 'in detail'). Do NOT stall with unnecessary clarifying questions.")
         appendLine("2. Never repeat your greeting or self-introduction unless the user explicitly asks who you are.")
-        appendLine("3. Use the Conversation History below to resolve references like 'it', 'that', 'the car', 'them', or follow-up topics.")
-        appendLine("4. If the question needs live web data (news, current prices, market updates, scores, weather, or recent events), reply with ONLY one line: NEED_WEB")
-        appendLine("5. Output clean plain text only—no Markdown stars (**), no JSON, no internal metadata.")
+        appendLine("3. Use User memory, Upcoming reminders, and Conversation History below to resolve references ('it', 'that', 'the car', 'commute', 'home', 'work').")
+        appendLine("4. If asked what you can help with daily or while driving, name real local capabilities: hands-free calls/WhatsApp/SMS drafts, commute & driving mode, saved home/work navigation, reminders, calendar, shopping lists, daily briefings, and custom phrase shortcuts.")
+        appendLine("5. If the question needs live web data (news, current prices, traffic, weather, fuel rates, or recent events), reply with ONLY one line: NEED_WEB")
+        appendLine("6. Output clean plain text only—no Markdown stars (**), no JSON, no internal metadata.")
         appendLine("Context: Today is $nowStamp." + if (city.isNotEmpty()) " User's city: $city." else "")
         if (memories.isNotEmpty()) {
             appendLine("User memory: " + memories.joinToString("; "))
         }
         if (reminders.isNotEmpty()) {
             appendLine("Upcoming reminders: " + reminders.joinToString("; "))
+        }
+        if (recent.isNotEmpty()) {
+            appendLine("Recent conversation:")
+            recent.takeLast(10).forEach { turn ->
+                appendLine("User: ${turn.user}")
+                appendLine("Assistant: ${turn.assistant.take(450)}")
+            }
         }
         appendLine("Answer the current request using this local conversation context:")
         val history = JSONArray()
@@ -158,7 +174,7 @@ internal class OfflineAnswer(
     }
 
     private companion object {
-        const val MAX_CONTEXT_TURNS = 10
+        const val MAX_CONTEXT_TURNS = 14
         val hedged = Regex(
             """^\s*(?:i['’]m not (?:sure|certain)|i (?:am not (?:sure|certain)|don['’]t know)|as of my (?:last )?(?:knowledge|training))\b""",
             RegexOption.IGNORE_CASE,
@@ -173,16 +189,18 @@ internal enum class KnowledgeNeed {
     companion object {
         private val creative = Regex("""^(?:please )?(?:write|compose|draft|rewrite|imagine|brainstorm|help me plan|plan)\b""")
         private val live = Regex(
-            """\b(?:right now|currently open|open now|live scores?|stock price|share price|market news|stock market|nifty|sensex|flight status|traffic right now|cost of (?:the|that|a)|price of (?:the|that|a)|current (?:price|cost|weather|exchange rate|score|president|prime minister|ceo)|latest (?:news|scores?|results?|update|price|version)|today['’]?s (?:news|weather|scores?|price|exchange rate|market)|(?:news|market|price|scores?|weather|traffic)\b.*\btoday\b|who is the (?:president|prime minister|ceo) of|what happened today)\b""",
+            """\b(?:right now|currently open|open now|open until|live scores?|stock price|share price|fuel price|petrol price|diesel price|market news|stock market|nifty|sensex|flight status|train status|bus timings?|traffic right now|road closure|is it raining|weather forecast|cost of (?:the|that|a)|price of (?:the|that|a)|current (?:price|cost|weather|exchange rate|score|president|prime minister|ceo)|latest (?:news|scores?|results?|update|price|version)|today['’]?s (?:news|weather|scores?|price|exchange rate|market)|(?:news|market|price|scores?|weather|traffic)\b.*\btoday\b|who is the (?:president|prime minister|ceo) of|what happened today)\b""",
             RegexOption.IGNORE_CASE,
         )
         private val check = Regex(
             """\b(?:near me|nearby|opening hours|ticket prices?|cost of living|release date)\b""",
             RegexOption.IGNORE_CASE,
         )
+        private val contextPronoun = Regex("""\b(?:it|that|this|those|these|they|them|he|she|above|earlier|previous)\b""", RegexOption.IGNORE_CASE)
 
-        fun detect(normalizedQuestion: String): KnowledgeNeed = when {
+        fun detect(normalizedQuestion: String, hasHistory: Boolean = false): KnowledgeNeed = when {
             creative.containsMatchIn(normalizedQuestion) -> LOCAL
+            hasHistory && contextPronoun.containsMatchIn(normalizedQuestion) && !normalizedQuestion.contains("right now") -> LOCAL
             live.containsMatchIn(normalizedQuestion) -> LIVE
             check.containsMatchIn(normalizedQuestion) -> CHECK
             else -> LOCAL

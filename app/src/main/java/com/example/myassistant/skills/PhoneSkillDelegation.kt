@@ -7,24 +7,29 @@ import com.example.myassistant.core.Utterance
 
 /** Internal examples teach the model how each existing Android adapter accepts input. */
 private val commandForms = mapOf(
+    "activity_patterns" to "show my activity patterns",
     "alarm" to "set an alarm for 7 am",
-    "briefing" to "plan my day / plan tomorrow / daily briefing",
+    "briefing" to "plan my day / plan tomorrow / daily briefing / daily briefing with weather",
     "calculator" to "calculate 18 times 4",
     "call" to "call NAME",
     "capability" to "find contact NAME / what permissions do you have",
     "capture" to "note TEXT and remind me to TASK at TIME",
     "clipboard_summarize" to "summarize clipboard",
-    "device" to "open APP / turn on flashlight / turn off flashlight / mute media volume / volume up / volume down",
+    "create_calendar_event" to "what is on my calendar today / what is on my calendar tomorrow / add event TITLE at TIME",
+    "device" to "open APP / turn on flashlight / turn off flashlight / mute media volume / unmute / volume up / volume down",
+    "ir_remote" to "open ir remote / turn off the tv / mute tv / tv volume up / turn on ac / fan speed up / sweep tv",
     "list" to "what do I still need to buy / check off ITEM on my shopping list / add ITEM to my LIST list / read my LIST list / remove ITEM from my LIST list / clear my LIST list",
-    "media" to "play SONG / pause music / next track",
+    "media" to "play SONG / pause music / next track / previous track",
     "memory" to "remember that FACT / what do you remember about me",
-    "navigate" to "navigate to PLACE",
+    "navigate" to "navigate to PLACE / drive home / drive to PLACE",
     "note" to "note TEXT / read my notes",
     "notifications" to "read my notifications",
     "personal_search" to "search my notes for TOPIC",
     "reminder" to "remind me to TASK at TIME",
-    "routine" to "focus mode for DURATION / start my commute / good night / save my home address as ADDRESS",
+    "reminder_status" to "show my reminders for today / what reminders do I have tomorrow",
+    "routine" to "focus mode for DURATION / start my commute / commute home / driving mode / start my day / good night / save my home address as ADDRESS",
     "sms" to "text NAME saying BODY",
+    "time_date" to "what time is it / what is today's date",
     "timer" to "set a timer for DURATION",
     "undo" to "undo my last action",
     "unit_convert" to "convert AMOUNT UNIT to UNIT",
@@ -35,6 +40,15 @@ private val commandForms = mapOf(
     "write_assist" to "rewrite this politely TEXT / draft a message saying TEXT / clean up my last note",
 )
 
+private val dailyDriverKeywords = setOf(
+    "drive", "driving", "car", "commute", "home", "work", "office", "directions", "map", "maps",
+    "morning", "evening", "night", "day", "schedule", "calendar", "meeting", "agenda", "time",
+    "date", "groceries", "shopping", "buy", "list", "call", "dial", "message", "text", "whatsapp",
+    "play", "music", "song", "pause", "skip", "next", "weather", "volume", "mute", "flashlight",
+    "battery", "alarm", "wake", "reminder", "reminders", "remember", "notifications", "eta",
+    "tv", "television", "ac", "fan", "projector", "remote", "ir", "infrared", "flipper", "channel",
+)
+
 internal fun phoneSkillDelegation(skills: List<Skill>): LocalTool<Pair<Skill, String>> {
     val available = skills.filter { it.id in commandForms }.associateBy { it.id }
     val forms = available.keys.joinToString("\n") { "$it: ${commandForms.getValue(it)}" }
@@ -42,6 +56,7 @@ internal fun phoneSkillDelegation(skills: List<Skill>): LocalTool<Pair<Skill, St
         name = "phone_skill",
         description = "Interpret the user's meaning. Pick a skill and translate the request into one command it accepts. Preserve names, quantities and message text. Never invent details. Available forms:\n$forms",
         slots = mapOf("skill" to false, "command" to false),
+        keywords = dailyDriverKeywords,
         example = """I'm in the grocery aisle, anything left to pick up? → {"intent":"phone_skill","skill":"list","command":"what do I still need to buy"}""",
         decode = { json ->
             val command = json.getString("command").trim()
@@ -53,8 +68,12 @@ internal fun phoneSkillDelegation(skills: List<Skill>): LocalTool<Pair<Skill, St
             val input = Utterance(command)
             val match = skill.match(input)
             if (match == null) null else {
-                val readOnly = skill.id == "briefing" && match.slots["weather"] != "true" ||
-                    skill.id == "list" && match.slots["op"] in setOf("read", "remaining")
+                val readOnly = skill.id == "time_date" ||
+                    skill.id == "reminder_status" ||
+                    skill.id == "activity_patterns" ||
+                    (skill.id == "create_calendar_event" && match.slots.containsKey("agenda")) ||
+                    (skill.id == "briefing" && match.slots["weather"] != "true") ||
+                    (skill.id == "list" && match.slots["op"] in setOf("read", "remaining"))
                 if (readOnly) skill.run(ctx, input, match)
                 else AssistantResponse("Did you mean: $command?", pending = Confirm(onYes = { skill.run(ctx, input, match) }))
             }

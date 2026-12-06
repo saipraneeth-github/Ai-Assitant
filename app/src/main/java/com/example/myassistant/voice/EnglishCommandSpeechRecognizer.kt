@@ -19,7 +19,10 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
 /** Uses the installed Moonshine English model for voice commands on the phone. */
-internal class EnglishCommandSpeechRecognizer(context: Context) {
+internal class EnglishCommandSpeechRecognizer(
+    context: Context,
+    private val recoverTranscript: suspend (FloatArray) -> String? = { null },
+) {
     private val directory = context.filesDir.resolve("wake-word/command-en")
     private val microphone = CommandAudioCapture(context)
 
@@ -37,7 +40,7 @@ internal class EnglishCommandSpeechRecognizer(context: Context) {
                 Log.i("MyAssistant", "command_capture backend=local status=no_speech")
                 return@withContext SttResult.Failure(SttFailure.NO_MATCH)
             }
-            val text = withModel(directory) { it.transcribe(audio) }
+            val text = decodeCommand(audio).ifBlank { recoverTranscript(audio).orEmpty() }
             Log.i("MyAssistant", "command_capture backend=local status=result usable=${text.isNotBlank()}")
             if (text.isBlank()) SttResult.Failure(SttFailure.NO_MATCH) else SttResult.Text(text)
         } catch (e: CancellationException) {
@@ -50,6 +53,18 @@ internal class EnglishCommandSpeechRecognizer(context: Context) {
         } catch (_: LinkageError) {
             SttResult.Failure(SttFailure.UNAVAILABLE)
         }
+    }
+
+    private suspend fun decodeCommand(audio: FloatArray): String = try {
+        withModel(directory) { it.transcribe(audio) }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w("MyAssistant", "command_decode failed type=${e.javaClass.simpleName}")
+        ""
+    } catch (_: LinkageError) {
+        Log.w("MyAssistant", "command_decode native runtime unavailable")
+        ""
     }
 
     internal suspend fun transcribe(samples: FloatArray): String = withContext(Dispatchers.IO) {
@@ -79,11 +94,7 @@ internal class EnglishCommandSpeechRecognizer(context: Context) {
         private val tokens: Array<String>,
     ) {
         suspend fun transcribe(samples: FloatArray): String {
-            val peak = samples.maxOfOrNull { abs(it) } ?: return ""
-            if (peak == 0f) return ""
-            val gain = (0.25f / peak).coerceIn(1f, 5f)
-            val waveform = FloatArray(maxOf(samples.size, 8_000))
-            for (index in samples.indices) waveform[index] = samples[index] * gain
+            val waveform = normalizeMoonshineWaveform(samples) ?: return ""
             val first = recognize(waveform)
             if (first.isNotBlank()) return first
             val padding = 1_600
@@ -105,16 +116,21 @@ internal class EnglishCommandSpeechRecognizer(context: Context) {
             val ids = LongArray(MAX_TOKENS)
             ids[0] = START_TOKEN.toLong()
             val text = StringBuilder()
+            var lastToken = -1
+            var repeatCount = 0
             for (length in 1 until ids.size) {
                 currentCoroutineContext().ensureActive()
                 val token = nextToken(encoded, ids, length)
-                if (token == END_TOKEN) return text.toString().replace('\u2581', ' ').trim()
+                if (token == END_TOKEN) break
                 val piece = tokens.getOrNull(token).orEmpty()
-                if (piece.isEmpty() || piece.startsWith("<")) return ""
+                if (piece.isEmpty() || piece.startsWith("<")) break
+                repeatCount = if (token == lastToken) repeatCount + 1 else 1
+                lastToken = token
+                if (repeatCount >= 4) return ""
                 ids[length] = token.toLong()
                 text.append(piece)
             }
-            return ""
+            return text.toString().replace('\u2581', ' ').trim()
         }
 
         private fun nextToken(encoded: OnnxTensor, ids: LongArray, length: Int): Int =
@@ -141,4 +157,27 @@ internal class EnglishCommandSpeechRecognizer(context: Context) {
         const val END_TOKEN = 2
         const val MAX_TOKENS = 48
     }
+}
+
+// Moonshine recommends 6.5 tokens per second to limit generated text on short recordings.
+// Keep enough room for multi-token words in very short commands.
+internal fun moonshineTokenLimit(samples: Int, maximum: Int): Int =
+    (samples * 6.5 / 16_000).toInt().coerceIn(8, maximum)
+
+/**
+ * RMS-based gain with peak soft-clamping so a brief mic pop does not prevent quiet speech
+ * from being amplified for Moonshine ONNX.
+ */
+internal fun normalizeMoonshineWaveform(samples: FloatArray): FloatArray? {
+    val peak = samples.maxOfOrNull { abs(it) } ?: return null
+    if (peak == 0f) return null
+    var sumSq = 0.0
+    for (s in samples) sumSq += (s * s).toDouble()
+    val rms = kotlin.math.sqrt(sumSq / samples.size).toFloat()
+    val gain = maxOf(0.25f / peak, if (rms > 1e-4f) 0.06f / rms else 1f).coerceIn(1f, 8f)
+    val waveform = FloatArray(maxOf(samples.size, 8_000))
+    for (i in samples.indices) {
+        waveform[i] = (samples[i] * gain).coerceIn(-0.98f, 0.98f)
+    }
+    return waveform
 }

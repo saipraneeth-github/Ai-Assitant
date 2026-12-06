@@ -148,12 +148,23 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     val modelStatus by viewModel.modelStatus.collectAsState()
     val homeCity by viewModel.homeCity.collectAsState()
     val idleTimeoutMs by viewModel.idleTimeoutMs.collectAsState()
+    val unlockModelRam by viewModel.unlockModelRam.collectAsState()
+    val continuousVoiceChat by viewModel.continuousVoiceChat.collectAsState()
     val preferredMusicApp by viewModel.preferredMusicApp.collectAsState()
 
     var activeTab by rememberSaveable { mutableStateOf(AssistantTab.HOME) }
     var showVoiceSettings by rememberSaveable { mutableStateOf(false) }
     var showInterpreter by rememberSaveable { mutableStateOf(false) }
     var showMemory by rememberSaveable { mutableStateOf(false) }
+    var showIrRemote by rememberSaveable { mutableStateOf(false) }
+    var irSweepCategory by rememberSaveable { mutableStateOf<String?>(null) }
+    val openIrEvent by viewModel.openIrRemoteEvent.collectAsState()
+    LaunchedEffect(openIrEvent) {
+        val req = openIrEvent ?: return@LaunchedEffect
+        irSweepCategory = req.takeUnless { it == "__OPEN__" }
+        showIrRemote = true
+        viewModel.consumeOpenIrRemoteEvent()
+    }
     if (showVoiceSettings) {
         VoiceSettingsScreen(viewModel) { showVoiceSettings = false }
         return
@@ -164,6 +175,13 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     }
     if (showMemory) {
         MemoryScreen(viewModel) { showMemory = false }
+        return
+    }
+    if (showIrRemote) {
+        IrRemoteScreen(viewModel, initialSweepCategory = irSweepCategory) {
+            showIrRemote = false
+            irSweepCategory = null
+        }
         return
     }
 
@@ -187,6 +205,10 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                 showNewChat = activeTab == AssistantTab.HOME && transcript.isNotEmpty(),
                 onNewChat = viewModel::startNewChat,
                 onOpenInterpreter = { showInterpreter = true },
+                onOpenIrRemote = {
+                    irSweepCategory = null
+                    showIrRemote = true
+                },
             )
         },
         bottomBar = { PrototypeNavigation(activeTab) { activeTab = it } },
@@ -236,6 +258,10 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                     onInternetLookupsChange = viewModel::setInternetLookups,
                     homeCity = homeCity,
                     idleTimeoutMs = idleTimeoutMs,
+                    unlockModelRam = unlockModelRam,
+                    onUnlockModelRamChange = viewModel::setUnlockModelRam,
+                    continuousVoiceChat = continuousVoiceChat,
+                    onContinuousVoiceChatChange = viewModel::setContinuousVoiceChat,
                     speechRate = speechPreferences.rate,
                     onSpeechRateChange = viewModel::setSpeechRate,
                     onSaveHomeCity = viewModel::setHomeCity,
@@ -247,12 +273,18 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                     preferredMusicApp = preferredMusicApp,
                     onPreferredMusicAppChange = viewModel::setPreferredMusicApp,
                     onOpenMemory = { showMemory = true },
+                    onOpenIrRemote = {
+                        irSweepCategory = null
+                        showIrRemote = true
+                    },
                 )
                 AssistantTab.MODEL -> ModelTabContent(
                     viewModel = viewModel,
                     state = state,
                     permissionActive = permission != null,
                     modelStatus = modelStatus,
+                    unlockModelRam = unlockModelRam,
+                    onUnlockModelRamChange = viewModel::setUnlockModelRam,
                 )
             }
         }
@@ -319,6 +351,7 @@ private fun AssistantTopBar(
     showNewChat: Boolean,
     onNewChat: () -> Unit,
     onOpenInterpreter: () -> Unit = {},
+    onOpenIrRemote: () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val brandBrush = remember {
@@ -385,6 +418,26 @@ private fun AssistantTopBar(
                                 color = colors.onPrimaryContainer,
                             )
                         }
+                    }
+                }
+                Surface(
+                    onClick = onOpenIrRemote,
+                    shape = CircleShape,
+                    color = colors.surfaceVariant,
+                    border = BorderStroke(1.dp, colors.outlineVariant),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        AssistantGlyph(AssistantIcon.REMOTE, Modifier.size(14.dp), colors.primary)
+                        Text(
+                            text = "IR",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface,
+                        )
                     }
                 }
                 Surface(
@@ -1392,6 +1445,10 @@ private fun SettingsTabContent(
     onInternetLookupsChange: (InternetLookups) -> Unit,
     homeCity: String,
     idleTimeoutMs: Long,
+    unlockModelRam: Boolean,
+    onUnlockModelRamChange: (Boolean) -> Unit,
+    continuousVoiceChat: Boolean,
+    onContinuousVoiceChatChange: (Boolean) -> Unit,
     speechRate: Float,
     onSpeechRateChange: (Float) -> Unit,
     onSaveHomeCity: (String) -> Unit,
@@ -1403,6 +1460,7 @@ private fun SettingsTabContent(
     preferredMusicApp: String = "",
     onPreferredMusicAppChange: (String) -> Unit = {},
     onOpenMemory: () -> Unit = {},
+    onOpenIrRemote: () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
@@ -1626,6 +1684,12 @@ private fun SettingsTabContent(
                 enabled = voiceSettingsEnabled,
                 onClick = onVoiceSettings,
             )
+            SettingsNavigationRow(
+                title = "IR Blaster & Flipper .ir Lab",
+                subtitle = "Universal remote, auto-sweep scanner, and .ir file importer",
+                enabled = true,
+                onClick = onOpenIrRemote,
+            )
         }
 
         PrototypeCard {
@@ -1665,11 +1729,48 @@ private fun SettingsTabContent(
             ) {
                 timeoutOptions.forEach { (label, ms) ->
                     FilterChip(
-                        selected = idleTimeoutMs == ms,
+                        selected = !unlockModelRam && idleTimeoutMs == ms,
+                        enabled = !unlockModelRam,
                         onClick = { onIdleTimeoutChange(ms) },
                         label = { Text(label, fontSize = 12.sp) },
                     )
                 }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text("Unlock model RAM limit", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        "Keep Gemma loaded in RAM across apps without background/idle eviction.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+                androidx.compose.material3.Switch(
+                    checked = unlockModelRam,
+                    onCheckedChange = onUnlockModelRamChange,
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text("Continuous Voice Chat", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        "Keep listening after replies so you can have multi-turn voice chats.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+                androidx.compose.material3.Switch(
+                    checked = continuousVoiceChat,
+                    onCheckedChange = onContinuousVoiceChatChange,
+                )
             }
         }
 
@@ -1812,11 +1913,14 @@ private fun ModelTabContent(
     state: AssistantState,
     permissionActive: Boolean,
     modelStatus: List<ModelStatus>,
+    unlockModelRam: Boolean,
+    onUnlockModelRamChange: (Boolean) -> Unit,
 ) {
     val run by viewModel.modelRun.collectAsState()
     var prompt by remember { mutableStateOf("") }
     var loaded by remember { mutableStateOf(viewModel.isModelLoaded) }
     var memory by remember { mutableLongStateOf(0L) }
+    val totalRamMiB = remember { viewModel.deviceTotalRamMiB() }
     val colors = MaterialTheme.colorScheme
     LaunchedEffect(viewModel) {
         while (true) {
@@ -1840,8 +1944,8 @@ private fun ModelTabContent(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Gemma-4-E2B-it", style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
-                    Text("LiteRT-LM 0.18.0 · CPU Backend", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    Text(viewModel.activeModelId.uppercase(), style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
+                    Text("LiteRT-LM 0.18.0 · 8K/4K Context · RAM ${if (unlockModelRam) "Unlocked" else "Auto-trim"}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 }
                 val ink = if (loaded) colors.secondary else colors.onSurfaceVariant
                 Surface(
@@ -1867,14 +1971,38 @@ private fun ModelTabContent(
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("App Memory (PSS)", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                    Text("$memory MiB", style = MaterialTheme.typography.bodySmall, fontFamily = PrototypeMono, fontWeight = FontWeight.SemiBold)
+                    Text("App Memory (PSS / Device RAM)", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                    Text(
+                        "$memory MiB / ${String.format(Locale.ROOT, "%.1f", totalRamMiB / 1024f)} GiB",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = PrototypeMono,
+                        fontWeight = FontWeight.SemiBold,
+                    )
                 }
                 LinearProgressIndicator(
-                    progress = { (memory / 2_400f).coerceIn(0f, 1f) },
+                    progress = { (memory.toFloat() / totalRamMiB.toFloat()).coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth().height(7.dp).clip(CircleShape),
                     color = colors.primary,
                     trackColor = colors.surfaceVariant,
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text("Unlock RAM Limit", style = MaterialTheme.typography.labelLarge)
+                    Text(
+                        "Disable Android trim/idle unload so local models stay hot in RAM.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+                androidx.compose.material3.Switch(
+                    checked = unlockModelRam,
+                    onCheckedChange = onUnlockModelRamChange,
                 )
             }
 
@@ -1882,6 +2010,7 @@ private fun ModelTabContent(
 
             Text("MODEL BUNDLES", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
             modelStatus.forEach { status ->
+                val isSelected = status.info.id == viewModel.activeModelId
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1896,15 +2025,31 @@ private fun ModelTabContent(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    val statusBg = if (status.installed) colors.secondaryContainer else colors.surfaceVariant
-                    val statusFg = if (status.installed) colors.onSecondaryContainer else colors.onSurfaceVariant
-                    Surface(shape = RoundedCornerShape(8.dp), color = statusBg) {
-                        Text(
-                            text = if (status.installed) "Installed" else "Missing",
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = statusFg,
-                        )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (status.installed && !isSelected) {
+                            OutlinedButton(
+                                onClick = { viewModel.switchModel(status.info) },
+                                enabled = !run.running && state == AssistantState.IDLE,
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            ) {
+                                Text("Use", fontSize = 11.sp)
+                            }
+                        }
+                        val statusBg = if (status.installed) colors.secondaryContainer else colors.surfaceVariant
+                        val statusFg = if (status.installed) colors.onSecondaryContainer else colors.onSurfaceVariant
+                        Surface(shape = RoundedCornerShape(8.dp), color = statusBg) {
+                            Text(
+                                text = when {
+                                    isSelected && status.installed -> "Active"
+                                    status.installed -> "Installed"
+                                    else -> "Missing"
+                                },
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = statusFg,
+                            )
+                        }
                     }
                 }
             }
@@ -1927,13 +2072,24 @@ private fun ModelTabContent(
                 ) {
                     Text("Refresh", fontSize = 12.sp)
                 }
-                OutlinedButton(
-                    onClick = viewModel::unloadDebugModel,
-                    enabled = !run.running && state == AssistantState.IDLE && !permissionActive,
-                    modifier = Modifier.weight(1f).heightIn(min = 44.dp),
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Text("Release Model", fontSize = 12.sp)
+                if (!loaded) {
+                    Button(
+                        onClick = viewModel::loadActiveModel,
+                        enabled = !run.running && state == AssistantState.IDLE && !permissionActive,
+                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text("Load Model", fontSize = 12.sp)
+                    }
+                } else {
+                    OutlinedButton(
+                        onClick = viewModel::unloadDebugModel,
+                        enabled = !run.running && state == AssistantState.IDLE && !permissionActive,
+                        modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text("Release Model", fontSize = 12.sp)
+                    }
                 }
             }
         }

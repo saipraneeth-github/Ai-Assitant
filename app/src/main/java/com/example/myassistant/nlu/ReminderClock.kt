@@ -27,15 +27,34 @@ internal data class ReminderClock(
     companion object {
         private val words = listOf("one", "two", "three", "four", "five", "six", "seven", "eight",
             "nine", "ten", "eleven", "twelve")
+        private val spacedPeriod = Regex("""\b([ap])\s*\.?\s*m\b\.?""", RegexOption.IGNORE_CASE)
+        private val dayPartMorning = Regex("""\b(?:in the morning|early morning|morning)\b""", RegexOption.IGNORE_CASE)
+        private val dayPartEvening = Regex("""\b(?:in the afternoon|in the evening|at night|afternoon|evening|tonight|night)\b""", RegexOption.IGNORE_CASE)
         private val clock = Regex(
             """(?:(today|tomorrow) )?(?:at )?(\d{1,2}|${words.joinToString("|")})(?::(\d{2}))? ?(am|pm)?(?: (today|tomorrow))?""",
         )
         private val named = Regex("""(?:(today|tomorrow) )?(?:at )?(noon|midnight)(?: (today|tomorrow))?""")
         private val trailingTime = Regex("""^remind me to (.+?) ((?:(?:today|tomorrow) )?at .+)$""")
         private val leadingTime = Regex("""^remind me ((?:(?:today|tomorrow) )?at .+?) to (.+)$""")
-        private val spacedPeriod = Regex("""\b([ap])\s+m\b""")
 
-        fun normalizePeriod(text: String): String = spacedPeriod.replace(text, "$1m")
+        fun normalizePeriod(text: String): String {
+            var s = spacedPeriod.replace(text.trim().lowercase()) { "${it.groupValues[1].lowercase()}m" }
+            s = s.replace(dayPartMorning, "am")
+            s = s.replace(dayPartEvening, "pm")
+            return s.replace(Regex("""\s+"""), " ").trim()
+        }
+
+        /** Extracts an explicit "am" or "pm" from short or conversational replies ("p.m.", "in the evening", "7 pm"). */
+        fun extractPeriod(text: String): String? {
+            val normalized = normalizePeriod(text)
+            val hasAm = Regex("""\bam\b|\d+\s*am\b""").containsMatchIn(normalized)
+            val hasPm = Regex("""\bpm\b|\d+\s*pm\b""").containsMatchIn(normalized)
+            return when {
+                hasAm && !hasPm -> "am"
+                hasPm && !hasAm -> "pm"
+                else -> null
+            }
+        }
 
         fun parse(text: String): ReminderClock? {
             val normalized = normalizePeriod(text)

@@ -53,12 +53,17 @@ import com.example.myassistant.skills.WhatsAppSkill
 import com.example.myassistant.skills.WriteAssistSkill
 import com.example.myassistant.skills.additionalAssistantTools
 import com.example.myassistant.skills.looksLikeCapture
-import com.example.myassistant.voice.AndroidSttEngine
+import com.example.myassistant.core.VoiceStateMachine
 import com.example.myassistant.voice.EnglishCommandSpeechRecognizer
 import com.example.myassistant.service.VoiceForegroundService
 import com.example.myassistant.voice.AndroidTtsEngine
+import com.example.myassistant.voice.AudioCaptureManager
+import com.example.myassistant.voice.EmergencyAndroidSttFallback
 import com.example.myassistant.voice.IndicSpeechRecognizer
 import com.example.myassistant.voice.IndicVoiceEngine
+import com.example.myassistant.voice.OfflineAsrEngine
+import com.example.myassistant.voice.OnnxSileroVadScorer
+import com.example.myassistant.voice.UnifiedSpeechEngine
 import com.example.myassistant.voice.AudioSessionManager
 import com.example.myassistant.web.BraveSearch
 import com.example.myassistant.web.ConnectivityChecker
@@ -101,17 +106,54 @@ class AppContainer(application: Context) {
 
     val database: AppDatabase = AppDatabase.get(appContext)
     internal var openDueReminder: ((com.example.myassistant.data.ReminderEntity) -> Boolean)? = null
+    internal var onOpenIrRemote: ((String?) -> Unit)? = null
+    val irHardware: com.example.myassistant.ir.IrHardware = com.example.myassistant.ir.AndroidIrTransmitter(appContext)
+    val irRemoteStore = com.example.myassistant.ir.IrRemoteStore(appContext.filesDir.resolve("ir_remotes"))
     internal val toolPolicyStore: ToolPolicyStore = ToolPolicyStore(database.toolPolicyDao())
     private fun guarded(skill: Skill): Skill = PolicyEnforcedSkill(skill, toolPolicyStore)
     val settings: SettingsStore = SettingsStore(appContext)
+    private val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .build()
+    private val connectivity = ConnectivityChecker(appContext)
     internal val indicSpeechRecognition = IndicSpeechRecognizer(appContext)
-    internal val englishCommandSpeechRecognition = EnglishCommandSpeechRecognizer(appContext)
-    val stt: AndroidSttEngine = AndroidSttEngine(appContext, localSpeech = { locale, onRms ->
-        val language = locale.language
-        if (indicSpeechRecognition.isInstalled(language)) indicSpeechRecognition.listen(language, onRms) else null
-    }, englishCommandSpeech = englishCommandSpeechRecognition::listen,
-        stitchDictation = { settings.speechPreferences.first().stitchDictation }) { settings.speechPreferences.first().locale() }
-    internal val voicePlayback = AndroidTtsEngine(appContext) { settings.speechPreferences.first() }
+    private val offlineSpeech = OfflineAsrEngine(appContext.filesDir)
+    internal val englishCommandSpeechRecognition = EnglishCommandSpeechRecognizer(
+        appContext,
+        recoverTranscript = offlineSpeech::recoverEnglishCommand,
+    )
+    private val assistantSpeech = com.example.myassistant.voice.AndroidSttEngine(
+        context = appContext,
+        localSpeech = { locale, onRms ->
+            val language = locale.language
+            if (indicSpeechRecognition.isInstalled(language)) indicSpeechRecognition.listen(language, onRms) else null
+        },
+        englishCommandSpeech = englishCommandSpeechRecognition::listen,
+        stitchDictation = { settings.speechPreferences.first().stitchDictation },
+        speechLocale = { settings.speechPreferences.first().locale() },
+        isOnline = connectivity::isOnline,
+    )
+    val stt = UnifiedSpeechEngine(
+        context = appContext,
+        stateMachine = VoiceStateMachine(),
+        audioCapture = AudioCaptureManager(appContext),
+        vadFactory = { OnnxSileroVadScorer.openOrFallback(appContext.filesDir, appContext.assets) },
+        tier1Client = null, // The app's microphone input stays on-device.
+        tier2Offline = offlineSpeech,
+        tier3Fallback = EmergencyAndroidSttFallback(appContext, isOnline = connectivity::isOnline),
+        isOnline = connectivity::isOnline,
+        speechLocale = { settings.speechPreferences.first().locale() },
+        onStartForegroundMic = { VoiceForegroundService.ensureStarted(appContext) },
+        onStopForegroundMic = { VoiceForegroundService.stopIfRunning(appContext) },
+    )
+    internal val voicePlayback = AndroidTtsEngine(
+        appContext,
+        speechPreferences = { settings.speechPreferences.first() },
+        onPlaybackStart = stt::onTtsStart,
+        onPlaybackEnd = { stt.onTtsComplete() },
+    )
     internal val indicVoicePlayback = IndicVoiceEngine(appContext.filesDir.resolve("voices"))
     val tts: TtsEngine = voicePlayback
 
@@ -132,20 +174,15 @@ class AppContainer(application: Context) {
         modelsDir = ModelManager.modelsDirFor(appContext),
         idleTimeout = settings.idleTimeoutMs,
         internalModelsDir = File(appContext.filesDir, "models"),
+        unlockRamRestriction = settings.unlockModelRam,
     )
 
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
-        .followRedirects(false)
-        .build()
     private val weatherClient = OpenMeteoClient(httpClient)
     private val contactResolver = ContactResolver(appContext)
     private val timerSkill = TimerSkill()
     private val reminderSkill = ReminderSkill(database)
     private val audioSession = AudioSessionManager(appContext)
     private val searchProvider = GeminiGroundedSearch(httpClient)
-    private val connectivity = ConnectivityChecker(appContext)
     private val searchCache = SearchCache()
     private val notesSkill = NotesSkill(database)
     private val smsSkill = SmsSkill(contactResolver)
@@ -265,6 +302,8 @@ class AppContainer(application: Context) {
 
     // Order matters: specific skills before the web catch-all (ARCHITECTURE §7).
     val skills: List<Skill> = listOf(
+        guarded(com.example.myassistant.skills.IrSkill(irHardware, irRemoteStore) { sweepCat -> onOpenIrRemote?.invoke(sweepCat) }),
+        guarded(com.example.myassistant.skills.TimeDateSkill()),
         guarded(com.example.myassistant.skills.ReminderStatusSkill(database.reminderDao())),
         guarded(CapabilitySkill(contactResolver)),
         guarded(com.example.myassistant.skills.ActivityPatternsSkill({ database.actionLogDao().latest(256) })),
@@ -345,7 +384,10 @@ class AppContainer(application: Context) {
             }
         },
     )
-    val orchestrator = Orchestrator(stt, tts, router, skillContext, scope, audioSession).also { orch ->
+    val orchestrator = Orchestrator(
+        assistantSpeech, tts, router, skillContext, scope, audioSession,
+        continuousVoice = { settings.continuousVoiceChat.first() },
+    ).also { orch ->
         orch.onVoicePhase = VoiceForegroundService::transitionTo
         streamSink = orch::updateStreamingResponse
     }

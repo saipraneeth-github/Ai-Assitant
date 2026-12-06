@@ -8,6 +8,31 @@ Rule: do tasks in ID order within a phase. A task needs its `Deps` done.
 > (see docs/PROGRESS.md). The owner must still run the Gradle commands in AGENTS.md on their machine
 > and the one-line manual phone test before treating a task as fully Done.
 
+## Reliability overhaul
+
+### [~] Phase 1 · Shared speech recognition
+Verify the bundled Silero detector, foreground capture and local decoding on the phone.
+The app runs speech recognition on-device. Live microphone verification still covers
+multilingual accuracy, model availability, interruption, and recovery.
+
+### [~] T-088a Speech capture and offline recovery audit
+Accept: notification Stop releases the active microphone, English command recovery reuses the
+recording, and Android on-device recognition remains available with Wi-Fi enabled.
+
+- [x] Run JVM regression tests and the I2220 microphone and speech fixture checks.
+- [ ] Tap the Assistant mic, stop capture from its notification, and tap the mic again.
+  Repeat in AI Chat and verify a spoken command in airplane mode.
+
+### [~] T-088 Command execution, correction memory and voice reliability
+Accept: the six reported WhatsApp and notification phrases route correctly through production
+skills. Group drafts use the recipient picker after approval. Exact phrase corrections replay
+through normal policies. Capture modes, route cleanup and failure reporting pass automated tests.
+The full feature inventory and live headset verification are tracked in
+[FUNCTIONALITY_MATRIX.md](FUNCTIONALITY_MATRIX.md).
+AI Chat follow-up phone check: in English (India) and Dictation mode, tap the mic and
+say a sentence in two parts with a short pause. Both parts should appear in one chat message.
+On a missed capture, the chat should show the same retry message that the app speaks.
+
 ## PHASE P0: Skeleton
 
 ### [x] T-001 Project skeleton
@@ -75,6 +100,16 @@ Deps: T-022 · Accept: "add eggs to my shopping list", "what's on my shopping li
 ### [x] T-025 ReminderSkill
 Deps: T-021, T-022 · Files: skills/ReminderSkill.kt, service/ReminderReceiver.kt, service/BootReceiver.kt
 Do: parse "remind me to X at 6 pm / in 20 minutes / tomorrow at 9". Store in Room; schedule with AlarmManager; notification channel "reminders"; re-schedule on boot. Check `canScheduleExactAlarms()`; if false, fall back to an inexact alarm and tell the user. ⚠ verify the exact-alarm rules on Android 14/15.
+
+### [~] T-025a Spoken reminders and replies
+
+Accept “set a reminder for [task] in five minutes” and ask for a time when omitted.
+At delivery, speak the task and offer Postpone or Close. On Android builds that allow
+the active assistant to capture a brief background reply, accept voice after the announcement.
+The notification's Speak reply opens the reply screen, where the user can speak or type a
+new time. Check locked and unlocked delivery, rescheduling, and permission denial on the handset.
+Ask for the task before saving a time-only reminder. Handle reminder history questions without
+creating an alarm, reminder, or note. Rearm valid pending reminders after package replacement.
 Accept: "remind me in 2 minutes to stretch" fires a notification with the text, even after the app is closed.
 
 ### [x] T-026 WeatherSkill
@@ -107,6 +142,14 @@ Accept: confirm yes → call placed without tapping Dial; no → cancelled; unkn
 ### [x] T-032 SmsSkill
 Deps: T-030 · Do: "text NAME saying MSG" or a multi-turn flow ("text Mom" → "What should I say?" → dictation → read back → "Send it or edit?"). The final step opens an `ACTION_SENDTO smsto:` draft. v1 does not send silently (no SEND_SMS).
 Accept: draft opens with the right recipient and body.
+
+### [~] T-032a Confirmed carrier SMS
+
+Say “Send an SMS to [contact] saying [message].” Show and read the exact message and
+recipient, including the last four digits. Confirm before requesting SMS permission or
+submitting to Android's default SMS SIM. “Text [contact] saying [message]” opens a draft.
+Phone acceptance covers confirmation, denial, a device without a default SMS SIM, and delivery
+to a test recipient. WhatsApp notification replies are covered by T-087a.
 
 ### [x] T-033 AudioSessionManager (Bluetooth)
 Deps: T-012 · Files: voice/AudioSessionManager.kt
@@ -289,6 +332,21 @@ On the phone, type “Jot down Buy batteries” and check “Read my notes.” T
 draft and choose “no.” Confirm no calendar app opens. For live web, select Private or Online and
 approve the exact query. T-081 owns persisted policies, the audit log and undo.
 
+### [x] T-085a Harness²-style refinement for on-device tool proposals
+
+On a rule miss, use the current Gemma model to propose a tool call. Probe JSON, allowed tools
+and command arguments without running the tool. On rejection, ask Gemma for one revision
+using the reason category. Only an accepted proposal can go through normal dispatch and
+confirmation. All model calls run in the app through LiteRT-LM.
+
+Accept: a fabricated duration triggers one revision and only the resulting valid duration
+can reach the timer. A revised message still requires confirmation. A valid first response,
+including a decision to decline, uses one generation. On the phone, try “Give me five minutes
+to stretch” with Offline mode selected and an installed Gemma model.
+
+Verified on iQOO 12 with a synthetic invalid first proposal and the installed Gemma model
+generating the valid revision. The test captured the dispatch and created no real timer.
+
 ### [~] T-086 Offline answers and calculator
 
 Accept: “What is 1+1?” answers two without the model or web. “Why does the sky look blue?” gets
@@ -457,13 +515,24 @@ no native binary added. Vision/home control remain owner-scoped.
 
 Evaluate an opt-in wake word locally with an explicit listening indicator and battery test. Enable vision only when Gate L verifies the exact bundle and Android runtime accept images on the target phone. Scope home control after identifying the owner's compatible devices and their supported local interfaces.
 
+For “Hey Nova, play music,” validate a licensed local detector and preserve speech spoken
+immediately after the wake phrase. Measure misses, false triggers, and battery drain on iQOO 12
+with the screen off. Quick Settings and the widget are available while this is in progress.
+
 ### [~] T-079 Two-person offline interpreter
 
 Agent E (eac4b57): `LocalTranslator` (translation-only prompt, sanitize, timeout), `InterpreterSession`
 (serialized capture→translate→speak, Stop/Retry/Type-instead, missing-voice banner, RAM-only turns),
 Interpreter screen + per-locale STT/TTS. 16 unit tests. Five-turn offline phone acceptance pending owner.
+Interpreter can use app-private Odia and Telugu speech models installed through
+`scripts/install-indic-recognition.ps1` when Android has no matching recognition pack.
 
 Deps: T-052 for the Gemma translation backend. Start with Telugu ↔ English.
+The Interpreter also offers Odia (`or-IN`) and Bengali (`bn-IN`).
+Compare typed English and Odia in both directions using a Puri ticket price. Note which
+languages Android offers for offline microphone capture and playback on the target phone.
+Install standalone voice packs with `scripts/install-indic-voices.ps1` and check playback with
+networking disabled. The packs cover Odia, Bengali, Hindi, Telugu, Tamil, Kannada, and English.
 Use a dedicated conversation screen with two big buttons, one per speaker. Each press starts one
 utterance using that speaker's selected language. Show the recognized sentence and translated text.
 Read the translation aloud in the other language, then make both buttons available again. Keep capture

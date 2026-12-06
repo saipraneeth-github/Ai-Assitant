@@ -301,4 +301,25 @@ class ModelManagerTest {
         val defaulted = ModelManager({ fake }, backgroundScope, dir).also { runCurrent() }
         assertEquals(10L * 60 * 1000, defaulted.idleTimeoutMs)
     }
+
+    @Test
+    fun unlock_ram_keeps_model_loaded_across_trim_and_idle() = runTest {
+        val fake = FakeLlmEngine(listOf("ok"))
+        val manager = ModelManager(
+            engineFactory = { fake },
+            scope = backgroundScope,
+            modelsDir = dir,
+            idleTimeout = flowOf(idle),
+            unlockRamRestriction = flowOf(true),
+        ).also { runCurrent() }
+        manager.llm.generate("hi")
+        assertTrue(fake.isLoaded)
+        manager.onTrimMemory(15)
+        manager.onTrimMemory(40)
+        manager.onTrimMemory(80)
+        assertTrue("unlocked RAM must ignore trim memory", fake.isLoaded)
+        advanceTimeBy(idle * 3)
+        runCurrent()
+        assertTrue("unlocked RAM must ignore idle unload", fake.isLoaded)
+    }
 }

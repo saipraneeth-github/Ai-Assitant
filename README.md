@@ -3,7 +3,7 @@
 A personal, **on-device** Android voice assistant. Push-to-talk voice loop, everyday utilities
 (timers, alarms, reminders, notes, lists), calls/SMS drafts, weather, navigation, web Q&A with
 spoken summaries and ranked key points, local Gemma workflows (capture, recall, writing help), an
-offline Telugu ↔ English interpreter, and personal routines. Speech, intent parsing, and a local
+offline multilingual interpreter, and personal routines. Speech, intent parsing, and a local
 Gemma LLM run on the phone; the network is used only for grounded web search, weather, and fetching
 public pages.
 
@@ -66,8 +66,21 @@ Then open **MyAssistant**, tap **Talk**, and try things like:
 - `save my home address as 12 MG Road` · `take me home` · `start my commute` · `focus mode for 25 minutes` · `good night`
 - `remember that my passport is in the drawer` · `what do you remember?` (manage in Settings → Manage saved memory)
 
-Tap **Interpreter** in the top bar for the offline Telugu ↔ English conversation screen (two speaker
-buttons, Retry, Type instead; turns stay in RAM and are discarded on Clear/exit).
+Tap **Interpreter** in the top bar and choose a language for each speaker. For Odisha, choose
+Odia and English, Telugu, or Hindi. Tap the keyboard icon to translate text offline with the
+installed Gemma model. The app's web lookup mode does not change how Interpreter works.
+To install standalone playback in a USB-connected debug build, run
+`./scripts/install-indic-voices.ps1 -Language or,bn,hi,te,ta,kn,en` from PowerShell.
+The setup script downloads and verifies the voice packs and places them in MyAssistant's private
+storage. Each installed pack reads text locally. Android's installed offline voices cover languages
+without a standalone playback pack.
+
+To enable the Odia and Telugu microphones, run `./scripts/install-indic-recognition.ps1` with the
+debug app installed and the phone connected over ADB. Use `-Language or` to install just Odia.
+The one-time setup downloads about 138 MB per language. For a two-way conversation, select Odia on
+one side and English, Telugu, or Hindi on the other, then take turns tapping the mic on each side.
+The Interpreter uses Android's on-device recognizer when a standalone microphone pack is absent.
+Interpreter turns stay in RAM and are discarded on Clear or exit.
 
 Gemma uses up to six recent exchanges to answer follow-ups. Use **New** to start a fresh chat, or
 reopen a saved chat from **History** to continue it. Saved chats are stored on this phone.

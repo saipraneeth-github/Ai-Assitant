@@ -19,8 +19,9 @@ object ReminderParser {
     private val relative = Regex("""(?=\bin\s+(.+?)(?=\s+to\s+|$))""")
 
     // Time tokens stripped from the phrase to isolate the reminder text.
-    private val atTime = Regex("""\bat\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?\b""")
-    private val ampmTime = Regex("""\b\d{1,2}(?::\d{2})?\s*(?:am|pm)\b""")
+    private val atTime = Regex("""\bat\s+\d{1,2}(?::\d{2})?\s*(?:(?:[ap]\s*\.?\s*m\.?|am|pm)|in the (?:morning|afternoon|evening)|at night|tonight)?\b""")
+    private val ampmTime = Regex("""\b\d{1,2}(?::\d{2})?\s*(?:[ap]\s*\.?\s*m\.?|am|pm)\b""")
+    private val dayPartTime = Regex("""\b(?:in the (?:morning|afternoon|evening)|at night|tonight)\b""")
     private val colonTime = Regex("""\b\d{1,2}:\d{2}\b""")
     private val wordTime = Regex("""\b(?:noon|midnight|half\s+past\s+\w+|quarter\s+(?:past|to)\s+\w+)\b""")
     private val tomorrow = Regex("""\btomorrow\b""")
@@ -66,6 +67,7 @@ object ReminderParser {
         cleaned = cleaned.replace(tomorrow, " ")
         cleaned = cleaned.replace(atTime, " ")
         cleaned = cleaned.replace(ampmTime, " ")
+        cleaned = cleaned.replace(dayPartTime, " ")
         cleaned = cleaned.replace(colonTime, " ")
         cleaned = cleaned.replace(wordTime, " ")
         cleaned = cleaned.replace(Regex("""\s+"""), " ").trim()

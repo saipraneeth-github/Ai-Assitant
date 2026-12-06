@@ -33,6 +33,7 @@ class Orchestrator(
     private val scope: CoroutineScope,
     private val audio: AudioSession? = null,
     private val clock: TimeSource = TimeSource.Monotonic,
+    private val continuousVoice: suspend () -> Boolean = { false },
 ) {
     private val _state = MutableStateFlow(AssistantState.IDLE)
     val state: StateFlow<AssistantState> = _state
@@ -230,10 +231,14 @@ class Orchestrator(
             }
             var again = true
             var retriedConfirmation = false
+            var retriedPending = false
+            var completedTurns = 0
             var wakeCommand = wakeTriggered
             var retriedWakeCommand = false
+            val keepListening = continuousVoice()
             while (again) {
                 if (confirmationExpired()) clearPending()
+                if (completedTurns > 0) delay(250L)
                 onVoicePhase(VoicePhase.LISTENING_STT)
                 val isConfirming = pending is Confirm
                 val afterWake = wakeCommand && !isConfirming
@@ -279,15 +284,37 @@ class Orchestrator(
                             again = false
                             break
                         }
+                        if (pending != null && !retriedPending && result.reason in retryableSpeechFailures) {
+                            retriedPending = true
+                            speakPrompt("I didn't catch that. Please say it again.")
+                            continue
+                        }
+                        if (keepListening && completedTurns > 0 && pending == null &&
+                            result.reason in setOf(SttFailure.NO_MATCH, SttFailure.TIMEOUT, SttFailure.BUSY, SttFailure.OTHER)
+                        ) {
+                            // User finished talking or recognizer yielded after a follow-up turn; exit voice mode quietly.
+                            again = false
+                            break
+                        }
                         if (result.reason == SttFailure.NO_PERMISSION) {
                             _events.emit(AssistantEvent.PermissionNeeded("android.permission.RECORD_AUDIO"))
                         }
-                        speak(failureMessage(result.reason))
+                        speakPrompt(failureMessage(result.reason))
                         clearPending()
                         again = false
                     }
                     is SttResult.Text -> {
-                        again = respond(result.text, voice = true)
+                        retriedPending = false
+                        val normalizedEnd = Utterance(result.text).text
+                        if (keepListening && completedTurns > 0 && pending == null &&
+                            normalizedEnd in voiceStopPhrases
+                        ) {
+                            speakPrompt("Okay.")
+                            again = false
+                        } else {
+                            again = respond(result.text, voice = true, keepOpen = keepListening)
+                            completedTurns++
+                        }
                     }
                 }
             }
@@ -317,7 +344,7 @@ class Orchestrator(
         }
     }
 
-    private suspend fun respond(text: String, voice: Boolean): Boolean {
+    private suspend fun respond(text: String, voice: Boolean, keepOpen: Boolean = false): Boolean {
         val utterance = Utterance(text)
         val expired = confirmationExpired()
         val toResume = pending.takeUnless { expired }
@@ -335,7 +362,7 @@ class Orchestrator(
         val unclear = toResume is Confirm && !YesNo.isYes(utterance.text) && !YesNo.isNo(utterance.text)
         publishResponse(response, previousConfirmation.takeIf { unclear })
         if (voice && response.spoken.isNotBlank()) speak(response.spoken)
-        return pending != null && response.needsPermission == null
+        return (pending != null || (voice && keepOpen)) && response.needsPermission == null
     }
 
     private suspend fun publishResponse(response: AssistantResponse, existingApproval: Confirmation? = null) {
@@ -395,6 +422,7 @@ class Orchestrator(
     }
 
     private companion object {
-        val retryableSpeechFailures = setOf(SttFailure.NO_MATCH, SttFailure.TIMEOUT, SttFailure.BUSY)
+        val retryableSpeechFailures = setOf(SttFailure.NO_MATCH, SttFailure.TIMEOUT, SttFailure.BUSY, SttFailure.OTHER)
+        val voiceStopPhrases = setOf("stop listening", "that's all", "thats all", "goodbye", "bye", "close voice chat", "done talking")
     }
 }

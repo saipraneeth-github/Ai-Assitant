@@ -33,4 +33,13 @@ class IndicVoiceAudioTest {
             abs(samples[index] - expected) < 2
         })
     }
+
+    @Test fun amplify_speech_pcm_boosts_quiet_vocoder_audio_without_clipping() {
+        val quiet = ShortArray(200) { i -> (sin(2 * PI * i / 20) * 3200).toInt().toShort() }
+        val boosted = amplifySpeechPcm(quiet)
+        val quietPeak = quiet.maxOf { abs(it.toInt()) }
+        val boostedPeak = boosted.maxOf { abs(it.toInt()) }
+        assertTrue(boostedPeak > quietPeak * 2)
+        assertTrue(boostedPeak <= Short.MAX_VALUE)
+    }
 }

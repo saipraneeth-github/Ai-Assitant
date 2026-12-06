@@ -1,7 +1,6 @@
 package com.example.myassistant.service
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -11,16 +10,13 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.media.AudioFormat
-import android.media.AudioRecord
-import android.media.MediaRecorder
 import android.os.IBinder
 import android.os.SystemClock
-import android.speech.SpeechRecognizer
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.myassistant.MyAssistantApp
 import com.example.myassistant.R
+import com.example.myassistant.core.VoiceState
 import com.example.myassistant.core.VoicePhase
 import com.example.myassistant.ui.MainActivity
 import com.example.myassistant.voice.OnnxWakeWord
@@ -33,12 +29,14 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.job
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -52,18 +50,25 @@ class VoiceForegroundService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action != ACTION_START) {
+        val action = intent?.action
+        if (action == ACTION_STOP) cancelActiveMicrophone()
+        if (action != ACTION_START && action != ACTION_CAPTURE) {
             stopSelf()
             return START_NOT_STICKY
         }
         if (monitor != null) return START_NOT_STICKY
         try {
-            startForeground(NOTIFICATION_ID, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            startForeground(NOTIFICATION_ID, notification(action == ACTION_START), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            foregroundRunning.value = true
         } catch (_: SecurityException) {
-            fail("Android couldn't start the microphone. Check microphone permission and try again.", "permission")
+            if (action == ACTION_START) {
+                fail("Android couldn't start the microphone. Check microphone permission and try again.", "permission")
+            } else {
+                stopSelf()
+            }
             return START_NOT_STICKY
         }
-        monitor = scope.launch { monitorWakeWord() }
+        if (action == ACTION_START) monitor = scope.launch { monitorWakeWord() }
         return START_NOT_STICKY
     }
 
@@ -109,39 +114,47 @@ class VoiceForegroundService : Service() {
         }
     }
 
-    private suspend fun listenForWakeWord(model: OnnxWakeWord): Boolean =
-        withPcmRecorder(this, WakeWordAudio.SAMPLE_RATE, WakeWordAudio.FRAME_SIZE, "wake") { recorder ->
-            val audio = WakeWordAudio()
-            val frame = ShortArray(WakeWordAudio.FRAME_SIZE)
-            var offset = 0
-            var detected = false
-            while (!detected) {
-                currentCoroutineContext().ensureActive()
-                val count = recorder.read(frame, offset, frame.size - offset, AudioRecord.READ_BLOCKING)
-                check(count > 0) { "Microphone read failed" }
-                offset += count
-                if (offset < frame.size) continue
-                offset = 0
-                val candidate = audio.accept(frame) ?: continue
-                currentCoroutineContext().ensureActive()
-                detected = model.matches(candidate)
+    private suspend fun listenForWakeWord(model: OnnxWakeWord): Boolean {
+        val engine = (application as MyAssistantApp).container.stt
+        val capture = engine.audioCapture
+        val audio = WakeWordAudio()
+        var detected = false
+        engine.stateMachine.transitionTo(VoiceState.WAKE_LISTENING, "wake_start")
+        try {
+            capture.captureFrames(
+                "wake",
+                WakeWordAudio.FRAME_SIZE,
+                requestAudioFocus = false,
+                useCommunicationSource = false,
+            ) { frame ->
+                val candidate = if (frame.gated) null else audio.accept(frame.samples)
+                detected = candidate != null && model.matches(candidate)
+                !detected
             }
-            detected
+        } finally {
+            engine.stateMachine.transitionTo(VoiceState.IDLE, "wake_release")
         }
+        return detected
+    }
 
-    private fun notification(): Notification {
+    private fun notification(wake: Boolean): Notification {
+        val channel = if (wake) CHANNEL else CAPTURE_CHANNEL
         getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CHANNEL, getString(R.string.wake_word_title), NotificationManager.IMPORTANCE_LOW),
+            NotificationChannel(
+                channel,
+                getString(if (wake) R.string.wake_word_title else R.string.voice_service_channel_name),
+                NotificationManager.IMPORTANCE_LOW,
+            ),
         )
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, 0, Intent(this, javaClass).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
-        return Notification.Builder(this, CHANNEL)
+        return Notification.Builder(this, channel)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle(getString(R.string.wake_word_title))
-            .setContentText(getString(R.string.wake_word_notification))
+            .setContentTitle(getString(if (wake) R.string.wake_word_title else R.string.voice_service_title))
+            .setContentText(getString(if (wake) R.string.wake_word_notification else R.string.voice_service_text))
             .setContentIntent(open)
             .setOngoing(true)
-            .addAction(Notification.Action.Builder(null, getString(R.string.wake_word_stop), stop).build())
+            .addAction(Notification.Action.Builder(null, getString(if (wake) R.string.wake_word_stop else R.string.voice_service_stop), stop).build())
             .build()
     }
 
@@ -152,6 +165,7 @@ class VoiceForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        foregroundRunning.value = false
         wakeTurn?.cancel()
         scope.cancel()
         if (status.value !is WakeStatus.Error) status.value = WakeStatus.Off
@@ -169,16 +183,40 @@ class VoiceForegroundService : Service() {
     companion object {
         private const val TAG = "MyAssistant"
         private const val CHANNEL = "voice_wake_word"
+        private const val CAPTURE_CHANNEL = "voice_capture_core"
         private const val NOTIFICATION_ID = 8902
         private const val ACTION_START = "com.example.myassistant.action.ENABLE_WAKE_WORD"
         private const val ACTION_STOP = "com.example.myassistant.action.DISABLE_WAKE_WORD"
+        private const val ACTION_CAPTURE = "com.example.myassistant.action.START_VOICE_SERVICE"
+        private val foregroundRunning = MutableStateFlow(false)
         private val status = MutableStateFlow<WakeStatus>(WakeStatus.Off)
         internal val wakeStatus = status.asStateFlow()
         private val phase = MutableStateFlow(VoicePhase.IDLE_WAKEWORD)
         private val audioLock = Mutex()
         private val audioReserved = MutableStateFlow(false)
+        private var microphoneJob: Job? = null // Accessed on the main thread under the audio lock.
         private var reservations = 0
         private var wakeResumeAt = 0L
+
+        internal suspend fun ensureStarted(context: Context) {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED
+            ) throw SecurityException("Microphone permission required")
+            if (foregroundRunning.value) return
+            ContextCompat.startForegroundService(
+                context, Intent(context, VoiceForegroundService::class.java).setAction(ACTION_CAPTURE),
+            )
+            check(withTimeoutOrNull(2500L) { foregroundRunning.first { it } } == true) {
+                "Microphone service failed to enter foreground"
+            }
+        }
+
+        internal fun stopIfRunning(context: Context) {
+            if (status.value == WakeStatus.Off || status.value is WakeStatus.Error) {
+                foregroundRunning.value = false
+                context.stopService(Intent(context, VoiceForegroundService::class.java))
+            }
+        }
 
         internal fun enable(context: Context) {
             if (status.value == WakeStatus.Enabled || status.value == WakeStatus.Starting) return
@@ -201,7 +239,9 @@ class VoiceForegroundService : Service() {
         internal fun transitionTo(next: VoicePhase) {
             val previous = phase.value
             if (previous == next) return
-            check(allowedTransition(previous, next)) { "Invalid voice transition: $previous to $next" }
+            if (!allowedTransition(previous, next)) {
+                Log.w(TAG, "voice_state_unusual from=$previous to=$next")
+            }
             phase.value = next
             Log.i(TAG, "voice_state from=$previous to=$next")
         }
@@ -214,7 +254,19 @@ class VoiceForegroundService : Service() {
             VoicePhase.SPEAKING -> to in setOf(VoicePhase.LISTENING_STT, VoicePhase.IDLE_WAKEWORD)
         }
 
-        internal suspend fun <T> withMicrophone(block: suspend () -> T): T = withAudio("stt", block)
+        internal suspend fun <T> withMicrophone(block: suspend () -> T): T = withAudio("stt") {
+            microphoneJob = currentCoroutineContext().job
+            try {
+                block()
+            } finally {
+                microphoneJob = null
+            }
+        }
+
+        internal fun cancelActiveMicrophone() {
+            microphoneJob?.cancel()
+        }
+
         internal suspend fun <T> withPlayback(block: suspend () -> T): T = withAudio("speech", block)
 
         private suspend fun <T> withAudio(mode: String, block: suspend () -> T): T =
@@ -237,42 +289,10 @@ class VoiceForegroundService : Service() {
                 }
             }
 
-        internal fun newOfflineRecognizer(context: Context): SpeechRecognizer? =
-            if (SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
-                SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+        internal fun newOfflineRecognizer(context: Context): android.speech.SpeechRecognizer? =
+            if (android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
+                android.speech.SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
             } else null
 
-        @SuppressLint("MissingPermission") // Checked immediately before opening the recorder.
-        internal suspend fun <T> withPcmRecorder(
-            context: Context,
-            sampleRate: Int,
-            frameSize: Int,
-            mode: String,
-            block: suspend (AudioRecord) -> T,
-        ): T {
-            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                throw SecurityException("Microphone permission is required")
-            }
-            val minBytes = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-            check(minBytes > 0)
-            val recorder = AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION, sampleRate, AudioFormat.CHANNEL_IN_MONO,
-                AudioFormat.ENCODING_PCM_16BIT, maxOf(minBytes, frameSize * Short.SIZE_BYTES * 4),
-            )
-            try {
-                check(recorder.state == AudioRecord.STATE_INITIALIZED)
-                recorder.startRecording()
-                check(recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING)
-                Log.i(TAG, "pcm=started mode=$mode rate_hz=$sampleRate")
-                return block(recorder)
-            } finally {
-                try {
-                    if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) recorder.stop()
-                } finally {
-                    recorder.release()
-                    Log.i(TAG, "pcm=released mode=$mode")
-                }
-            }
-        }
     }
 }

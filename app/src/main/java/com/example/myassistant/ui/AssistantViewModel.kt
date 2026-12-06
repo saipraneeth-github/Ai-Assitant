@@ -26,6 +26,7 @@ import com.example.myassistant.skills.ToolPolicyStore
 import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneId
+import java.util.UUID
 import kotlin.time.TimeSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -35,6 +36,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** One line in the debug model-status list (T-051): "Model installed: yes/no". */
@@ -100,6 +103,10 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
     val idleTimeoutMs: StateFlow<Long> = container.settings.idleTimeoutMs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SettingsStore.DEFAULT_IDLE_TIMEOUT_MS)
+    val unlockModelRam: StateFlow<Boolean> = container.settings.unlockModelRam
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+    val continuousVoiceChat: StateFlow<Boolean> = container.settings.continuousVoiceChat
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
     val preferredMusicApp: StateFlow<String> = container.settings.preferredMusicApp
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
 
@@ -177,6 +184,212 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     fun dismissMemoryMessage() { _memoryMessage.value = null }
 
+    // --- Flipper-style IR Blaster & Universal Sweep ------------------------------------------
+    val irSupported: Boolean get() = container.irHardware.isSupported
+    val irCarrierRanges: List<IntRange> get() = container.irHardware.carrierRanges
+    private val _irSavedRemotes = MutableStateFlow<List<com.example.myassistant.ir.IrRemoteProfile>>(emptyList())
+    val irSavedRemotes: StateFlow<List<com.example.myassistant.ir.IrRemoteProfile>> = _irSavedRemotes
+    private val _irStatusMessage = MutableStateFlow<String?>(null)
+    val irStatusMessage: StateFlow<String?> = _irStatusMessage
+    private val _irSweepState = MutableStateFlow(IrSweepUiState())
+    val irSweepState: StateFlow<IrSweepUiState> = _irSweepState
+    private val _openIrRemoteEvent = MutableStateFlow<String?>(null)
+    val openIrRemoteEvent: StateFlow<String?> = _openIrRemoteEvent
+    private var irSweepJob: Job? = null
+
+    init {
+        container.onOpenIrRemote = { sweepCategory ->
+            _openIrRemoteEvent.value = sweepCategory ?: "__OPEN__"
+        }
+    }
+
+    fun consumeOpenIrRemoteEvent() {
+        _openIrRemoteEvent.value = null
+    }
+
+    fun clearIrStatus() {
+        _irStatusMessage.value = null
+    }
+
+    fun notifyIrStatus(message: String) {
+        _irStatusMessage.value = message
+    }
+
+    fun refreshIrRemotes() {
+        viewModelScope.launch {
+            _irSavedRemotes.value = container.irRemoteStore.list()
+        }
+    }
+
+    fun transmitIrSignal(remoteName: String, signal: com.example.myassistant.ir.IrSignal) {
+        viewModelScope.launch {
+            container.irHardware.transmit(signal).fold(
+                onSuccess = { wave ->
+                    _irStatusMessage.value = "TX $remoteName · ${signal.name} (${signal.protocol.wireName} @ ${wave.frequencyHz / 1000}kHz)"
+                },
+                onFailure = { err ->
+                    _irStatusMessage.value = err.message ?: "IR transmit failed."
+                },
+            )
+        }
+    }
+
+    fun startIrSweep(category: String, delayMs: Long) {
+        val candidates = com.example.myassistant.ir.IrDatabase.sweepCandidates(category)
+        if (candidates.isEmpty()) return
+        if (!container.irHardware.isSupported) {
+            _irStatusMessage.value = "No IR blaster hardware detected on this device."
+            return
+        }
+        irSweepJob?.cancel()
+        irSweepJob = viewModelScope.launch {
+            var transmitted = 0
+            for ((idx, candidate) in candidates.withIndex()) {
+                _irSweepState.value = _irSweepState.value.copy(
+                    running = true,
+                    index = idx,
+                    total = candidates.size,
+                    currentBrand = candidate.brand,
+                    currentSignalName = candidate.signal.name,
+                    currentProtocol = candidate.signal.protocol.wireName,
+                    lastMatchedProfileId = candidate.profileId,
+                )
+                val result = container.irHardware.transmit(candidate.signal)
+                result.fold(
+                    onSuccess = { wave ->
+                        transmitted++
+                        _irSweepState.value = _irSweepState.value.copy(
+                            lastTxInfo = "${wave.frequencyHz / 1000} kHz · ${wave.patternUs.size} pulses · TX #$transmitted",
+                        )
+                    },
+                    onFailure = { err ->
+                        val msg = err.message ?: "IR transmit error"
+                        _irSweepState.value = _irSweepState.value.copy(lastTxInfo = "Skipped (${candidate.brand}): $msg")
+                    },
+                )
+                kotlinx.coroutines.delay(delayMs.coerceIn(250L, 2_000L))
+            }
+            _irSweepState.value = _irSweepState.value.copy(running = false)
+            _irStatusMessage.value = "Sweep completed ($transmitted/${candidates.size} codes blasted)."
+        }
+    }
+
+    fun universalBlastIr(category: String) {
+        val candidates = com.example.myassistant.ir.IrDatabase.sweepCandidates(category)
+        if (candidates.isEmpty()) return
+        if (!container.irHardware.isSupported) {
+            _irStatusMessage.value = "No IR blaster hardware detected on this device."
+            return
+        }
+        irSweepJob?.cancel()
+        irSweepJob = viewModelScope.launch {
+            var transmitted = 0
+            for ((idx, candidate) in candidates.withIndex()) {
+                _irSweepState.value = _irSweepState.value.copy(
+                    running = true,
+                    index = idx,
+                    total = candidates.size,
+                    currentBrand = candidate.brand,
+                    currentSignalName = candidate.signal.name,
+                    currentProtocol = candidate.signal.protocol.wireName,
+                    lastMatchedProfileId = candidate.profileId,
+                )
+                val res = container.irHardware.transmit(candidate.signal)
+                if (res.isSuccess) {
+                    transmitted++
+                    val wave = res.getOrThrow()
+                    _irSweepState.value = _irSweepState.value.copy(
+                        lastTxInfo = "Rapid blast ${wave.frequencyHz / 1000} kHz · ${wave.patternUs.size} pulses",
+                    )
+                }
+                kotlinx.coroutines.delay(140L)
+            }
+            _irSweepState.value = _irSweepState.value.copy(running = false)
+            _irStatusMessage.value = "Universal blast fired $transmitted/${candidates.size} $category codes."
+        }
+    }
+
+    fun stepIrSweep(category: String) {
+        val candidates = com.example.myassistant.ir.IrDatabase.sweepCandidates(category)
+        if (candidates.isEmpty()) return
+        val nextIndex = (_irSweepState.value.index + 1) % candidates.size
+        val candidate = candidates[nextIndex]
+        _irSweepState.value = IrSweepUiState(
+            running = false,
+            index = nextIndex,
+            total = candidates.size,
+            currentBrand = candidate.brand,
+            currentSignalName = candidate.signal.name,
+            currentProtocol = candidate.signal.protocol.wireName,
+            lastMatchedProfileId = candidate.profileId,
+        )
+        viewModelScope.launch {
+            container.irHardware.transmit(candidate.signal).fold(
+                onSuccess = { wave ->
+                    val info = "${wave.frequencyHz / 1000} kHz · ${wave.patternUs.size} pulses"
+                    _irSweepState.value = _irSweepState.value.copy(lastTxInfo = info)
+                    _irStatusMessage.value = "TX ${candidate.brand} · ${candidate.signal.name} ($info)"
+                },
+                onFailure = { err ->
+                    _irStatusMessage.value = err.message ?: "IR transmit failed."
+                },
+            )
+        }
+    }
+
+    fun stopIrSweep() {
+        irSweepJob?.cancel()
+        irSweepJob = null
+        _irSweepState.value = _irSweepState.value.copy(running = false)
+    }
+
+    fun saveMatchedSweep(name: String, onSaved: (com.example.myassistant.ir.IrRemoteProfile) -> Unit) {
+        val profileId = _irSweepState.value.lastMatchedProfileId ?: return
+        val base = com.example.myassistant.ir.IrDatabase.profileById(profileId) ?: return
+        val cleanName = name.trim().ifEmpty { base.name }
+        viewModelScope.launch {
+            val saved = container.irRemoteStore.save(
+                base.copy(id = cleanName, name = cleanName),
+            )
+            _irSavedRemotes.value = container.irRemoteStore.list()
+            _irStatusMessage.value = "Saved \"$cleanName\" (${saved.signals.size} buttons)."
+            onSaved(saved)
+        }
+    }
+
+    fun saveIrProfile(profile: com.example.myassistant.ir.IrRemoteProfile) {
+        viewModelScope.launch {
+            val saved = container.irRemoteStore.save(profile)
+            _irSavedRemotes.value = container.irRemoteStore.list()
+            _irStatusMessage.value = "Saved \"${saved.name}\" to IR remotes."
+        }
+    }
+
+    fun importFlipperIr(
+        name: String,
+        category: String,
+        irText: String,
+        onSaved: (com.example.myassistant.ir.IrRemoteProfile) -> Unit,
+    ) {
+        viewModelScope.launch {
+            val saved = container.irRemoteStore.importFlipperIr(name, category, irText)
+            if (saved == null) {
+                _irStatusMessage.value = "No valid Flipper .ir signals found."
+                return@launch
+            }
+            _irSavedRemotes.value = container.irRemoteStore.list()
+            _irStatusMessage.value = "Imported \"${saved.name}\" (${saved.signals.size} signals)."
+            onSaved(saved)
+        }
+    }
+
+    fun deleteIrRemote(id: String) {
+        viewModelScope.launch {
+            container.irRemoteStore.delete(id)
+            _irSavedRemotes.value = container.irRemoteStore.list()
+        }
+    }
+
     // --- Gate L multimodal feasibility probe (T-084, debug-only) ------------------------------
     private val _gateL = MutableStateFlow<GateLVerdict?>(null)
     val gateL: StateFlow<GateLVerdict?> = _gateL
@@ -212,6 +425,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _activeSessionId = MutableStateFlow<String?>(null)
     val activeSessionId: StateFlow<String?> = _activeSessionId
+    private val historyWrites = Mutex()
 
     fun startNewChat() {
         container.orchestrator.cancel()
@@ -230,24 +444,23 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteChatSession(sessionId: String) {
+        if (_activeSessionId.value == sessionId) startNewChat()
         viewModelScope.launch {
-            val remaining = container.chatHistoryStore.deleteSession(sessionId)
-            _chatSessions.value = remaining
-            if (_activeSessionId.value == sessionId) {
-                container.resetConversationContext()
-                _activeSessionId.value = null
-                _transcript.value = emptyList()
+            historyWrites.withLock {
+                _chatSessions.value = container.chatHistoryStore.deleteSession(sessionId)
+                if (_activeSessionId.value == sessionId) startNewChat()
             }
         }
     }
 
     fun clearChatHistory() {
+        startNewChat()
         viewModelScope.launch {
-            container.chatHistoryStore.clearAll()
-            _chatSessions.value = emptyList()
-            container.resetConversationContext()
-            _activeSessionId.value = null
-            _transcript.value = emptyList()
+            historyWrites.withLock {
+                container.chatHistoryStore.clearAll()
+                if (_chatSessions.value.any { it.id == _activeSessionId.value }) startNewChat()
+                _chatSessions.value = emptyList()
+            }
         }
     }
 
@@ -292,8 +505,46 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     private val _modelRun = MutableStateFlow(ModelRun())
     val modelRun: StateFlow<ModelRun> = _modelRun
     private var modelJob: Job? = null
+    val activeModelId: String get() = container.modelManager.active.id
     val isModelLoaded: Boolean get() = container.modelManager.llm.isLoaded
     suspend fun appMemoryMiB(): Long = withContext(Dispatchers.IO) { Debug.getPss() / 1024L }
+    fun deviceTotalRamMiB(): Long {
+        val am = getApplication<Application>().getSystemService(android.app.ActivityManager::class.java) ?: return 8_192L
+        val info = android.app.ActivityManager.MemoryInfo()
+        am.getMemoryInfo(info)
+        return (info.totalMem / (1024L * 1024L)).coerceAtLeast(1_024L)
+    }
+
+    fun switchModel(info: ModelInfo) {
+        if (modelJob?.isActive == true) return
+        runCatching {
+            container.modelManager.switchTo(info)
+            refreshModelStatus()
+            _modelRun.value = _modelRun.value.copy(message = "Selected ${info.fileName}.")
+        }.onFailure { err ->
+            _modelRun.value = _modelRun.value.copy(message = err.message ?: "Busy generating; wait before switching.")
+        }
+    }
+
+    fun loadActiveModel() {
+        if (modelJob?.isActive == true) return
+        modelJob = viewModelScope.launch {
+            _modelRun.value = _modelRun.value.copy(running = true, message = "Loading ${container.modelManager.active.fileName} into RAM…")
+            try {
+                val start = TimeSource.Monotonic.markNow()
+                container.modelManager.llm.load()
+                val elapsed = start.elapsedNow().inWholeMilliseconds
+                _modelRun.value = _modelRun.value.copy(
+                    loadMs = elapsed,
+                    message = "Model loaded in ${elapsed}ms (RAM unlocked: ${unlockModelRam.value}).",
+                )
+            } catch (e: LlmException) {
+                _modelRun.value = _modelRun.value.copy(message = e.message)
+            } finally {
+                _modelRun.value = _modelRun.value.copy(running = false)
+            }
+        }
+    }
 
     fun generateDebug(prompt: String) {
         if (modelJob?.isActive == true || prompt.isBlank()) return
@@ -421,6 +672,14 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { container.settings.setIdleTimeoutMs(timeoutMs) }
     }
 
+    fun setUnlockModelRam(unlocked: Boolean) {
+        viewModelScope.launch { container.settings.setUnlockModelRam(unlocked) }
+    }
+
+    fun setContinuousVoiceChat(enabled: Boolean) {
+        viewModelScope.launch { container.settings.setContinuousVoiceChat(enabled) }
+    }
+
     internal fun setToolPolicy(name: String, policy: ToolPermission) {
         viewModelScope.launch { container.toolPolicyStore.set(name, policy) }
     }
@@ -433,15 +692,16 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun addEntry(entry: TranscriptEntry) {
-        val updated = (_transcript.value + entry).takeLast(100)
+        val sessionId = _activeSessionId.value ?: UUID.randomUUID().toString().also {
+            _activeSessionId.value = it
+        }
+        val updated = (_transcript.value + entry).takeLast(2_000)
         _transcript.value = updated
         viewModelScope.launch {
-            val saved = container.chatHistoryStore.upsertSession(
-                sessionId = _activeSessionId.value,
-                messages = updated.map { it.toSavedMessage() },
-            )
-            _activeSessionId.value = saved.id
-            _chatSessions.value = container.chatHistoryStore.loadSessions()
+            historyWrites.withLock {
+                container.chatHistoryStore.upsertSession(sessionId, updated.map { it.toSavedMessage() })
+                _chatSessions.value = container.chatHistoryStore.loadSessions()
+            }
         }
     }
 
@@ -479,3 +739,14 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         return turns
     }
 }
+
+data class IrSweepUiState(
+    val running: Boolean = false,
+    val index: Int = -1,
+    val total: Int = 0,
+    val currentBrand: String = "",
+    val currentSignalName: String = "",
+    val currentProtocol: String = "",
+    val lastMatchedProfileId: String? = null,
+    val lastTxInfo: String = "",
+)

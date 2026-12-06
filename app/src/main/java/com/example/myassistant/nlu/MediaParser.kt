@@ -1,17 +1,21 @@
 package com.example.myassistant.nlu
 
-enum class MediaAction { NEXT, PREVIOUS, PAUSE, RESUME, PLAY, SEARCH }
+enum class MediaAction { NEXT, PREVIOUS, PAUSE, STOP, RESUME, PLAY, SEARCH }
 
 data class MediaCommand(val action: MediaAction, val query: String = "", val appName: String = "")
 
 object MediaParser {
     private val next = Regex(
-        """(?:change (?:the )?(?:song|track)|skip(?: (?:the |this )?(?:song|track))?|(?:skip to the )?next (?:song|track))""",
+        """(?:(?:play|go to|skip to)\s+(?:the\s+)?next(?:\s+(?:song|track|music))?|change\s+(?:the\s+)?(?:song|track)|skip(?:\s+(?:the\s+|this\s+)?(?:song|track))?|next(?:\s+(?:song|track))?)""",
         RegexOption.IGNORE_CASE,
     )
-    private val previous = Regex("""(?:previous (?:song|track)|go back (?:a|one) (?:song|track))""", RegexOption.IGNORE_CASE)
-    private val pause = Regex("""pause(?: (?:the )?(?:music|playback|song))?""", RegexOption.IGNORE_CASE)
-    private val resume = Regex("""(?:resume(?: (?:the )?(?:music|playback|song))?|continue (?:the )?music)""", RegexOption.IGNORE_CASE)
+    private val previous = Regex(
+        """(?:(?:play|go to|back to)\s+(?:the\s+)?(?:previous|last)(?:\s+(?:song|track|music))?|(?:previous|last)\s+(?:song|track)|go back\s+(?:a|one)\s+(?:song|track)|previous)""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val pause = Regex("""pause(?:\s+(?:the\s+|this\s+|my\s+)?(?:music|playback|song|track|audio|player))?""", RegexOption.IGNORE_CASE)
+    private val stop = Regex("""stop(?:\s+(?:the\s+|this\s+|my\s+)?(?:music|playback|song|track|audio|player|playing))""", RegexOption.IGNORE_CASE)
+    private val resume = Regex("""(?:resume(?:\s+(?:the\s+)?(?:music|playback|song|track))?|continue(?:\s+(?:the\s+)?(?:music|song|playback))?)""", RegexOption.IGNORE_CASE)
     private val anyMusic = Regex("""(?:(?:some|the|any) )?music""", RegexOption.IGNORE_CASE)
     private val politePrefix = Regex("""^(?:(?:please|could you|can you|would you) )+""", RegexOption.IGNORE_CASE)
     private val play = Regex("""play(?: (.+))?""", RegexOption.IGNORE_CASE)
@@ -36,6 +40,7 @@ object MediaParser {
             next.matches(command) -> MediaCommand(MediaAction.NEXT)
             previous.matches(command) -> MediaCommand(MediaAction.PREVIOUS)
             pause.matches(command) -> MediaCommand(MediaAction.PAUSE)
+            stop.matches(command) -> MediaCommand(MediaAction.STOP)
             resume.matches(command) -> MediaCommand(MediaAction.RESUME)
             else -> {
                 val query = play.matchEntire(command)?.groupValues?.get(1) ?: return null

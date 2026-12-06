@@ -8,8 +8,10 @@ Trigger (button/widget/tile/headset)
   → state=LISTENING   SttEngine.listen()  → SttResult
   → state=THINKING    SkillRouter.handle(utterance, pending?)
         ├─ if pending action exists → pending.onReply(utterance)
-        └─ else every Skill.match() → highest score wins → Skill.run()
-           └─ if unmatched → local Gemma intent proposal → validated timer or reminder
+        └─ else check exact saved correction and collect rule matches
+           ├─ unique best match → tool policy → Skill.run()
+           ├─ tied best matches → ask user to rephrase
+           └─ if unmatched → local Gemma proposal → schema and tool policy or local chat
   → AssistantResponse(spoken, display, keyPoints, sources, pending, needsPermission)
   → state=SPEAKING    TtsEngine.speak(spoken); UI shows display/keyPoints/sources
   → if response.pending != null → listen again (yes/no or dictation), else state=IDLE
@@ -25,9 +27,10 @@ IDLE ──trigger──► LISTENING ──text──► THINKING ──respons
 Any state ──trigger again or cancel()──► IDLE (stop STT/TTS, drop pending)
 ```
 
-Within LISTENING, the on-device recognizer owns one Android recognizer per segment. An ordinary
-turn stitches finalized segments if speech resumes within a three-second window after the new
-recognizer is ready. Use transcript submits the visible text when tapped. A recognition timeout
+Within LISTENING, the on-device recognizer owns one Android recognizer per segment. Command
+capture returns the first usable final phrase. Optional dictation stitches finalized segments if
+speech resumes within a three-second window after the new recognizer is ready. Use transcript
+submits the visible text when tapped. A recognition timeout
 never submits a partial. A short confirmation session accepts only a final result and never stitches.
 Recognizer startup and the whole listening turn have time limits. Playback also has limits for
 initialization and missing utterance callbacks. Follow-up listening waits for playback to return.
@@ -39,7 +42,7 @@ preview, expires after 45 seconds, and carries an ID for that prompt. Taps and t
 the same confirmation path as voice. A tap from an expired or replaced card cannot claim the
 current confirmation.
 
-DataStore saves speech language, voice ID, and playback speed as one preference update. The
+DataStore saves speech language, capture mode, voice ID, and playback speed together. The
 recognizer reads the saved locale at the start of a listen, and all stitched segments keep it.
 Playback uses an installed offline voice for the selected language. Automatic voice prefers
 the selected region. If the saved voice is unavailable, another installed voice for that
@@ -173,7 +176,9 @@ The Orchestrator does not speak a blank `spoken`. While streaming, the state sta
 The same `SummaryStreamParser` also parses non-streamed text (Gemini online answers): `feed(all)` then `finish()`.
 
 ## 5. Threading rules
-- `SpeechRecognizer` must be created and called on the **main thread**. `AndroidSttEngine` wraps this with `withContext(Dispatchers.Main)`.
+- Assistant and AI Chat use `AndroidSttEngine`. English Command mode tries the installed Moonshine pack first. If it returns no text or fails to decode, the next installed local decoder can use the same audio. Dictation and confirmation keep their Android on-device recognizer behavior.
+- Interpreter, reminder replies and system recognition use `UnifiedSpeechEngine`. When a local model is unavailable, they can use Android's on-device recognizer with or without connectivity. The app container binds only local speech recognition backends. The shared foreground service serializes microphone access, and its Stop action cancels the current microphone owner.
+- `SpeechRecognizer` must be created and called on the **main thread**. `EmergencyAndroidSttFallback` enters the main dispatcher after the shared PCM recorder releases the microphone.
 - `TextToSpeech` callbacks arrive on arbitrary threads. Bridge with `suspendCancellableCoroutine`.
 - Network, Room, file, and LLM work run on `Dispatchers.IO` / `Dispatchers.Default`. LLM calls are serialized with a `Mutex`.
 - Never use `GlobalScope`. The Orchestrator scope is owned by `AppContainer` (`SupervisorJob + Dispatchers.Main.immediate`).
@@ -199,10 +204,20 @@ forbidden, and only explicitly nullable slots accept `null`. `{"intent":"none"}`
 | `set_timer` | `duration` (nullable literal) | Auto-run after Kotlin computes the seconds |
 | `create_calendar_event` | `title`, `start`, `end` (exact local ISO timestamps) | Ask, then open the Android calendar draft |
 | `send_sms_draft` | `recipient`, `body` | Ask, then open the SMS draft |
+
+The rule parser also accepts explicit carrier SMS sends. This path requires confirmation of the
+resolved recipient, number ending, and message text. Android permission and the default SMS SIM
+are checked before handoff. Model proposals and routine SMS handoffs use drafts.
 | `add_note` | `text` | Auto-run after matching the complete requested note |
 | `reminder` | `text`, `time` (nullable literal) | Parse in Kotlin and clarify a missing hour period |
 
-The parser can remove a JSON code fence or BOM and will retry once within the same deadline.
+The parser can remove a JSON code fence or BOM. On an invalid proposal, Nova uses a Kotlin
+adaptation of task-level refinement from [Google Research Harness²](https://github.com/google-research/harness2).
+Gemma proposes an action. Kotlin probes it against the existing schema, enabled tools, and
+argument validators before dispatch. A rejection gives Gemma fixed format or validation
+feedback for one revision within the original deadline. Only an accepted proposal can advance
+to the normal dispatcher or confirmation. The app uses LiteRT-LM for both generations.
+The scope is one request at a time. Nova discards the revision instructions after the turn.
 On a rule miss, the local classifier can also select a registered production skill and
 translate an indirect request into that adapter's command form. The selected adapter
 must parse the proposal. Agenda and list reads use the regular policy-wrapped skill.
@@ -241,7 +256,7 @@ confirmation. Verify encrypted persistent storage independently before expanding
 | 1.0 | Exact command pattern (e.g. "set a timer for 5 minutes") |
 | 0.7 | Loose pattern (keyword plus parsed slot) |
 | 0.3 | Catch-all (web search for "what is…", "who is…") |
-Ties: the first skill in the registered list wins. Register specific skills before the web skill.
+Equal highest scores ask for clarification and record a payload-free ambiguity event.
 
 ## 8. How to add a Skill (5 steps)
 1. Add the rows to `docs/SPEC_INTENTS.md`: phrases, slots, spoken reply, failure replies.
@@ -267,7 +282,8 @@ Weather names Open-Meteo and shows the city before resolving its coordinates.
 T-055 tracks local synthesis over fetched articles.
 
 ## 10. Audio routing (P3)
-`AudioSessionManager.prepare()` → if a Bluetooth headset is connected, `AudioManager.setCommunicationDevice(btDevice)` (API 31+).
-After the turn, `clearCommunicationDevice()`. Fall back to the phone mic or speaker if no headset. The Bluetooth device
-list comes from `audioManager.availableCommunicationDevices` (verify the current API). Phone calls themselves are
-routed by the system dialer, so do not touch routing for them.
+Before each assistant microphone capture, `AudioSessionManager.prepare()` checks
+`availableCommunicationDevices` and requests a sole or already-active Bluetooth device.
+It waits up to 1.8 seconds for Android to report the requested communication route. Capture
+uses the system route when routing times out. Release runs when capture ends, before tool
+dispatch or speech playback. Android controls the call route during phone calls.

@@ -57,6 +57,23 @@ val stubContext = object : SkillContext {
 @OptIn(ExperimentalCoroutinesApi::class)
 class OrchestratorTest {
     @Test
+    fun missed_chat_speech_is_displayed_and_spoken() = runTest {
+        val stt = FakeStt(ArrayDeque(listOf(SttResult.Failure(SttFailure.NO_MATCH))))
+        val tts = FakeTts()
+        val assistant = Orchestrator(stt, tts, SkillRouter(emptyList()), stubContext, this)
+        val events = mutableListOf<AssistantEvent>()
+        backgroundScope.launch { assistant.events.collect { events += it } }
+        runCurrent()
+
+        assistant.onTrigger()
+        advanceUntilIdle()
+        runCurrent()
+
+        assertEquals(listOf(AssistantEvent.Responded(AssistantResponse(Spoken.DIDNT_CATCH))), events)
+        assertEquals(listOf(Spoken.DIDNT_CATCH), tts.spoken)
+    }
+
+    @Test
     fun wake_turn_retries_one_missed_command_after_a_spoken_prompt() = runTest {
         val stt = object : SttEngine {
             var attempts = 0
@@ -453,6 +470,24 @@ class OrchestratorTest {
         )
         o.onTrigger(); advanceUntilIdle()
         assertEquals(emptyList<String>(), tts.spoken)
+        assertEquals(AssistantState.IDLE, o.state.value)
+    }
+
+    @Test
+    fun continuous_voice_chat_stays_open_across_turns_and_exits_quietly_on_silence() = runTest {
+        val tts = FakeTts()
+        val stt = FakeStt(ArrayDeque(listOf(
+            SttResult.Text("Echo first"),
+            SttResult.Text("Echo second"),
+            SttResult.Failure(SttFailure.TIMEOUT),
+        )))
+        val o = Orchestrator(
+            stt, tts, SkillRouter(listOf(EchoSkill())), stubContext, this,
+            continuousVoice = { true },
+        )
+        o.onTrigger()
+        advanceUntilIdle()
+        assertEquals(listOf("first", "second"), tts.spoken)
         assertEquals(AssistantState.IDLE, o.state.value)
     }
 

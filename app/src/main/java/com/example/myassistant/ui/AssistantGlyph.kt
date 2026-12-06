@@ -37,6 +37,7 @@ internal enum class AssistantIcon {
     CHECK,
     PLUS,
     SEARCH,
+    REMOTE,
 }
 
 @Composable
@@ -220,6 +221,13 @@ internal fun AssistantGlyph(
                 AssistantIcon.SEARCH -> {
                     drawCircle(color, 6.5f, Offset(10.5f, 10.5f), style = stroke)
                     drawLine(color, Offset(15.5f, 15.5f), Offset(20f, 20f), 1.9f, StrokeCap.Round)
+                }
+                AssistantIcon.REMOTE -> {
+                    drawRoundRect(color, Offset(7f, 4f), Size(10f, 16f), CornerRadius(3f), style = stroke)
+                    drawArc(color, 230f, 80f, false, Offset(8f, 0.5f), Size(8f, 4f), style = stroke)
+                    drawCircle(color, 1.4f, Offset(12f, 9f))
+                    drawLine(color, Offset(10f, 13.5f), Offset(14f, 13.5f), 1.6f, StrokeCap.Round)
+                    drawLine(color, Offset(12f, 11.5f), Offset(12f, 15.5f), 1.6f, StrokeCap.Round)
                 }
             }
         }

@@ -7,6 +7,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.media.browse.MediaBrowser
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
@@ -14,6 +15,7 @@ import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.Bundle
 import android.provider.MediaStore
+import android.view.KeyEvent
 import com.example.myassistant.core.AssistantResponse
 import com.example.myassistant.core.Match
 import com.example.myassistant.core.Skill
@@ -109,28 +111,76 @@ class MediaSkill(
         val player = try {
             currentPlayer(context)
         } catch (_: SecurityException) {
-            return AssistantResponse("For playback controls, enable notification access for MyAssistant in Android settings when parked.")
-        } ?: return AssistantResponse("Open a music app and start playback first.")
+            null
+        }
+
+        if (player == null) {
+            if (dispatchMediaKey(context, action)) {
+                return AssistantResponse(
+                    spoken = playbackSpokenFeedback(action),
+                    display = playbackSpokenFeedback(action),
+                )
+            }
+            return AssistantResponse("Open a music app and start playback first.")
+        }
 
         val supported = when (action) {
             MediaAction.NEXT -> PlaybackState.ACTION_SKIP_TO_NEXT
             MediaAction.PREVIOUS -> PlaybackState.ACTION_SKIP_TO_PREVIOUS
             MediaAction.PAUSE -> PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE
+            MediaAction.STOP -> PlaybackState.ACTION_STOP or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE
             MediaAction.RESUME -> PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PLAY_PAUSE
             MediaAction.PLAY, MediaAction.SEARCH -> error("Expected a playback control")
         }
         val state = player.playbackState
         if (state == null || (state.actions and supported) == 0L) {
+            if (dispatchMediaKey(context, action)) {
+                return AssistantResponse(spoken = playbackSpokenFeedback(action))
+            }
             return AssistantResponse("Your current player doesn't support that command.")
         }
         when (action) {
             MediaAction.NEXT -> player.transportControls.skipToNext()
             MediaAction.PREVIOUS -> player.transportControls.skipToPrevious()
             MediaAction.PAUSE -> player.transportControls.pause()
+            MediaAction.STOP -> {
+                if ((state.actions and PlaybackState.ACTION_PAUSE) != 0L) {
+                    player.transportControls.pause()
+                } else {
+                    player.transportControls.stop()
+                }
+            }
             MediaAction.RESUME -> player.transportControls.play()
             MediaAction.PLAY, MediaAction.SEARCH -> error("Expected a playback control")
         }
-        return AssistantResponse(spoken = "", display = "Playback command sent.")
+        return AssistantResponse(spoken = "", display = playbackSpokenFeedback(action))
+    }
+
+    private fun playbackSpokenFeedback(action: MediaAction): String = when (action) {
+        MediaAction.NEXT -> "Skipping to next track."
+        MediaAction.PREVIOUS -> "Playing previous track."
+        MediaAction.PAUSE -> "Playback paused."
+        MediaAction.STOP -> "Music stopped."
+        MediaAction.RESUME -> "Resuming playback."
+        else -> "Playback command sent."
+    }
+
+    private fun dispatchMediaKey(context: Context, action: MediaAction): Boolean {
+        val keyCode = when (action) {
+            MediaAction.NEXT -> KeyEvent.KEYCODE_MEDIA_NEXT
+            MediaAction.PREVIOUS -> KeyEvent.KEYCODE_MEDIA_PREVIOUS
+            MediaAction.PAUSE -> KeyEvent.KEYCODE_MEDIA_PAUSE
+            MediaAction.STOP -> KeyEvent.KEYCODE_MEDIA_PAUSE
+            MediaAction.RESUME -> KeyEvent.KEYCODE_MEDIA_PLAY
+            MediaAction.PLAY, MediaAction.SEARCH -> return false
+        }
+        val audio = context.getSystemService(AudioManager::class.java) ?: return false
+        if (!audio.isMusicActive && action != MediaAction.RESUME) return false
+        return runCatching {
+            audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
+            audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
+            true
+        }.getOrDefault(false)
     }
 
     private suspend fun playSearch(context: Context, query: String, appName: String): AssistantResponse {

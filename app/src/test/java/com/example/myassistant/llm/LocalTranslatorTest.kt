@@ -40,7 +40,31 @@ class LocalTranslatorTest {
         assertEquals("or-IN", odia.tag)
         val prompt = translator().prompt("How much is the ticket?", InterpreterLanguage.ENGLISH, odia)
         assertTrue(prompt.contains("Translate from English to Odia (Oriya, ଓଡ଼ିଆ)"))
+        assertTrue(prompt.contains("Odia script ONLY"))
         assertTrue(prompt.contains("Odia translation in its native script"))
+    }
+
+    @Test fun telugu_to_odia_retries_when_model_echoes_source_script() = runTest {
+        var calls = 0
+        val retryLlm = object : LlmEngine {
+            override val isLoaded: Boolean = true
+            override suspend fun load() = Unit
+            override fun unload() = Unit
+            override fun generateStream(prompt: String, maxTokens: Int): Flow<String> = flow {
+                calls++
+                emit(
+                    if (calls == 1) "పూరీకి వెళ్ళే బస్సు ఏ సమయానికి వస్తుంది"
+                    else "ପୁରୀକୁ ଯାଉଥିବା ବସ୍ କେତେବେଳେ ଆସିବ?",
+                )
+            }
+        }
+        val result = translator(retryLlm).translate(
+            "పూరీకి వెళ్ళే బస్ ఏ టైంకి వస్తుంది",
+            InterpreterLanguage.TELUGU,
+            InterpreterLanguage.ODIA,
+        )
+        assertEquals(2, calls)
+        assertEquals(Translation.Ok("ପୁରୀକୁ ଯାଉଥିବା ବସ୍ କେତେବେଳେ ଆସିବ?"), result)
     }
 
     @Test fun same_language_returns_the_source_unchanged() = runTest {

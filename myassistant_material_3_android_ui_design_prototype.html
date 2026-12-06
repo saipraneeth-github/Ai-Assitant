@@ -1,0 +1,858 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MyAssistant — Material 3 Android UI Design Prototype</title>
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script src="https://unpkg.com/lucide@0.460.0/dist/umd/lucide.min.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+  body { font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif; }
+  .mono { font-family: 'JetBrains Mono', monospace; }
+  @keyframes wavePulse {
+    0%, 100% { transform: scaleY(0.35); }
+    50% { transform: scaleY(1); }
+  }
+  .wave-bar { animation: wavePulse 0.9s ease-in-out infinite; transform-origin: center; }
+  .wave-bar:nth-child(2) { animation-delay: 0.12s; }
+  .wave-bar:nth-child(3) { animation-delay: 0.24s; }
+  .wave-bar:nth-child(4) { animation-delay: 0.36s; }
+  .wave-bar:nth-child(5) { animation-delay: 0.48s; }
+  .phone-scroll::-webkit-scrollbar { width: 4px; }
+  .phone-scroll::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.35); border-radius: 999px; }
+</style>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen antialiased">
+
+<div class="max-w-6xl mx-auto px-4 py-6 lg:py-8">
+  <!-- Top Workspace Header -->
+  <header class="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-slate-800">
+    <div>
+      <div class="flex items-center gap-2.5">
+        <span class="inline-flex items-center justify-center w-8 h-8 rounded-xl bg-blue-600/20 text-blue-400 border border-blue-500/30">
+          <i data-lucide="mic" class="w-4 h-4"></i>
+        </span>
+        <h1 class="text-xl font-semibold tracking-tight text-white">MyAssistant — Material 3 UI Prototype</h1>
+      </div>
+      <p class="text-sm text-slate-400 mt-1">Interactive Compose-ready design covering Home Voice Loop, Results &amp; 45s Confirmations, T-081 History/Undo, T-060 Settings &amp; Policies, and Local Gemma Diagnostics.</p>
+    </div>
+
+    <div class="flex flex-wrap items-center gap-2">
+      <button id="themeToggleBtn" type="button" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">
+        <i data-lucide="sun" class="w-3.5 h-3.5"></i>
+        <span id="themeToggleLabel">Light M3</span>
+      </button>
+      <div class="inline-flex items-center bg-slate-900 border border-slate-800 rounded-lg p-1 gap-1" role="group" aria-label="Simulate voice state">
+        <button type="button" data-sim="IDLE" class="sim-btn px-2.5 py-1 rounded text-xs font-medium transition">Idle</button>
+        <button type="button" data-sim="LISTENING" class="sim-btn px-2.5 py-1 rounded text-xs font-medium transition">Listening</button>
+        <button type="button" data-sim="THINKING" class="sim-btn px-2.5 py-1 rounded text-xs font-medium transition">Thinking</button>
+        <button type="button" data-sim="SPEAKING" class="sim-btn px-2.5 py-1 rounded text-xs font-medium transition">Speaking</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main 2-Column Layout: Interactive Android Frame + Design Spec Panel -->
+  <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 mt-6 items-start">
+
+    <!-- Left: Interactive Android Phone Mockup -->
+    <div class="lg:col-span-6 flex justify-center">
+      <div id="phoneShell" class="w-full max-w-[392px] h-[780px] rounded-[40px] border-[8px] border-slate-800 shadow-2xl overflow-hidden flex flex-col relative transition-colors duration-200 bg-[#0F131A] text-slate-100">
+
+        <!-- Android Status Bar -->
+        <div id="statusBar" class="px-6 pt-3 pb-1.5 flex items-center justify-between text-[11px] font-medium opacity-75 shrink-0">
+          <span class="mono">08:31</span>
+          <div class="w-16 h-4 rounded-full bg-black/50"></div>
+          <div class="flex items-center gap-1.5">
+            <i data-lucide="bluetooth" class="w-3 h-3 text-blue-400" title="BT Headset Ready"></i>
+            <i data-lucide="wifi" class="w-3 h-3"></i>
+            <span class="mono">94%</span>
+          </div>
+        </div>
+
+        <!-- App Top Bar -->
+        <div id="appTopBar" class="px-4 py-2.5 flex items-center justify-between border-b shrink-0 border-slate-800/80">
+          <div class="flex items-center gap-2">
+            <div class="w-7 h-7 rounded-xl bg-blue-600 flex items-center justify-center text-white font-semibold text-xs">M</div>
+            <div>
+              <div class="text-sm font-semibold leading-tight">MyAssistant</div>
+              <div id="topModelBadge" class="text-[11px] flex items-center gap-1 text-emerald-400">
+                <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+                <span>Gemma-4-E2B · Ready</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Compact Mode Selector Pill (ARCHITECTURE §9: always visible) -->
+          <div id="modePillGroup" class="inline-flex items-center rounded-full p-0.5 text-[11px] font-medium border border-slate-700/80 bg-slate-900/70">
+            <button type="button" data-mode="OFFLINE" class="mode-btn px-2.5 py-1 rounded-full transition">Offline</button>
+            <button type="button" data-mode="PRIVATE" class="mode-btn px-2.5 py-1 rounded-full transition">Private</button>
+            <button type="button" data-mode="ONLINE" class="mode-btn px-2.5 py-1 rounded-full transition">Online</button>
+          </div>
+        </div>
+
+        <!-- Dynamic Screen Body -->
+        <div id="screenBody" class="flex-1 overflow-y-auto phone-scroll px-4 py-3 space-y-3"></div>
+
+        <!-- Sticky Bottom Voice & Command Dock (Visible on Home Tab) -->
+        <div id="voiceDock" class="px-4 pt-2 pb-3 border-t shrink-0 border-slate-800/80 bg-[#0F131A]/95">
+          <!-- Live State Banner when active -->
+          <div id="liveStateBanner" class="hidden mb-2 px-3 py-2 rounded-2xl flex items-center justify-between text-xs bg-blue-600/15 border border-blue-500/30 text-blue-300">
+            <div class="flex items-center gap-2">
+              <div id="waveformBars" class="flex items-center gap-0.5 h-4">
+                <span class="wave-bar w-0.5 h-3 bg-blue-400 rounded-full"></span>
+                <span class="wave-bar w-0.5 h-4 bg-blue-400 rounded-full"></span>
+                <span class="wave-bar w-0.5 h-3.5 bg-blue-400 rounded-full"></span>
+                <span class="wave-bar w-0.5 h-4 bg-blue-400 rounded-full"></span>
+                <span class="wave-bar w-0.5 h-2.5 bg-blue-400 rounded-full"></span>
+              </div>
+              <span id="liveStateText" class="font-medium">Listening…</span>
+            </div>
+            <button id="stopStateBtn" type="button" class="text-[11px] font-semibold underline">Stop</button>
+          </div>
+
+          <!-- Quick Try Chips -->
+          <div id="quickChips" class="flex gap-1.5 overflow-x-auto pb-2 no-scrollbar">
+            <button type="button" data-cmd="Set a timer for 5 minutes" class="chip-btn shrink-0 px-2.5 py-1 rounded-full text-[11px] font-medium border border-slate-700/80 hover:border-blue-500/60 transition">Timer 5m</button>
+            <button type="button" data-cmd="Call Amma" class="chip-btn shrink-0 px-2.5 py-1 rounded-full text-[11px] font-medium border border-slate-700/80 hover:border-blue-500/60 transition">Call Amma</button>
+            <button type="button" data-cmd="Why does the sky look blue?" class="chip-btn shrink-0 px-2.5 py-1 rounded-full text-[11px] font-medium border border-slate-700/80 hover:border-blue-500/60 transition">Offline Q&amp;A</button>
+            <button type="button" data-cmd="Search electric car news" class="chip-btn shrink-0 px-2.5 py-1 rounded-full text-[11px] font-medium border border-slate-700/80 hover:border-blue-500/60 transition">Web Q&amp;A</button>
+          </div>
+
+          <!-- Input + Push-to-Talk Orb -->
+          <div class="flex items-center gap-2">
+            <div class="flex-1 flex items-center rounded-full border border-slate-700/90 px-3.5 py-2 bg-slate-900/60" id="inputWrap">
+              <input id="cmdInput" type="text" placeholder="Type a command…" class="bg-transparent text-sm w-full focus:outline-none placeholder:text-slate-500" />
+              <button id="sendCmdBtn" type="button" class="ml-2 text-blue-400 hover:text-blue-300 transition" aria-label="Run command">
+                <i data-lucide="arrow-up-circle" class="w-5 h-5"></i>
+              </button>
+            </div>
+            <button id="talkOrbBtn" type="button" class="w-12 h-12 rounded-full bg-blue-600 hover:bg-blue-500 text-white shadow-lg shadow-blue-600/30 flex items-center justify-center shrink-0 transition active:scale-95" aria-label="Talk">
+              <i id="talkOrbIcon" data-lucide="mic" class="w-5 h-5"></i>
+            </button>
+          </div>
+        </div>
+
+        <!-- Bottom Navigation Bar (4 Material 3 Destinations) -->
+        <nav id="bottomNav" class="px-2 py-2 border-t grid grid-cols-4 gap-1 shrink-0 border-slate-800/80 bg-[#0B0E14]">
+          <button type="button" data-tab="home" class="nav-btn flex flex-col items-center py-1 rounded-xl text-[11px] font-medium transition">
+            <i data-lucide="sparkles" class="w-4 h-4 mb-0.5"></i>
+            <span>Assistant</span>
+          </button>
+          <button type="button" data-tab="history" class="nav-btn flex flex-col items-center py-1 rounded-xl text-[11px] font-medium transition">
+            <i data-lucide="history" class="w-4 h-4 mb-0.5"></i>
+            <span>History</span>
+          </button>
+          <button type="button" data-tab="settings" class="nav-btn flex flex-col items-center py-1 rounded-xl text-[11px] font-medium transition">
+            <i data-lucide="sliders-horizontal" class="w-4 h-4 mb-0.5"></i>
+            <span>Settings</span>
+          </button>
+          <button type="button" data-tab="model" class="nav-btn flex flex-col items-center py-1 rounded-xl text-[11px] font-medium transition">
+            <i data-lucide="cpu" class="w-4 h-4 mb-0.5"></i>
+            <span>Model</span>
+          </button>
+        </nav>
+
+        <!-- In-phone Toast -->
+        <div id="phoneToast" class="hidden absolute bottom-20 left-4 right-4 px-3.5 py-2.5 rounded-xl bg-slate-800 text-white text-xs font-medium shadow-xl border border-slate-700 text-center z-20"></div>
+      </div>
+    </div>
+
+    <!-- Right: Design Rationale & Compose Mapping -->
+    <div class="lg:col-span-6 space-y-5">
+      <div class="rounded-2xl bg-slate-900/70 border border-slate-800 p-5">
+        <h2 class="text-base font-semibold text-white">What changes from the current <code>AssistantScreen.kt</code></h2>
+        <div class="mt-3 space-y-3 text-sm text-slate-300 leading-relaxed">
+          <p><strong class="text-white">1. Debug clutter moves off Home:</strong> The current screen prints raw <code>adb push</code> paths and model status lines above the transcript. Moving them into the dedicated <strong>Model</strong> tab keeps the Home screen focused on voice and results.</p>
+          <p><strong class="text-white">2. First-class 45s Confirmation Cards:</strong> Instead of burying confirmation prompts as plain text lines, pending actions render as an elevated M3 card with a live 45-second progress bar and tactile <strong>Confirm / Cancel</strong> buttons (supporting both voice and one-hand tap per <code>T-080</code> / <code>T-082</code>).</p>
+          <p><strong class="text-white">3. Provenance badges on every reply:</strong> Each assistant bubble declares whether it ran via a deterministic <code>&lt;1 ms Local Rule</code>, <code>Gemma-4-E2B Offline</code>, or <code>Consent-Gated Web</code> so privacy boundaries stay visible at a glance.</p>
+          <p><strong class="text-white">4. Settings &amp; T-081 Policy Guardrails:</strong> The <strong>Settings</strong> tab wires directly to your existing <code>SettingsStore</code> keys (<code>homeCity</code>, <code>speechRate</code>, <code>idleTimeoutMs</code>) and adds per-tool policy chips that lock destructive/external tools (<code>Call</code>, <code>SMS</code>, <code>Calendar</code>) so they can never be downgraded to <code>AUTO_RUN</code>.</p>
+        </div>
+      </div>
+
+      <div class="rounded-2xl bg-slate-900/70 border border-slate-800 p-5">
+        <h2 class="text-base font-semibold text-white">Jetpack Compose Component Map</h2>
+        <div class="mt-3 overflow-x-auto">
+          <table class="w-full text-left text-xs border-collapse">
+            <thead>
+              <tr class="border-b border-slate-800 text-slate-400 mono">
+                <th class="py-2 pr-3">Screen / Surface</th>
+                <th class="py-2 pr-3">Compose Target</th>
+                <th class="py-2">Backed By</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-800/70 text-slate-300">
+              <tr>
+                <td class="py-2.5 pr-3 font-medium text-white">Top Bar + Mode Pill</td>
+                <td class="py-2.5 pr-3 mono text-blue-300">ModeToggle.kt</td>
+                <td class="py-2.5"><code>SettingsStore.mode</code></td>
+              </tr>
+              <tr>
+                <td class="py-2.5 pr-3 font-medium text-white">Transcript + Results</td>
+                <td class="py-2.5 pr-3 mono text-blue-300">ResultsPanel.kt</td>
+                <td class="py-2.5"><code>AssistantViewModel.transcript</code></td>
+              </tr>
+              <tr>
+                <td class="py-2.5 pr-3 font-medium text-white">45s Confirm Card</td>
+                <td class="py-2.5 pr-3 mono text-blue-300">ConfirmCard.kt (new)</td>
+                <td class="py-2.5"><code>Orchestrator.pending</code></td>
+              </tr>
+              <tr>
+                <td class="py-2.5 pr-3 font-medium text-white">History &amp; Undo</td>
+                <td class="py-2.5 pr-3 mono text-blue-300">HistoryScreen.kt (T-081)</td>
+                <td class="py-2.5">Room v2 <code>ActionLogDao</code></td>
+              </tr>
+              <tr>
+                <td class="py-2.5 pr-3 font-medium text-white">Settings &amp; Policies</td>
+                <td class="py-2.5 pr-3 mono text-blue-300">SettingsScreen.kt (T-060)</td>
+                <td class="py-2.5"><code>SettingsStore</code> + <code>ToolPolicyDao</code></td>
+              </tr>
+              <tr>
+                <td class="py-2.5 pr-3 font-medium text-white">Local Model</td>
+                <td class="py-2.5 pr-3 mono text-blue-300">ModelScreen.kt (T-052)</td>
+                <td class="py-2.5"><code>ModelManager</code> + <code>modelRun</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="rounded-2xl bg-slate-900/70 border border-slate-800 p-5">
+        <h2 class="text-base font-semibold text-white">Try these interactive flows in the preview</h2>
+        <ul class="mt-2.5 space-y-1.5 text-sm text-slate-300 list-disc pl-5">
+          <li>Tap <strong>Call Amma</strong> or type a command to trigger the live 45-second confirmation card, then approve or cancel it.</li>
+          <li>Switch the top pill between <strong>Offline</strong>, <strong>Private</strong>, and <strong>Online</strong>, then tap <strong>Web Q&amp;A</strong> to see how routing changes.</li>
+          <li>Open <strong>History</strong> to test PII-free action logging and one-tap <strong>Undo</strong> on a note or reminder.</li>
+          <li>Open <strong>Settings</strong> to adjust Home City, TTS speed, and try changing a locked safety-critical tool policy.</li>
+          <li>Open <strong>Model</strong> to run a simulated streamed Gemma generation and test <strong>Release model</strong> RAM recovery.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const state = {
+  theme: 'dark',
+  tab: 'home',
+  voiceState: 'IDLE',
+  mode: 'OFFLINE',
+  homeCity: 'Hyderabad',
+  speechRate: 1.0,
+  idleTimeout: '10 min',
+  modelLoaded: true,
+  modelPssMb: 1530,
+  modelBackend: 'CPU',
+  modelRunning: false,
+  modelOutput: '',
+  modelMetrics: 'Load 4.76 s · TTFT 0.97 s · ~22 chunks/s',
+  confirmTimer: null,
+  pendingConfirm: {
+    id: 'c-1',
+    title: 'Call Amma on mobile?',
+    detail: 'Requires voice or tap confirmation · 45s window',
+    remaining: 42,
+    onApproveText: 'Calling Amma.',
+    onApproveBadge: 'Local Rule · ACTION_CALL',
+    opType: 'call_handoff'
+  },
+  transcript: [
+    {
+      kind: 'HEARD',
+      text: 'Set a timer for 5 minutes'
+    },
+    {
+      kind: 'RESPONDED',
+      badge: 'Local Rule · <1 ms',
+      badgeTone: 'emerald',
+      text: 'Timer set for 5 minutes.'
+    },
+    {
+      kind: 'HEARD',
+      text: 'Why does the sky look blue?'
+    },
+    {
+      kind: 'RESPONDED',
+      badge: 'Gemma-4-E2B · Offline',
+      badgeTone: 'blue',
+      text: 'Sunlight scatters off nitrogen and oxygen molecules in Earth’s atmosphere. Shorter blue wavelengths scatter much more strongly than red wavelengths (Rayleigh scattering), filling the daytime sky with blue light.'
+    }
+  ],
+  history: [
+    { id: 'act-104', opType: 'add_note', time: '08:28', outcome: 'Saved', target: 'notes #42', undoable: true, undone: false },
+    { id: 'act-103', opType: 'set_reminder', time: '08:15', outcome: 'Scheduled (exact)', target: 'reminders #19', undoable: true, undone: false },
+    { id: 'act-102', opType: 'set_timer', time: '08:04', outcome: 'Started (5m)', target: 'system_clock', undoable: false, undone: false },
+    { id: 'act-101', opType: 'sms_draft', time: 'Yesterday', outcome: 'Draft opened', target: 'intent_handoff', undoable: false, undone: false }
+  ],
+  policies: [
+    { id: 'set_timer', label: 'Timers & Alarms', policy: 'AUTO_RUN', locked: false },
+    { id: 'add_note', label: 'Save Local Notes', policy: 'AUTO_RUN', locked: false },
+    { id: 'reminder', label: 'Schedule Reminders', policy: 'AUTO_RUN', locked: false },
+    { id: 'web_search', label: 'Web Lookup', policy: 'ASK_FIRST', locked: false },
+    { id: 'call', label: 'Direct Phone Calls', policy: 'ASK_FIRST', locked: true },
+    { id: 'send_sms_draft', label: 'SMS Drafts', policy: 'ASK_FIRST', locked: true },
+    { id: 'create_calendar_event', label: 'Calendar Drafts', policy: 'ASK_FIRST', locked: true }
+  ]
+};
+
+let toastTimer = null;
+function showToast(msg) {
+  const el = document.getElementById('phoneToast');
+  el.textContent = msg;
+  el.classList.remove('hidden');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.add('hidden'), 2400);
+}
+
+function startConfirmCountdown() {
+  clearInterval(state.confirmTimer);
+  if (!state.pendingConfirm) return;
+  state.confirmTimer = setInterval(() => {
+    if (!state.pendingConfirm) { clearInterval(state.confirmTimer); return; }
+    state.pendingConfirm.remaining = Math.max(0, state.pendingConfirm.remaining - 1);
+    if (state.pendingConfirm.remaining === 0) {
+      state.pendingConfirm = null;
+      clearInterval(state.confirmTimer);
+      showToast('Confirmation expired after 45s');
+      render();
+    } else {
+      const bar = document.getElementById('confirmBar');
+      const sec = document.getElementById('confirmSec');
+      if (bar) bar.style.width = `${(state.pendingConfirm.remaining / 45) * 100}%`;
+      if (sec) sec.textContent = `${state.pendingConfirm.remaining}s`;
+    }
+  }, 1000);
+}
+
+function runCommand(raw) {
+  const text = raw.trim();
+  if (!text) return;
+  state.tab = 'home';
+  state.transcript.push({ kind: 'HEARD', text });
+  const low = text.toLowerCase();
+
+  if (low.includes('timer')) {
+    state.transcript.push({
+      kind: 'RESPONDED',
+      badge: 'Local Rule · <1 ms',
+      badgeTone: 'emerald',
+      text: 'Timer started for 5 minutes.'
+    });
+    state.history.unshift({ id: `act-${Date.now()}`, opType: 'set_timer', time: 'Just now', outcome: 'Started', target: 'system_clock', undoable: false, undone: false });
+  } else if (low.includes('call')) {
+    state.pendingConfirm = {
+      id: `c-${Date.now()}`,
+      title: 'Call Amma on mobile?',
+      detail: 'Requires voice or tap confirmation · 45s window',
+      remaining: 45,
+      onApproveText: 'Calling Amma.',
+      onApproveBadge: 'Local Rule · ACTION_CALL',
+      opType: 'call_handoff'
+    };
+    startConfirmCountdown();
+  } else if (low.includes('search') || low.includes('news') || low.includes('electric')) {
+    if (state.mode === 'OFFLINE') {
+      state.transcript.push({
+        kind: 'RESPONDED',
+        badge: 'Offline Guard',
+        badgeTone: 'amber',
+        text: 'I don’t have enough reliable information offline. Switch the mode pill to Private or Online to look it up.'
+      });
+    } else {
+      const isOnline = state.mode === 'ONLINE';
+      state.transcript.push({
+        kind: 'RESPONDED',
+        badge: isOnline ? 'Gemini Grounded · Online' : 'PrivatePipeline · Local Gemma',
+        badgeTone: 'blue',
+        text: 'Global EV sales rose sharply in 2026 as LFP battery costs dropped below $65/kWh and 800V fast-charging expanded across mid-range models.',
+        keyPoints: [
+          'LFP cell pricing drove sub-$25k compact EV launches across India and Europe.',
+          '800V architectures cut 10–80% highway charging stops under 18 minutes.',
+          'Solid-state pilot fleets entered limited commercial testing.'
+        ],
+        sources: isOnline
+          ? ['IEA Global EV Outlook', 'Reuters Autos']
+          : ['Brave Search · 3 fetched pages (TextRank 800 tok)']
+      });
+    }
+  } else if (low.includes('note') || low.includes('jot')) {
+    state.transcript.push({
+      kind: 'RESPONDED',
+      badge: 'Gemma Tool · Grounded',
+      badgeTone: 'blue',
+      text: `Saved note: “${text.replace(/^(jot down|note)\s*/i, '')}”.`
+    });
+    state.history.unshift({ id: `act-${Date.now()}`, opType: 'add_note', time: 'Just now', outcome: 'Saved', target: `notes #${43 + state.history.length}`, undoable: true, undone: false });
+  } else {
+    state.transcript.push({
+      kind: 'RESPONDED',
+      badge: 'Gemma-4-E2B · Offline',
+      badgeTone: 'blue',
+      text: 'Sunlight scatters off atmospheric molecules—shorter blue wavelengths scatter much more strongly than red ones, which is why a clear daytime sky appears blue.'
+    });
+  }
+
+  render();
+  const body = document.getElementById('screenBody');
+  body.scrollTop = body.scrollHeight;
+}
+
+function renderHome() {
+  const isDark = state.theme === 'dark';
+  const cardBg = isDark ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200 shadow-sm';
+  const userBg = isDark ? 'bg-blue-600 text-white' : 'bg-blue-600 text-white';
+  const muted = isDark ? 'text-slate-400' : 'text-slate-500';
+
+  let html = '';
+
+  state.transcript.forEach(item => {
+    if (item.kind === 'HEARD') {
+      html += `
+        <div class="flex justify-end">
+          <div class="max-w-[82%] px-3.5 py-2.5 rounded-2xl rounded-tr-sm text-sm ${userBg}">
+            ${item.text}
+          </div>
+        </div>`;
+    } else {
+      const toneClass = item.badgeTone === 'emerald'
+        ? (isDark ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' : 'bg-emerald-50 text-emerald-800 border-emerald-200')
+        : item.badgeTone === 'amber'
+          ? (isDark ? 'bg-amber-500/15 text-amber-300 border-amber-500/30' : 'bg-amber-50 text-amber-800 border-amber-200')
+          : (isDark ? 'bg-blue-500/15 text-blue-300 border-blue-500/30' : 'bg-blue-50 text-blue-800 border-blue-200');
+
+      const kpHtml = item.keyPoints ? `
+        <ol class="mt-2.5 pt-2.5 border-t ${isDark ? 'border-slate-800' : 'border-slate-100'} space-y-1.5 text-xs list-decimal pl-4">
+          ${item.keyPoints.map(k => `<li>${k}</li>`).join('')}
+        </ol>` : '';
+
+      const srcHtml = item.sources ? `
+        <div class="mt-2.5 flex flex-wrap gap-1.5">
+          ${item.sources.map(s => `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium border ${isDark ? 'border-slate-700 bg-slate-800/80 text-slate-300' : 'border-slate-200 bg-slate-50 text-slate-700'}"><i data-lucide="external-link" class="w-2.5 h-2.5"></i>${s}</span>`).join('')}
+        </div>` : '';
+
+      html += `
+        <div class="flex justify-start">
+          <div class="max-w-[92%] px-3.5 py-3 rounded-2xl rounded-tl-sm border ${cardBg}">
+            <div class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-medium border mb-1.5 ${toneClass}">${item.badge}</div>
+            <p class="text-sm leading-relaxed">${item.text}</p>
+            ${kpHtml}
+            ${srcHtml}
+          </div>
+        </div>`;
+    }
+  });
+
+  if (state.pendingConfirm) {
+    const c = state.pendingConfirm;
+    const pct = Math.round((c.remaining / 45) * 100);
+    html += `
+      <div class="rounded-2xl border p-3.5 ${isDark ? 'bg-amber-500/10 border-amber-500/40' : 'bg-amber-50 border-amber-300'}">
+        <div class="flex items-start justify-between gap-2">
+          <div>
+            <div class="text-xs font-semibold uppercase tracking-wide ${isDark ? 'text-amber-300' : 'text-amber-800'}">Confirmation Required</div>
+            <div class="text-sm font-semibold mt-0.5">${c.title}</div>
+            <div class="text-[11px] ${muted} mt-0.5">${c.detail}</div>
+          </div>
+          <span id="confirmSec" class="mono text-xs font-semibold ${isDark ? 'text-amber-300' : 'text-amber-800'}">${c.remaining}s</span>
+        </div>
+        <div class="w-full h-1 rounded-full mt-2.5 overflow-hidden ${isDark ? 'bg-slate-800' : 'bg-amber-200'}">
+          <div id="confirmBar" class="h-full bg-amber-500 transition-all duration-500" style="width:${pct}%"></div>
+        </div>
+        <div class="grid grid-cols-2 gap-2 mt-3">
+          <button type="button" id="confirmNoBtn" class="py-2 rounded-xl text-xs font-semibold border ${isDark ? 'border-slate-700 hover:bg-slate-800' : 'border-slate-300 bg-white hover:bg-slate-50'}">Cancel</button>
+          <button type="button" id="confirmYesBtn" class="py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white">Confirm</button>
+        </div>
+      </div>`;
+  }
+
+  return html;
+}
+
+function renderHistory() {
+  const isDark = state.theme === 'dark';
+  const cardBg = isDark ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200 shadow-sm';
+  const muted = isDark ? 'text-slate-400' : 'text-slate-500';
+
+  return `
+    <div class="space-y-3">
+      <div class="px-1">
+        <div class="text-sm font-semibold">Action History (T-081)</div>
+        <p class="text-xs ${muted} mt-0.5">PII-free Room log: operation type, time, outcome, and opaque ID only. Contacts and message text are never stored.</p>
+      </div>
+      ${state.history.map(item => `
+        <div class="rounded-2xl border p-3 flex items-center justify-between gap-3 ${cardBg}">
+          <div>
+            <div class="flex items-center gap-2">
+              <span class="mono text-xs font-semibold">${item.opType}</span>
+              <span class="text-[11px] ${muted}">${item.time}</span>
+            </div>
+            <div class="text-xs ${muted} mt-0.5">${item.undone ? 'Undone · Record removed' : `${item.outcome} · ${item.target}`}</div>
+          </div>
+          ${item.undoable ? `
+            <button type="button" data-undo="${item.id}" ${item.undone ? 'disabled' : ''} class="undo-btn px-2.5 py-1.5 rounded-xl text-xs font-medium border transition ${item.undone ? 'opacity-40 cursor-not-allowed border-slate-700' : (isDark ? 'border-blue-500/40 text-blue-300 hover:bg-blue-500/15' : 'border-blue-300 text-blue-700 hover:bg-blue-50')}">
+              ${item.undone ? 'Undone' : 'Undo'}
+            </button>` : `<span class="text-[10px] mono ${muted}">Handoff</span>`}
+        </div>
+      `).join('')}
+    </div>`;
+}
+
+function renderSettings() {
+  const isDark = state.theme === 'dark';
+  const cardBg = isDark ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200 shadow-sm';
+  const muted = isDark ? 'text-slate-400' : 'text-slate-500';
+
+  return `
+    <div class="space-y-4">
+      <div class="rounded-2xl border p-3.5 space-y-3 ${cardBg}">
+        <div class="text-xs font-semibold uppercase tracking-wide ${muted}">Assistant Preferences (T-060)</div>
+        <div>
+          <label class="text-xs font-medium block mb-1" for="cityInput">Home City (Open-Meteo Weather)</label>
+          <input id="cityInput" type="text" value="${state.homeCity}" class="w-full px-3 py-1.5 rounded-xl text-sm border ${isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-slate-50 border-slate-300 text-slate-900'}" />
+        </div>
+        <div>
+          <div class="flex justify-between text-xs font-medium mb-1">
+            <label for="rateSlider">TTS Speech Rate</label>
+            <span id="rateVal" class="mono">${state.speechRate.toFixed(1)}x</span>
+          </div>
+          <input id="rateSlider" type="range" min="0.7" max="1.5" step="0.1" value="${state.speechRate}" class="w-full accent-blue-600" />
+        </div>
+        <div>
+          <div class="text-xs font-medium mb-1.5">Local Model Idle Unload</div>
+          <div class="grid grid-cols-4 gap-1.5">
+            ${['5 min', '10 min', '30 min', 'Never'].map(opt => `
+              <button type="button" data-timeout="${opt}" class="timeout-btn py-1.5 rounded-xl text-[11px] font-medium border transition ${state.idleTimeout === opt ? 'bg-blue-600 text-white border-blue-600' : (isDark ? 'border-slate-700 text-slate-300' : 'border-slate-300 text-slate-700')}">${opt}</button>
+            `).join('')}
+          </div>
+        </div>
+      </div>
+
+      <div class="rounded-2xl border p-3.5 space-y-2.5 ${cardBg}">
+        <div class="flex items-center justify-between">
+          <div class="text-xs font-semibold uppercase tracking-wide ${muted}">Tool Policies (T-081)</div>
+          <span class="text-[10px] ${muted}">Safety floor enforced</span>
+        </div>
+        ${state.policies.map(p => `
+          <div class="flex items-center justify-between py-1.5 border-t ${isDark ? 'border-slate-800/80' : 'border-slate-100'}">
+            <div>
+              <div class="text-xs font-medium flex items-center gap-1.5">
+                <span>${p.label}</span>
+                ${p.locked ? `<i data-lucide="lock" class="w-3 h-3 text-amber-400" title="Cannot downgrade to Auto"></i>` : ''}
+              </div>
+              <div class="mono text-[10px] ${muted}">${p.id}</div>
+            </div>
+            <button type="button" data-policy="${p.id}" class="policy-btn px-2.5 py-1 rounded-lg text-[10px] font-semibold mono border transition ${
+              p.policy === 'AUTO_RUN'
+                ? (isDark ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30' : 'bg-emerald-50 text-emerald-800 border-emerald-200')
+                : p.policy === 'ASK_FIRST'
+                  ? (isDark ? 'bg-amber-500/15 text-amber-300 border-amber-500/30' : 'bg-amber-50 text-amber-800 border-amber-200')
+                  : (isDark ? 'bg-slate-800 text-slate-400 border-slate-700' : 'bg-slate-100 text-slate-500 border-slate-300')
+            }">${p.policy}</button>
+          </div>
+        `).join('')}
+      </div>
+    </div>`;
+}
+
+function renderModel() {
+  const isDark = state.theme === 'dark';
+  const cardBg = isDark ? 'bg-slate-900/90 border-slate-800' : 'bg-white border-slate-200 shadow-sm';
+  const muted = isDark ? 'text-slate-400' : 'text-slate-500';
+  const ramPct = Math.min(100, Math.round((state.modelPssMb / 2400) * 100));
+
+  return `
+    <div class="space-y-3.5">
+      <div class="rounded-2xl border p-3.5 ${cardBg}">
+        <div class="flex items-center justify-between">
+          <div>
+            <div class="text-sm font-semibold">Gemma-4-E2B-it</div>
+            <div class="mono text-[11px] ${muted}">gemma-4-E2B-it.litertlm · 2.59 GB</div>
+          </div>
+          <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold ${state.modelLoaded ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30' : 'bg-slate-700/40 text-slate-400 border border-slate-700'}">
+            ${state.modelLoaded ? 'Loaded' : 'Unloaded'}
+          </span>
+        </div>
+
+        <div class="mt-3">
+          <div class="flex justify-between text-[11px] ${muted} mb-1">
+            <span>App Memory (PSS)</span>
+            <span class="mono">${state.modelPssMb} MiB</span>
+          </div>
+          <div class="w-full h-1.5 rounded-full overflow-hidden ${isDark ? 'bg-slate-800' : 'bg-slate-200'}">
+            <div class="h-full bg-blue-500 transition-all duration-300" style="width:${ramPct}%"></div>
+          </div>
+        </div>
+
+        <div class="mt-3 flex items-center justify-between text-xs">
+          <span class="${muted}">LiteRT-LM 0.18.0 Backend</span>
+          <div class="inline-flex rounded-lg border ${isDark ? 'border-slate-700' : 'border-slate-300'} overflow-hidden">
+            <button type="button" data-backend="CPU" class="backend-btn px-2.5 py-1 text-[11px] font-medium ${state.modelBackend === 'CPU' ? 'bg-blue-600 text-white' : ''}">CPU</button>
+            <button type="button" data-backend="GPU" class="backend-btn px-2.5 py-1 text-[11px] font-medium ${state.modelBackend === 'GPU' ? 'bg-blue-600 text-white' : ''}">GPU</button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2 mt-3">
+          <button type="button" id="runSmokeBtn" class="py-2 rounded-xl text-xs font-semibold bg-blue-600 hover:bg-blue-500 text-white">${state.modelRunning ? 'Streaming…' : 'Stream Smoke Test'}</button>
+          <button type="button" id="releaseModelBtn" class="py-2 rounded-xl text-xs font-semibold border ${isDark ? 'border-slate-700 hover:bg-slate-800' : 'border-slate-300 hover:bg-slate-50'}">Release Model</button>
+        </div>
+      </div>
+
+      <div class="rounded-2xl border p-3.5 ${cardBg}">
+        <div class="text-xs font-semibold uppercase tracking-wide ${muted}">Benchmark Telemetry</div>
+        <div class="mono text-xs mt-1.5 text-blue-400">${state.modelMetrics}</div>
+        ${state.modelOutput ? `<p class="text-xs mt-2.5 pt-2.5 border-t ${isDark ? 'border-slate-800' : 'border-slate-100'} leading-relaxed">${state.modelOutput}</p>` : `<p class="text-xs ${muted} mt-2">Tap Stream Smoke Test to verify on-device token streaming and mutex-guarded teardown.</p>`}
+      </div>
+    </div>`;
+}
+
+function render() {
+  const isDark = state.theme === 'dark';
+  const shell = document.getElementById('phoneShell');
+  const topBar = document.getElementById('appTopBar');
+  const dock = document.getElementById('voiceDock');
+  const bottomNav = document.getElementById('bottomNav');
+  const inputWrap = document.getElementById('inputWrap');
+  const modeGroup = document.getElementById('modePillGroup');
+
+  shell.className = `w-full max-w-[392px] h-[780px] rounded-[40px] border-[8px] border-slate-800 shadow-2xl overflow-hidden flex flex-col relative transition-colors duration-200 ${isDark ? 'bg-[#0F131A] text-slate-100' : 'bg-[#F8FAFC] text-slate-900'}`;
+  topBar.className = `px-4 py-2.5 flex items-center justify-between border-b shrink-0 ${isDark ? 'border-slate-800/80 bg-[#0F131A]' : 'border-slate-200 bg-white'}`;
+  dock.className = `px-4 pt-2 pb-3 border-t shrink-0 ${state.tab === 'home' ? '' : 'hidden'} ${isDark ? 'border-slate-800/80 bg-[#0F131A]/95' : 'border-slate-200 bg-white'}`;
+  bottomNav.className = `px-2 py-2 border-t grid grid-cols-4 gap-1 shrink-0 ${isDark ? 'border-slate-800/80 bg-[#0B0E14]' : 'border-slate-200 bg-white'}`;
+  inputWrap.className = `flex-1 flex items-center rounded-full border px-3.5 py-2 ${isDark ? 'border-slate-700/90 bg-slate-900/60' : 'border-slate-300 bg-slate-100'}`;
+  modeGroup.className = `inline-flex items-center rounded-full p-0.5 text-[11px] font-medium border ${isDark ? 'border-slate-700/80 bg-slate-900/70' : 'border-slate-200 bg-slate-100'}`;
+
+  document.getElementById('themeToggleLabel').textContent = isDark ? 'Light M3' : 'Dark M3';
+
+  // Top model badge
+  const badge = document.getElementById('topModelBadge');
+  badge.className = `text-[11px] flex items-center gap-1 ${state.modelLoaded ? (isDark ? 'text-emerald-400' : 'text-emerald-700') : (isDark ? 'text-slate-400' : 'text-slate-500')}`;
+  badge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full ${state.modelLoaded ? 'bg-emerald-500' : 'bg-slate-400'}"></span><span>Gemma-4-E2B · ${state.modelLoaded ? 'Ready' : 'Idle'}</span>`;
+
+  // Mode buttons
+  document.querySelectorAll('.mode-btn').forEach(btn => {
+    const active = btn.dataset.mode === state.mode;
+    btn.className = `mode-btn px-2.5 py-1 rounded-full transition ${active ? 'bg-blue-600 text-white' : (isDark ? 'text-slate-400 hover:text-white' : 'text-slate-600 hover:text-slate-900')}`;
+  });
+
+  // Sim buttons
+  document.querySelectorAll('.sim-btn').forEach(btn => {
+    const active = btn.dataset.sim === state.voiceState;
+    btn.className = `sim-btn px-2.5 py-1 rounded text-xs font-medium transition ${active ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'}`;
+  });
+
+  // Live voice state banner
+  const banner = document.getElementById('liveStateBanner');
+  const liveText = document.getElementById('liveStateText');
+  const orbBtn = document.getElementById('talkOrbBtn');
+  if (state.voiceState === 'IDLE') {
+    banner.classList.add('hidden');
+    orbBtn.className = 'w-12 h-12 rounded-full bg-blue-600 hover:bg-blue-500 text-white shadow-lg shadow-blue-600/30 flex items-center justify-center shrink-0 transition active:scale-95';
+    orbBtn.innerHTML = '<i data-lucide="mic" class="w-5 h-5"></i>';
+  } else {
+    banner.classList.remove('hidden');
+    liveText.textContent = state.voiceState === 'LISTENING' ? 'Listening on Bluetooth headset…' : state.voiceState === 'THINKING' ? 'Thinking with Gemma-4-E2B…' : 'Speaking summary…';
+    orbBtn.className = 'w-12 h-12 rounded-full bg-rose-600 hover:bg-rose-500 text-white shadow-lg shadow-rose-600/30 flex items-center justify-center shrink-0 transition active:scale-95';
+    orbBtn.innerHTML = '<i data-lucide="square" class="w-4 h-4"></i>';
+  }
+
+  // Nav buttons
+  document.querySelectorAll('.nav-btn').forEach(btn => {
+    const active = btn.dataset.tab === state.tab;
+    btn.className = `nav-btn flex flex-col items-center py-1 rounded-xl text-[11px] font-medium transition ${active ? (isDark ? 'bg-blue-600/20 text-blue-300' : 'bg-blue-50 text-blue-700') : (isDark ? 'text-slate-400 hover:text-slate-200' : 'text-slate-500 hover:text-slate-900')}`;
+  });
+
+  // Render active tab body
+  const body = document.getElementById('screenBody');
+  if (state.tab === 'home') body.innerHTML = renderHome();
+  else if (state.tab === 'history') body.innerHTML = renderHistory();
+  else if (state.tab === 'settings') body.innerHTML = renderSettings();
+  else body.innerHTML = renderModel();
+
+  bindDynamicHandlers();
+  if (window.lucide) lucide.createIcons();
+}
+
+function bindDynamicHandlers() {
+  const yesBtn = document.getElementById('confirmYesBtn');
+  if (yesBtn) {
+    yesBtn.addEventListener('click', () => {
+      const c = state.pendingConfirm;
+      if (!c) return;
+      state.pendingConfirm = null;
+      clearInterval(state.confirmTimer);
+      state.transcript.push({ kind: 'HEARD', text: 'Yes' });
+      state.transcript.push({ kind: 'RESPONDED', badge: c.onApproveBadge, badgeTone: 'emerald', text: c.onApproveText });
+      state.history.unshift({ id: `act-${Date.now()}`, opType: c.opType, time: 'Just now', outcome: 'Approved', target: 'intent_handoff', undoable: false, undone: false });
+      showToast('Action confirmed');
+      render();
+    });
+  }
+
+  const noBtn = document.getElementById('confirmNoBtn');
+  if (noBtn) {
+    noBtn.addEventListener('click', () => {
+      state.pendingConfirm = null;
+      clearInterval(state.confirmTimer);
+      state.transcript.push({ kind: 'HEARD', text: 'No' });
+      state.transcript.push({ kind: 'RESPONDED', badge: 'Cancelled', badgeTone: 'amber', text: 'Okay, cancelled.' });
+      showToast('Action cancelled');
+      render();
+    });
+  }
+
+  document.querySelectorAll('.undo-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const item = state.history.find(h => h.id === btn.dataset.undo);
+      if (item && !item.undone) {
+        item.undone = true;
+        showToast(`Undid ${item.opType} (${item.target})`);
+        render();
+      }
+    });
+  });
+
+  const cityInput = document.getElementById('cityInput');
+  if (cityInput) {
+    cityInput.addEventListener('change', e => {
+      state.homeCity = e.target.value.trim() || 'Hyderabad';
+      showToast(`Home city saved: ${state.homeCity}`);
+    });
+  }
+
+  const rateSlider = document.getElementById('rateSlider');
+  if (rateSlider) {
+    rateSlider.addEventListener('input', e => {
+      state.speechRate = parseFloat(e.target.value);
+      document.getElementById('rateVal').textContent = `${state.speechRate.toFixed(1)}x`;
+    });
+  }
+
+  document.querySelectorAll('.timeout-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.idleTimeout = btn.dataset.timeout;
+      showToast(`Idle unload set to ${state.idleTimeout}`);
+      render();
+    });
+  });
+
+  document.querySelectorAll('.policy-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const p = state.policies.find(x => x.id === btn.dataset.policy);
+      if (!p) return;
+      const order = p.locked ? ['ASK_FIRST', 'DISABLED'] : ['AUTO_RUN', 'ASK_FIRST', 'DISABLED'];
+      p.policy = order[(order.indexOf(p.policy) + 1) % order.length];
+      showToast(p.locked ? `${p.label}: ${p.policy} (Auto locked)` : `${p.label}: ${p.policy}`);
+      render();
+    });
+  });
+
+  document.querySelectorAll('.backend-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.modelBackend = btn.dataset.backend;
+      state.modelMetrics = state.modelBackend === 'GPU'
+        ? 'Load 6.0 s · Prefill 621+ tok/s · GPU Preview'
+        : 'Load 4.76 s · TTFT 0.97 s · ~22 chunks/s';
+      showToast(`Backend switched to ${state.modelBackend}`);
+      render();
+    });
+  });
+
+  const smokeBtn = document.getElementById('runSmokeBtn');
+  if (smokeBtn) {
+    smokeBtn.addEventListener('click', () => {
+      if (state.modelRunning) return;
+      state.modelLoaded = true;
+      state.modelPssMb = 1530;
+      state.modelRunning = true;
+      state.modelOutput = '';
+      render();
+      const words = 'Local Gemma-4-E2B streamed cleanly via LiteRT-LM 0.18.0 with synchronized native lifecycle teardown.'.split(' ');
+      let i = 0;
+      const iv = setInterval(() => {
+        state.modelOutput += (i === 0 ? '' : ' ') + words[i++];
+        render();
+        if (i >= words.length) {
+          clearInterval(iv);
+          state.modelRunning = false;
+          render();
+        }
+      }, 90);
+    });
+  }
+
+  const releaseBtn = document.getElementById('releaseModelBtn');
+  if (releaseBtn) {
+    releaseBtn.addEventListener('click', () => {
+      if (state.modelRunning) return;
+      state.modelLoaded = false;
+      state.modelPssMb = 288;
+      state.modelOutput = '';
+      showToast('Native engine closed · ~1.24 GiB RAM freed');
+      render();
+    });
+  }
+}
+
+// Static control listeners
+document.getElementById('themeToggleBtn').addEventListener('click', () => {
+  state.theme = state.theme === 'dark' ? 'light' : 'dark';
+  render();
+});
+
+document.querySelectorAll('.sim-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    state.voiceState = btn.dataset.sim;
+    state.tab = 'home';
+    render();
+  });
+});
+
+document.querySelectorAll('.mode-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    state.mode = btn.dataset.mode;
+    showToast(`Mode: ${state.mode}`);
+    render();
+  });
+});
+
+document.querySelectorAll('.nav-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    state.tab = btn.dataset.tab;
+    render();
+  });
+});
+
+document.querySelectorAll('.chip-btn').forEach(btn => {
+  btn.addEventListener('click', () => runCommand(btn.dataset.cmd));
+});
+
+document.getElementById('sendCmdBtn').addEventListener('click', () => {
+  const input = document.getElementById('cmdInput');
+  runCommand(input.value);
+  input.value = '';
+});
+
+document.getElementById('cmdInput').addEventListener('keydown', e => {
+  if (e.key === 'Enter') {
+    runCommand(e.target.value);
+    e.target.value = '';
+  }
+});
+
+document.getElementById('talkOrbBtn').addEventListener('click', () => {
+  state.voiceState = state.voiceState === 'IDLE' ? 'LISTENING' : 'IDLE';
+  render();
+});
+
+document.getElementById('stopStateBtn').addEventListener('click', () => {
+  state.voiceState = 'IDLE';
+  render();
+});
+
+startConfirmCountdown();
+render();
+</script>
+</body>
+</html>

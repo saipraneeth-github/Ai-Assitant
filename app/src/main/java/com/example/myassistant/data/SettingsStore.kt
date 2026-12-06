@@ -67,6 +67,12 @@ class SettingsStore(private val context: Context) {
     val ttsVoice: Flow<String> = speechPreferences.map { it.voiceId }
     val geminiEnabled: Flow<Boolean> = context.settingsDataStore.data.map { it[GEMINI_ENABLED] ?: true }
 
+    /** Keeps the local LLM loaded in RAM without idle or Android trim-memory eviction. Default true. */
+    val unlockModelRam: Flow<Boolean> = context.settingsDataStore.data.map { it[UNLOCK_MODEL_RAM] ?: true }
+
+    /** Keeps Voice Chat listening for follow-up turns after each spoken reply. Default true. */
+    val continuousVoiceChat: Flow<Boolean> = context.settingsDataStore.data.map { it[CONTINUOUS_VOICE_CHAT] ?: true }
+
     /** Preferred music app for playback/search when no player is named (T-071). Empty = chooser. */
     val preferredMusicApp: Flow<String> = context.settingsDataStore.data.map { it[PREFERRED_MUSIC_APP] ?: "" }
 
@@ -92,6 +98,8 @@ class SettingsStore(private val context: Context) {
         }
     }
     suspend fun setGeminiEnabled(enabled: Boolean) = edit { it[GEMINI_ENABLED] = enabled }
+    suspend fun setUnlockModelRam(unlocked: Boolean) = edit { it[UNLOCK_MODEL_RAM] = unlocked }
+    suspend fun setContinuousVoiceChat(enabled: Boolean) = edit { it[CONTINUOUS_VOICE_CHAT] = enabled }
     suspend fun setPreferredMusicApp(app: String) = edit { it[PREFERRED_MUSIC_APP] = app.trim().take(60) }
     suspend fun setIdleTimeoutMs(ms: Long) = edit { it[IDLE_TIMEOUT_MS] = ms }
 
@@ -117,5 +125,7 @@ class SettingsStore(private val context: Context) {
         private val GEMINI_ENABLED = booleanPreferencesKey("gemini_enabled")
         private val PREFERRED_MUSIC_APP = stringPreferencesKey("preferred_music_app")
         private val IDLE_TIMEOUT_MS = longPreferencesKey("llm_idle_timeout_ms")
+        private val UNLOCK_MODEL_RAM = booleanPreferencesKey("unlock_model_ram")
+        private val CONTINUOUS_VOICE_CHAT = booleanPreferencesKey("continuous_voice_chat")
     }
 }

@@ -1,0 +1,112 @@
+package com.example.myassistant.ir
+
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+/**
+ * Persists user-saved and Flipper Zero-imported `.ir` remotes in `files/ir_remotes/`.
+ */
+class IrRemoteStore(private val rootDir: File) {
+    private val mutex = Mutex()
+
+    suspend fun list(): List<IrRemoteProfile> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (!rootDir.exists()) return@withLock emptyList()
+            rootDir.listFiles { f -> f.isFile && f.extension.equals("ir", ignoreCase = true) }
+                .orEmpty()
+                .sortedBy { it.nameWithoutExtension.lowercase() }
+                .mapNotNull { file ->
+                    val content = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return@mapNotNull null
+                    val signals = FlipperIrFormat.parse(content)
+                    if (signals.isEmpty()) null else {
+                        val meta = parseHeaderMeta(content)
+                        IrRemoteProfile(
+                            id = file.nameWithoutExtension,
+                            name = meta.first ?: file.nameWithoutExtension.replace('_', ' '),
+                            category = meta.second ?: "Custom",
+                            brand = meta.third ?: "Saved",
+                            signals = signals,
+                        )
+                    }
+                }
+        }
+    }
+
+    suspend fun save(profile: IrRemoteProfile): IrRemoteProfile = withContext(Dispatchers.IO) {
+        require(profile.signals.isNotEmpty()) { "Cannot save an empty IR remote." }
+        val safeId = sanitizeId(profile.id.ifBlank { profile.name })
+        val content = buildString {
+            append(FlipperIrFormat.serialize(profile.name, profile.signals))
+            appendLine("# Category: ${profile.category}")
+            appendLine("# Brand: ${profile.brand}")
+        }
+        mutex.withLock {
+            rootDir.mkdirs()
+            val target = File(rootDir, "$safeId.ir").toPath()
+            val temp = File(rootDir, "$safeId.ir.tmp").toPath()
+            try {
+                Files.write(temp, content.toByteArray(Charsets.UTF_8))
+                Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } finally {
+                Files.deleteIfExists(temp)
+            }
+        }
+        profile.copy(id = safeId)
+    }
+
+    suspend fun importFlipperIr(name: String, category: String, irText: String): IrRemoteProfile? {
+        val signals = FlipperIrFormat.parse(irText)
+        if (signals.isEmpty()) return null
+        val cleanName = name.trim().ifEmpty { "Imported Remote" }.take(60)
+        return save(
+            IrRemoteProfile(
+                id = sanitizeId(cleanName),
+                name = cleanName,
+                category = category.trim().ifEmpty { "Custom" },
+                brand = "Flipper Import",
+                signals = signals,
+            ),
+        )
+    }
+
+    suspend fun exportFlipperIr(profile: IrRemoteProfile): String =
+        FlipperIrFormat.serialize(profile.name, profile.signals)
+
+    suspend fun delete(id: String): Boolean = withContext(Dispatchers.IO) {
+        val safeId = sanitizeId(id)
+        mutex.withLock {
+            Files.deleteIfExists(File(rootDir, "$safeId.ir").toPath())
+        }
+    }
+
+    suspend fun findMatching(query: String): IrRemoteProfile? {
+        val needle = query.trim().lowercase()
+        if (needle.isEmpty()) return null
+        val all = list() + IrDatabase.builtInProfiles
+        return all.firstOrNull { needle.contains(it.name.lowercase()) }
+            ?: all.firstOrNull { needle.contains(it.brand.lowercase()) }
+            ?: all.firstOrNull { needle.contains(it.category.lowercase()) }
+    }
+
+    private fun parseHeaderMeta(content: String): Triple<String?, String?, String?> {
+        var name: String? = null
+        var category: String? = null
+        var brand: String? = null
+        for (line in content.lineSequence().take(12)) {
+            when {
+                line.startsWith("# Remote:") -> name = line.removePrefix("# Remote:").trim()
+                line.startsWith("# Category:") -> category = line.removePrefix("# Category:").trim()
+                line.startsWith("# Brand:") -> brand = line.removePrefix("# Brand:").trim()
+            }
+        }
+        return Triple(name, category, brand)
+    }
+
+    private fun sanitizeId(raw: String): String =
+        raw.trim().lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifEmpty { "remote" }.take(48)
+}

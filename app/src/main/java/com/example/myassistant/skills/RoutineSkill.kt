@@ -42,13 +42,22 @@ internal class RoutineSkill(
         if (bedtimePattern.matches(text)) {
             return Match(1.0f, mapOf("kind" to "bedtime"))
         }
+        if (commuteHomePattern.matches(text)) {
+            return Match(1.0f, mapOf("kind" to "commute", "destination" to "home"))
+        }
         if (commutePattern.matches(text)) {
-            return Match(1.0f, mapOf("kind" to "commute"))
+            return Match(1.0f, mapOf("kind" to "commute", "destination" to "work"))
+        }
+        drivingModePattern.matchEntire(text)?.let { m ->
+            return Match(1.0f, mapOf("kind" to "driving", "destination" to m.groupValues[1].trim()))
+        }
+        if (morningPattern.matches(text)) {
+            return Match(1.0f, mapOf("kind" to "morning"))
         }
         // Save-place phrases match the raw text so the address keeps its original casing.
         val raw = utterance.raw.trim()
         saveHomeWork.matchEntire(raw)?.let { m ->
-            return Match(1.0f, mapOf("kind" to "save_place", "label" to m.groupValues[1], "address" to m.groupValues[2]))
+            return Match(1.0f, mapOf("kind" to "save_place", "label" to m.groupValues[1].lowercase(), "address" to m.groupValues[2]))
         }
         saveReverse.matchEntire(raw)?.let { m ->
             return Match(1.0f, mapOf("kind" to "save_place", "label" to m.groupValues[2], "address" to m.groupValues[1]))
@@ -66,7 +75,9 @@ internal class RoutineSkill(
                     ?: return AssistantResponse("Choose a focus duration between one minute and four hours.")
                 runFocus(ctx, seconds)
             }
-            "commute" -> runCommute(ctx)
+            "commute" -> runCommute(ctx, match.slots["destination"].orEmpty().ifBlank { "work" })
+            "driving" -> runDrivingMode(ctx, match.slots["destination"].orEmpty())
+            "morning" -> runMorning(ctx)
             "save_place" -> savePlaceCommand(match.slots.getValue("label"), match.slots.getValue("address"))
             else -> runBedtime(ctx)
         }
@@ -79,15 +90,15 @@ internal class RoutineSkill(
         else AssistantResponse("I couldn't save that place. Use a short label and a non-empty address.")
     }
 
-    private suspend fun runCommute(ctx: SkillContext): AssistantResponse {
+    private suspend fun runCommute(ctx: SkillContext, placeLabel: String = "work"): AssistantResponse {
         val steps = mutableListOf<String>()
-        val work = lookupPlace("work")
-        if (work == null) {
-            steps += "Navigation: no work address saved. Say \"save my work address as …\" first."
+        val targetAddress = lookupPlace(placeLabel)
+        if (targetAddress == null) {
+            steps += "Navigation: no $placeLabel address saved. Say \"save my $placeLabel address as …\" first."
         } else if (navigationSkill == null) {
             steps += "Navigation: not available on this device."
         } else {
-            steps += "Navigation: " + runStep(ctx, navigationSkill, "navigate to $work")
+            steps += "Navigation: " + runStep(ctx, navigationSkill, "navigate to $targetAddress")
         }
         val music = preferredMusicApp().trim()
         if (mediaSkill == null) {
@@ -103,11 +114,62 @@ internal class RoutineSkill(
             steps += "ETA draft: messaging isn't available."
             null
         }
+        val title = if (placeLabel == "home") "Commute home" else "Commute routine"
         return AssistantResponse(
-            spoken = "Commute routine. ${steps.joinToString(" ")}",
-            display = "Commute routine",
+            spoken = "$title. ${steps.joinToString(" ")}",
+            display = title,
             keyPoints = steps,
             pending = eta,
+        )
+    }
+
+    private suspend fun runDrivingMode(ctx: SkillContext, destination: String): AssistantResponse {
+        val steps = mutableListOf<String>()
+        if (destination.isNotBlank()) {
+            val resolved = lookupPlace(destination.lowercase()) ?: destination
+            steps += if (navigationSkill != null) {
+                "Navigation: " + runStep(ctx, navigationSkill, "navigate to $resolved")
+            } else {
+                "Navigation: not available on this device."
+            }
+        }
+        val music = preferredMusicApp().trim()
+        if (mediaSkill != null) {
+            val command = if (music.isNotEmpty()) "play music in app $music" else "play music"
+            steps += "Music: " + runStep(ctx, mediaSkill, command)
+        }
+        val next = reminderDao.pending().firstOrNull()
+        val reminderNote = if (next != null) {
+            "Next reminder: ${next.text}, ${briefingTime(next.triggerAt)}."
+        } else {
+            "No upcoming reminders."
+        }
+        steps += reminderNote
+        if (destination.isBlank()) {
+            steps += "Say a destination to start navigation, or ask me to call or message hands-free."
+        }
+        return AssistantResponse(
+            spoken = "Driving mode ready. ${steps.joinToString(" ")}",
+            display = "Driving mode",
+            keyPoints = steps,
+        )
+    }
+
+    private suspend fun runMorning(ctx: SkillContext): AssistantResponse {
+        val steps = mutableListOf<String>()
+        val pending = reminderDao.pending()
+        steps += if (pending.isEmpty()) {
+            "No upcoming reminders today."
+        } else {
+            val next = pending.first()
+            "${pending.size} upcoming reminder${if (pending.size == 1) "" else "s"}. Next: ${next.text}, ${briefingTime(next.triggerAt)}."
+        }
+        val unmute = runStep(ctx, deviceSkill, "unmute")
+        steps += unmute
+        return AssistantResponse(
+            spoken = "Good morning. ${steps.joinToString(" ")}",
+            display = "Morning routine",
+            keyPoints = steps,
         )
     }
 
@@ -167,8 +229,11 @@ internal class RoutineSkill(
     private companion object {
         val focusPattern = Regex("""^(?:start\s+)?(?:focus mode|pomodoro|deep work)(?:\s+for\s+(.+))?$""")
         val bedtimePattern = Regex("""^(?:good night|bedtime|bedtime routine|i(?:'m| am) going to sleep)$""")
-        val commutePattern = Regex("""^(?:start |begin )?(?:my )?commute(?: routine)?$""")
-        val saveHomeWork = Regex("""^save (?:my )?(home|work) address as (.+)$""", RegexOption.IGNORE_CASE)
+        val commutePattern = Regex("""^(?:start |begin )?(?:my )?commute(?: to work| routine)?$""")
+        val commuteHomePattern = Regex("""^(?:(?:start |begin )?(?:my )?commute home|heading home|leaving work)$""")
+        val drivingModePattern = Regex("""^(?:start\s+)?(?:driving|car)\s+mode(?:\s+(?:to|for)\s+(.+))?$""")
+        val morningPattern = Regex("""^(?:start\s+my\s+day|morning\s+routine)$""")
+        val saveHomeWork = Regex("""^(?:save|set) (?:my )?(home|work) address (?:as|to) (.+)$""", RegexOption.IGNORE_CASE)
         val saveReverse = Regex("""^save (.+?) as (?:my )?(home|work)$""", RegexOption.IGNORE_CASE)
         val saveCustom = Regex("""^save place ([a-z0-9 -]+) as (.+)$""", RegexOption.IGNORE_CASE)
     }

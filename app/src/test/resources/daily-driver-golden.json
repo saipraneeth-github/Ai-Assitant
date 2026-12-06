@@ -1,0 +1,13 @@
+[
+  {"id":"fast_time","input":"What time is it?","model":null,"handler":"time_date","route":"fast"},
+  {"id":"fast_date","input":"What's today's date?","model":null,"handler":"time_date","route":"fast"},
+  {"id":"fast_drive_home","input":"Drive home","model":null,"handler":"navigate","route":"fast"},
+  {"id":"fast_commute_home","input":"Commute home","model":null,"handler":"routine","route":"fast"},
+  {"id":"fast_driving_mode","input":"Start driving mode to work","model":null,"handler":"routine","route":"fast"},
+  {"id":"fast_morning","input":"Start my day","model":null,"handler":"routine","route":"fast"},
+  {"id":"delegated_commute","input":"I am getting in the car to head to the office","model":{"intent":"phone_skill","skill":"routine","command":"start my commute"},"handler":"routine","route":"ask","reply":"yes"},
+  {"id":"delegated_commute_home","input":"Heading back home from the office now","model":{"intent":"phone_skill","skill":"routine","command":"commute home"},"handler":"routine","route":"ask","reply":"yes"},
+  {"id":"delegated_time","input":"Could you check the clock for me","model":{"intent":"phone_skill","skill":"time_date","command":"what time is it"},"handler":"time_date","route":"auto"},
+  {"id":"delegated_agenda","input":"Do I have anything left on my schedule today?","model":{"intent":"phone_skill","skill":"create_calendar_event","command":"what is on my calendar today"},"handler":"create_calendar_event","route":"auto"},
+  {"id":"delegated_drive","input":"Route us over to the airport","model":{"intent":"phone_skill","skill":"navigate","command":"drive to the airport"},"handler":"navigate","route":"ask","reply":"yes"}
+]

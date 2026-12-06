@@ -62,6 +62,12 @@ class WeatherParserTest {
         assertNull(q.city); assertEquals(true, q.tomorrow)
     }
 
+    @Test fun how_is_the_weather_today() {
+        assertEquals(WeatherQuery(null, false), p("how is the weather today"))
+        assertEquals(WeatherQuery("pune", true), p("how's the weather in pune tomorrow"))
+        assertNull(p("i wish we were done today"))
+    }
+
     // negatives
     @Test fun not_weather() = assertNull(p("set a timer"))
     @Test fun note() = assertNull(p("note buy milk"))

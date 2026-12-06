@@ -1,0 +1,117 @@
+package com.example.myassistant.ir
+
+/**
+ * Parses and serializes Flipper Zero `Filetype: IR signals file` (`.ir`) documents.
+ * Supports both `type: parsed` (NEC, NECext, NEC42, Samsung32, SIRC, SIRC15, SIRC20, RC5, RC6)
+ * and `type: raw` (microsecond pulse streams).
+ */
+object FlipperIrFormat {
+
+    fun parse(content: String): List<IrSignal> {
+        val signals = mutableListOf<IrSignal>()
+        var current = mutableMapOf<String, String>()
+
+        fun flushBlock() {
+            if (current.isEmpty()) return
+            parseBlock(current)?.let { signals += it }
+            current = mutableMapOf()
+        }
+
+        for (rawLine in content.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.isEmpty() || line.startsWith("#")) {
+                flushBlock()
+                continue
+            }
+            val colon = line.indexOf(':')
+            if (colon <= 0) continue
+            val key = line.substring(0, colon).trim().lowercase()
+            val value = line.substring(colon + 1).trim()
+            if (key == "filetype" || key == "version") continue
+            if (key == "name" && current.containsKey("name")) {
+                flushBlock()
+            }
+            current[key] = value
+        }
+        flushBlock()
+        return signals
+    }
+
+    fun serialize(name: String, signals: List<IrSignal>): String = buildString {
+        appendLine("Filetype: IR signals file")
+        appendLine("Version: 1")
+        appendLine("# Remote: $name")
+        for (signal in signals) {
+            appendLine("#")
+            appendLine("name: ${signal.name.replace(':', ' ').trim().ifEmpty { "Button" }}")
+            if (signal.protocol == IrProtocol.RAW) {
+                appendLine("type: raw")
+                appendLine("frequency: ${signal.frequency}")
+                appendLine("duty_cycle: ${"%.6f".format(java.util.Locale.US, signal.dutyCycle)}")
+                appendLine("data: ${signal.rawData.joinToString(" ")}")
+            } else {
+                appendLine("type: parsed")
+                appendLine("protocol: ${signal.protocol.wireName}")
+                appendLine("address: ${formatFlipperHex(signal.address)}")
+                appendLine("command: ${formatFlipperHex(signal.command)}")
+            }
+        }
+    }
+
+    private fun parseBlock(fields: Map<String, String>): IrSignal? {
+        val name = fields["name"]?.takeIf { it.isNotBlank() } ?: return null
+        val type = fields["type"]?.lowercase() ?: return null
+        return when (type) {
+            "parsed" -> {
+                val proto = IrProtocol.fromWireName(fields["protocol"].orEmpty()) ?: return null
+                if (proto == IrProtocol.RAW) return null
+                val addr = parseFlipperHex(fields["address"].orEmpty()) ?: return null
+                val cmd = parseFlipperHex(fields["command"].orEmpty()) ?: return null
+                IrSignal(name = name, protocol = proto, address = addr, command = cmd)
+            }
+            "raw" -> {
+                val freq = fields["frequency"]?.toIntOrNull()?.takeIf { it in 15_000..60_000 } ?: 38_000
+                val duty = fields["duty_cycle"]?.toFloatOrNull()?.coerceIn(0.1f, 0.9f) ?: 0.33f
+                val timings = fields["data"]
+                    ?.split(Regex("\\s+"))
+                    ?.mapNotNull { it.toIntOrNull()?.takeIf { v -> v > 0 } }
+                    ?.toIntArray()
+                    ?: return null
+                if (timings.isEmpty()) return null
+                IrSignal(
+                    name = name,
+                    protocol = IrProtocol.RAW,
+                    frequency = freq,
+                    dutyCycle = duty,
+                    rawData = timings,
+                )
+            }
+            else -> null
+        }
+    }
+
+    /** Parses Flipper space-separated little-endian bytes (`"07 00 00 00"` -> `0x07`) or plain hex (`0x07`). */
+    internal fun parseFlipperHex(raw: String): Long? {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return null
+        if (clean.startsWith("0x", ignoreCase = true)) {
+            return clean.substring(2).toLongOrNull(16)
+        }
+        val bytes = clean.split(Regex("\\s+"))
+        if (bytes.size == 1) return bytes[0].toLongOrNull(16)
+        var result = 0L
+        for (i in bytes.indices.take(8)) {
+            val b = bytes[i].toLongOrNull(16) ?: return null
+            result = result or ((b and 0xFFL) shl (i * 8))
+        }
+        return result
+    }
+
+    internal fun formatFlipperHex(value: Long): String = buildString {
+        for (i in 0 until 4) {
+            if (i > 0) append(' ')
+            val b = ((value ushr (i * 8)) and 0xFFL).toInt()
+            append(b.toString(16).uppercase().padStart(2, '0'))
+        }
+    }
+}

@@ -162,9 +162,21 @@ internal fun clarifyReminderPeriod(
     "A.M. or P.M.?",
     pending = object : PendingAction {
         override suspend fun onReply(reply: Utterance): AssistantResponse {
-            val period = ReminderClock.normalizePeriod(reply.text)
-            if (period != "am" && period != "pm") return AssistantResponse(Spoken.CANCELLED)
-            val trigger = clock.copy(period = period).triggerAt(nowMillis())
+            if (reply.text in setOf("cancel", "stop", "no", "never mind", "abort")) {
+                return AssistantResponse(Spoken.CANCELLED)
+            }
+            val parsedReply = ReminderClock.parse(reply.text)
+            val resolvedClock = if (parsedReply != null && !parsedReply.needsPeriod) {
+                parsedReply
+            } else {
+                val period = ReminderClock.extractPeriod(reply.text)
+                    ?: return AssistantResponse(
+                        "Say A.M. or morning, or P.M. or evening.",
+                        pending = this,
+                    )
+                clock.copy(period = period)
+            }
+            val trigger = resolvedClock.triggerAt(nowMillis())
                 ?: return AssistantResponse("That time has already passed.")
             return schedule(trigger)
         }

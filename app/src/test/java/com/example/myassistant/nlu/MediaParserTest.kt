@@ -15,11 +15,21 @@ class MediaParserTest {
     @Test fun skips_and_goes_back() {
         assertEquals(MediaCommand(MediaAction.NEXT), MediaParser.parse("Change the song!"))
         assertEquals(MediaCommand(MediaAction.NEXT), MediaParser.parse("skip this track"))
+        assertEquals(MediaCommand(MediaAction.NEXT), MediaParser.parse("play next"))
+        assertEquals(MediaCommand(MediaAction.NEXT), MediaParser.parse("play next song"))
+        assertEquals(MediaCommand(MediaAction.NEXT), MediaParser.parse("play the next track"))
         assertEquals(MediaCommand(MediaAction.PREVIOUS), MediaParser.parse("previous song"))
+        assertEquals(MediaCommand(MediaAction.PREVIOUS), MediaParser.parse("play previous"))
+        assertEquals(MediaCommand(MediaAction.PREVIOUS), MediaParser.parse("play previous song"))
+        assertEquals(MediaCommand(MediaAction.PREVIOUS), MediaParser.parse("play the previous track"))
     }
 
-    @Test fun pauses_and_resumes() {
+    @Test fun pauses_stops_and_resumes() {
         assertEquals(MediaCommand(MediaAction.PAUSE), MediaParser.parse("pause the music"))
+        assertEquals(MediaCommand(MediaAction.STOP), MediaParser.parse("stop music"))
+        assertEquals(MediaCommand(MediaAction.STOP), MediaParser.parse("stop the music"))
+        assertEquals(MediaCommand(MediaAction.STOP), MediaParser.parse("stop playing"))
+        assertNull(MediaParser.parse("stop"))
         assertEquals(MediaCommand(MediaAction.PLAY), MediaParser.parse("play music"))
         assertEquals(MediaCommand(MediaAction.PLAY, appName = "Spotify"), MediaParser.parse("Could you play some music on Spotify?"))
     }

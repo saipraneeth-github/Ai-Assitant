@@ -45,6 +45,9 @@ class LiteRtLlmEngine(
     @Volatile
     private var engine: Engine? = null
 
+    @Volatile
+    private var activeContextTokens: Int = EXTENDED_CONTEXT_TOKENS
+
     override val isLoaded: Boolean get() = engine != null
 
     override suspend fun load() {
@@ -55,7 +58,7 @@ class LiteRtLlmEngine(
 
     override fun generateStream(prompt: String, maxTokens: Int): Flow<String> = flow {
         if (prompt.isBlank()) throw LlmException("Enter a prompt first.")
-        if (maxTokens !in 1 until CONTEXT_TOKENS || prompt.length > MAX_PROMPT_LENGTH) {
+        if (maxTokens !in 1 until activeContextTokens || prompt.length > MAX_PROMPT_LENGTH) {
             throw LlmException("prompt too long")
         }
         mutex.withLock {
@@ -120,23 +123,32 @@ class LiteRtLlmEngine(
         return nativeLifecycleLock.withLock {
             engine?.let { return@withLock it }
             try {
-                val candidate = Engine(
-                    EngineConfig(
-                        modelPath = model.absolutePath,
-                        backend = Backend.CPU(),
-                        maxNumTokens = CONTEXT_TOKENS,
-                        cacheDir = cacheDir.absolutePath,
-                    ),
-                )
-                // Initialization has no prompt. Silence native diagnostics before any generation.
                 Engine.setNativeMinLogSeverity(if (debugLoadErrors) LogSeverity.ERROR else LogSeverity.INFINITY)
-                try {
-                    candidate.initialize()
-                } finally {
-                    Engine.setNativeMinLogSeverity(LogSeverity.INFINITY)
+                var loadedCandidate: Engine? = null
+                var chosenTokens = DEFAULT_CONTEXT_TOKENS
+                for (tokens in listOf(EXTENDED_CONTEXT_TOKENS, DEFAULT_CONTEXT_TOKENS)) {
+                    val candidate = Engine(
+                        EngineConfig(
+                            modelPath = model.absolutePath,
+                            backend = Backend.CPU(),
+                            maxNumTokens = tokens,
+                            cacheDir = cacheDir.absolutePath,
+                        ),
+                    )
+                    try {
+                        candidate.initialize()
+                        loadedCandidate = candidate
+                        chosenTokens = tokens
+                        break
+                    } catch (err: Exception) {
+                        runCatching { candidate.close() }
+                        if (tokens == DEFAULT_CONTEXT_TOKENS) throw err
+                    }
                 }
-                engine = candidate
-                candidate
+                Engine.setNativeMinLogSeverity(LogSeverity.INFINITY)
+                activeContextTokens = chosenTokens
+                engine = checkNotNull(loadedCandidate)
+                engine!!
             } catch (_: LinkageError) {
                 throw LlmException("The on-device runtime is unavailable on this device.")
             } catch (_: OutOfMemoryError) {
@@ -197,7 +209,8 @@ class LiteRtLlmEngine(
     }
 
     private companion object {
-        const val CONTEXT_TOKENS = 4096
+        const val DEFAULT_CONTEXT_TOKENS = 4096
+        const val EXTENDED_CONTEXT_TOKENS = 8192
         const val MAX_PROMPT_LENGTH = 32_768
         /** Prevents native initialization and close from running at the same time. */
         val nativeLifecycleLock = Mutex()
