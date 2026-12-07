@@ -171,6 +171,9 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     var showMemory by rememberSaveable { mutableStateOf(false) }
     var showIrRemote by rememberSaveable { mutableStateOf(false) }
     var showCommuteMode by rememberSaveable { mutableStateOf(false) }
+    var showDiagnostics by rememberSaveable { mutableStateOf(false) }
+    val connectedBt by viewModel.connectedBluetoothAudio.collectAsState()
+    val btDismissed by viewModel.btBannerDismissed.collectAsState()
     val openCommuteModeEvent by viewModel.openCommuteModeEvent.collectAsState()
     LaunchedEffect(openCommuteModeEvent) {
         if (openCommuteModeEvent) {
@@ -178,6 +181,7 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
             showInterpreter = false
             showMemory = false
             showIrRemote = false
+            showDiagnostics = false
             showCommuteMode = true
             viewModel.consumeOpenCommuteModeEvent()
         }
@@ -191,6 +195,7 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
         showInterpreter = false
         showMemory = false
         showCommuteMode = false
+        showDiagnostics = false
         showIrRemote = true
         viewModel.consumeOpenIrRemoteEvent()
     }
@@ -215,6 +220,10 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     }
     if (showCommuteMode) {
         CommuteModeScreen(viewModel) { showCommuteMode = false }
+        return
+    }
+    if (showDiagnostics) {
+        DiagnosticsScreen(viewModel) { showDiagnostics = false }
         return
     }
 
@@ -265,6 +274,9 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                     onQuickUndo = viewModel::triggerQuickUndo,
                     onDismissUndo = viewModel::dismissUndoBanner,
                     onDismissPattern = viewModel::dismissPatternSuggestion,
+                    bluetoothDevice = if (btDismissed) null else connectedBt,
+                    onEnterCommute = { showCommuteMode = true },
+                    onDismissBluetooth = viewModel::dismissBluetoothBanner,
                     onText = viewModel::onText,
                     onApproval = viewModel::onApproval,
                 )
@@ -314,6 +326,7 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                         irSweepCategory = null
                         showIrRemote = true
                     },
+                    onOpenDiagnostics = { showDiagnostics = true },
                 )
                 AssistantTab.MODEL -> ModelTabContent(
                     viewModel = viewModel,
@@ -546,6 +559,9 @@ private fun AssistantHomeContent(
     onQuickUndo: () -> Unit = {},
     onDismissUndo: () -> Unit = {},
     onDismissPattern: () -> Unit = {},
+    bluetoothDevice: String? = null,
+    onEnterCommute: () -> Unit = {},
+    onDismissBluetooth: () -> Unit = {},
     onText: (String) -> Unit,
     onApproval: (Long, Boolean) -> Unit,
 ) {
@@ -583,6 +599,36 @@ private fun AssistantHomeContent(
     val haloScale = if (state == AssistantState.LISTENING) 1.06f + smoothLevel * 0.34f else idlePulse
 
     Column(Modifier.fillMaxSize()) {
+        if (bluetoothDevice != null) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(14.dp),
+                color = colors.secondaryContainer.copy(alpha = 0.65f),
+                border = BorderStroke(1.dp, colors.secondary.copy(alpha = 0.35f)),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "$bluetoothDevice connected",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.onSecondaryContainer,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onEnterCommute) {
+                        Text("Commute Mode", style = MaterialTheme.typography.labelMedium)
+                    }
+                    TextButton(onClick = onDismissBluetooth) {
+                        Text("Hide", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
         if (patternSuggestion != null) {
             Surface(
                 modifier = Modifier

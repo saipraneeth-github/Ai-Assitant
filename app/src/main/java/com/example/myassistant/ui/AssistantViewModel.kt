@@ -26,6 +26,7 @@ import com.example.myassistant.llm.MultimodalGate
 import com.example.myassistant.skills.ToolPermission
 import com.example.myassistant.skills.ToolPolicyCatalog
 import com.example.myassistant.skills.ToolPolicyStore
+import com.example.myassistant.voice.BluetoothCommuteMonitor
 import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneId
@@ -485,6 +486,20 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     fun consumeOpenCommuteModeEvent() {
         _openCommuteModeEvent.value = false
     }
+
+    private val bluetoothMonitor = BluetoothCommuteMonitor(app)
+    val connectedBluetoothAudio: StateFlow<String?> = bluetoothMonitor.connectedDevice
+    private val _btBannerDismissed = MutableStateFlow(false)
+    val btBannerDismissed: StateFlow<Boolean> = _btBannerDismissed
+
+    fun dismissBluetoothBanner() {
+        _btBannerDismissed.value = true
+    }
+
+    override fun onCleared() {
+        bluetoothMonitor.stop()
+        super.onCleared()
+    }
     private var undoBannerJob: Job? = null
 
     private val _patternSuggestion = MutableStateFlow<PatternSuggestion?>(null)
@@ -533,6 +548,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         refreshModelStatus()
+        bluetoothMonitor.start()
         viewModelScope.launch {
             container.openCommuteModeEvents.collect {
                 _openCommuteModeEvent.value = true

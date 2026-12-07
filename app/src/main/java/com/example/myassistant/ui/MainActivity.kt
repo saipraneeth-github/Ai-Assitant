@@ -55,6 +55,7 @@ class MainActivity : ComponentActivity() {
             ACTION_ASSIST_TRIGGER -> isAuthorizedInternalTrigger(this, intent)
             Intent.ACTION_ASSIST,
             Intent.ACTION_VOICE_COMMAND,
+            Intent.ACTION_SEARCH_LONG_PRESS,
             RecognizerIntent.ACTION_VOICE_SEARCH_HANDS_FREE ->
                 VoiceInteractionService.isActiveService(
                     this,
@@ -64,6 +65,7 @@ class MainActivity : ComponentActivity() {
         }
         if (authorized) {
             if (action == Intent.ACTION_VOICE_COMMAND ||
+                action == Intent.ACTION_SEARCH_LONG_PRESS ||
                 action == RecognizerIntent.ACTION_VOICE_SEARCH_HANDS_FREE ||
                 action == Intent.ACTION_ASSIST
             ) {

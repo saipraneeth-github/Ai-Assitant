@@ -167,6 +167,7 @@ internal fun SettingsTabContent(
     onPreferredMusicAppChange: (String) -> Unit = {},
     onOpenMemory: () -> Unit = {},
     onOpenIrRemote: () -> Unit = {},
+    onOpenDiagnostics: () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
@@ -411,6 +412,12 @@ internal fun SettingsTabContent(
                 subtitle = "Universal remote, auto-sweep scanner, and .ir file importer",
                 enabled = true,
                 onClick = onOpenIrRemote,
+            )
+            SettingsNavigationRow(
+                title = "Voice & Hardware Diagnostics",
+                subtitle = "Check Default Assistant role, Bluetooth audio, IR blaster, and speech packs",
+                enabled = true,
+                onClick = onOpenDiagnostics,
             )
         }
 

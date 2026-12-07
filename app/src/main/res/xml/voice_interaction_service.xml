@@ -3,4 +3,5 @@
     android:sessionService="com.example.myassistant.service.AssistantVoiceInteractionSessionService"
     android:recognitionService="com.example.myassistant.service.AssistantRecognitionService"
     android:supportsAssist="true"
-    android:supportsLaunchVoiceAssistFromKeyguard="true" />
+    android:supportsLaunchVoiceAssistFromKeyguard="true"
+    android:supportsLocalInteraction="true" />

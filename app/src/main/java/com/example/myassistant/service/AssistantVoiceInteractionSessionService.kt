@@ -4,6 +4,8 @@ import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.service.voice.VoiceInteractionSession
 import android.service.voice.VoiceInteractionSessionService
@@ -35,13 +37,8 @@ private class AssistantVoiceSession(context: Context) : VoiceInteractionSession(
             hide()
             return
         }
-        val launch = Intent(context, MainActivity::class.java).apply {
-            action = Intent.ACTION_ASSIST
-            addFlags(
-                Intent.FLAG_ACTIVITY_NEW_TASK or
-                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                    Intent.FLAG_ACTIVITY_CLEAR_TOP,
-            )
+        val launch = MainActivity.createTriggerIntent(context).apply {
+            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
         try {
             startAssistantActivity(launch)
@@ -53,7 +50,8 @@ private class AssistantVoiceSession(context: Context) : VoiceInteractionSession(
                 VoiceForegroundService.triggerAssist(context, systemAssist = true)
             }
         }
-        hide()
+        // Give Android's activity transition a brief window before dismissing the session overlay.
+        Handler(Looper.getMainLooper()).postDelayed({ runCatching { hide() } }, 350L)
     }
 
     override fun onTaskFinished(intent: Intent?, taskId: Int) {
