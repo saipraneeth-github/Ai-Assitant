@@ -11,8 +11,10 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TestTimeSource
@@ -521,6 +523,17 @@ class OrchestratorTest {
                     afterPermissionGranted = { AssistantResponse("Calling contact.") },
                 )
             }))
+    }
+
+    @Test
+    fun ignores_non_speech_sound_tags_and_stops_continuous_loop() = runTest {
+        assertTrue(Orchestrator.isNonSpeechNoise("(Music)"))
+        assertTrue(Orchestrator.isNonSpeechNoise("(crickets chirping)"))
+        assertTrue(Orchestrator.isNonSpeechNoise("(whistling)"))
+        assertTrue(Orchestrator.isNonSpeechNoise("[BLANK_AUDIO]"))
+        assertTrue(Orchestrator.isNonSpeechNoise("I"))
+        assertFalse(Orchestrator.isNonSpeechNoise("play music"))
+        assertFalse(Orchestrator.isNonSpeechNoise("call Vamsi"))
     }
 
     private companion object {

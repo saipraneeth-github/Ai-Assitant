@@ -7,13 +7,19 @@ import android.view.KeyEvent
 internal object HeadsetKeys {
     fun supports(code: Int) = code in supportedKeys
 
-    private val supportedKeys = setOf(
+    /** Dedicated assistant buttons that should always invoke MyAssistant even during music playback. */
+    fun isAssistantKey(code: Int) = code in assistantKeys
+
+    private val assistantKeys = setOf(
+        KeyEvent.KEYCODE_VOICE_ASSIST,
+        KeyEvent.KEYCODE_ASSIST,
+    )
+
+    private val supportedKeys = assistantKeys + setOf(
         KeyEvent.KEYCODE_HEADSETHOOK,
         KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
         KeyEvent.KEYCODE_MEDIA_PLAY,
         KeyEvent.KEYCODE_MEDIA_PAUSE,
-        KeyEvent.KEYCODE_VOICE_ASSIST,
-        KeyEvent.KEYCODE_ASSIST,
     )
     private var lastPress = -400L
 

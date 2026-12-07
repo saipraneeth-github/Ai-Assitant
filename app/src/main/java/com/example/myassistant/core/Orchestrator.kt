@@ -323,6 +323,12 @@ class Orchestrator(
                     }
                     is SttResult.Text -> {
                         retriedPending = false
+                        if (isNonSpeechNoise(result.text, confirming = isConfirming)) {
+                            // Ignore wind/music STT hallucination tags like (Music), (whistling), (crickets chirping)
+                            // and exit voice mode quietly so background noise never traps the user in a loop.
+                            again = false
+                            break
+                        }
                         val normalizedEnd = Utterance(result.text).text
                         if (keepListening && completedTurns > 0 && pending == null &&
                             normalizedEnd in voiceStopPhrases
@@ -380,7 +386,8 @@ class Orchestrator(
         val unclear = toResume is Confirm && !YesNo.isYes(utterance.text) && !YesNo.isNo(utterance.text)
         publishResponse(response, previousConfirmation.takeIf { unclear })
         if (voice && response.spoken.isNotBlank()) speak(response.spoken)
-        return (pending != null || (voice && keepOpen)) && response.needsPermission == null
+        val stayOpen = voice && keepOpen && !shouldYieldMicAfterResponse(response)
+        return (pending != null || stayOpen) && response.needsPermission == null
     }
 
     private suspend fun publishResponse(response: AssistantResponse, existingApproval: Confirmation? = null) {
@@ -439,8 +446,33 @@ class Orchestrator(
         SttFailure.OTHER -> Spoken.DIDNT_CATCH
     }
 
-    private companion object {
+    companion object {
         val retryableSpeechFailures = setOf(SttFailure.NO_MATCH, SttFailure.TIMEOUT, SttFailure.BUSY, SttFailure.OTHER)
+        private val nonSpeechTagRegex = Regex("""^(?:\([^)]{1,40}\)|\[[^\]]{1,40}\]|\*[^*]{1,40}\*|<[^>]{1,40}>|[♪♫\s.,!?-]+)+$""")
+
+        internal fun isNonSpeechNoise(raw: String, confirming: Boolean = false): Boolean {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return true
+            if (nonSpeechTagRegex.matches(trimmed)) return true
+            val stripped = trimmed
+                .replace(Regex("""\([^)]{1,40}\)"""), " ")
+                .replace(Regex("""\[[^\]]{1,40}\]"""), " ")
+                .replace(Regex("""[♪♫]"""), " ")
+                .trim()
+            if (stripped.isEmpty()) return true
+            if (!confirming && stripped.length == 1 && !stripped[0].isDigit()) return true
+            return false
+        }
+
+        private fun shouldYieldMicAfterResponse(response: AssistantResponse): Boolean {
+            val d = response.display.trim().lowercase()
+            return d.startsWith("music is playing") ||
+                d.startsWith("playing ") ||
+                d.startsWith("starting navigation") ||
+                d.startsWith("opening ") ||
+                d.startsWith("calling ")
+        }
+
         val voiceStopPhrases = setOf("stop listening", "that's all", "thats all", "goodbye", "bye", "close voice chat", "done talking")
     }
 }

@@ -5,6 +5,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
@@ -21,6 +22,7 @@ import com.example.myassistant.ui.MainActivity
  */
 class HeadsetTrigger(context: Context, private val onTrigger: () -> Unit) {
 
+    private val audioManager = context.applicationContext.getSystemService(AudioManager::class.java)
     private val session = MediaSession(context, "MyAssistantHeadset")
 
     init {
@@ -57,9 +59,6 @@ class HeadsetTrigger(context: Context, private val onTrigger: () -> Unit) {
             session.setMediaButtonReceiver(pending)
         }
         session.setCallback(object : MediaSession.Callback() {
-            override fun onPlay() = triggerDebounced("onPlay")
-            override fun onPause() = triggerDebounced("onPause")
-            override fun onStop() = triggerDebounced("onStop")
             override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
                 val event = if (Build.VERSION.SDK_INT >= 33) {
                     mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
@@ -69,10 +68,14 @@ class HeadsetTrigger(context: Context, private val onTrigger: () -> Unit) {
                 } ?: return false
 
                 if (!HeadsetKeys.supports(event.keyCode)) return false
+                val musicActive = audioManager?.isMusicActive == true
+                if (musicActive && !HeadsetKeys.isAssistantKey(event.keyCode)) {
+                    // Never steal play/pause/headset-hook events while another player is playing music.
+                    return false
+                }
                 if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                     triggerDebounced("key_${event.keyCode}")
                 }
-                // Consume both DOWN and UP so Android doesn't also launch another media player.
                 return true
             }
         })
