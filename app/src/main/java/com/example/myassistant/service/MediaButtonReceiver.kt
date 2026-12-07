@@ -4,13 +4,15 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.util.Log
 import android.view.KeyEvent
 import com.example.myassistant.ui.MainActivity
 import com.example.myassistant.voice.HeadsetKeys
 
 /**
- * Receives Bluetooth / wired headset ACTION_MEDIA_BUTTON broadcasts and wakes MainActivity with
- * an authenticated internal trigger on a single ACTION_DOWN hook/play-pause/voice-assist press.
+ * Receives Bluetooth / wired headset ACTION_MEDIA_BUTTON broadcasts and triggers
+ * [VoiceForegroundService] via Android's media-button FGS exemption (falling back to
+ * [MainActivity] only if foreground service start is rejected).
  */
 class MediaButtonReceiver : BroadcastReceiver() {
 
@@ -26,11 +28,14 @@ class MediaButtonReceiver : BroadcastReceiver() {
         if (event.action != KeyEvent.ACTION_DOWN || event.repeatCount != 0) return
         if (!HeadsetKeys.supports(event.keyCode) || !HeadsetKeys.claim()) return
 
+        Log.d("AssistantHeadset", "MediaButtonReceiver key=${event.keyCode}")
+        if (VoiceForegroundService.triggerAssist(context, systemAssist = false)) return
+
         val launch = MainActivity.createTriggerIntent(context)
         try {
             context.startActivity(launch)
         } catch (_: RuntimeException) {
-            android.util.Log.w("AssistantHeadset", "Android rejected receiver launch")
+            Log.w("AssistantHeadset", "Android rejected receiver launch")
         }
     }
 }

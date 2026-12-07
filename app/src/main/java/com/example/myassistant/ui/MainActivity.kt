@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.service.voice.VoiceInteractionService
+import android.speech.RecognizerIntent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -52,7 +53,9 @@ class MainActivity : ComponentActivity() {
         val action = intent?.action ?: return
         val authorized = when (action) {
             ACTION_ASSIST_TRIGGER -> isAuthorizedInternalTrigger(this, intent)
-            Intent.ACTION_ASSIST, Intent.ACTION_VOICE_COMMAND ->
+            Intent.ACTION_ASSIST,
+            Intent.ACTION_VOICE_COMMAND,
+            RecognizerIntent.ACTION_VOICE_SEARCH_HANDS_FREE ->
                 VoiceInteractionService.isActiveService(
                     this,
                     ComponentName(this, AssistantVoiceInteractionService::class.java),
@@ -60,6 +63,13 @@ class MainActivity : ComponentActivity() {
             else -> false
         }
         if (authorized) {
+            if (action == Intent.ACTION_VOICE_COMMAND ||
+                action == RecognizerIntent.ACTION_VOICE_SEARCH_HANDS_FREE ||
+                action == Intent.ACTION_ASSIST
+            ) {
+                setShowWhenLocked(true)
+                setTurnScreenOn(true)
+            }
             pendingTrigger = action
             intent.action = null
             intent.removeExtra(EXTRA_TRIGGER_TOKEN)

@@ -201,13 +201,27 @@ internal fun SettingsTabContent(
             )
             OutlinedButton(onClick = {
                 try {
-                    context.startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+                    context.startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
                 } catch (_: android.content.ActivityNotFoundException) {
                     android.widget.Toast.makeText(context, "Open Android Settings and search for Default apps.", android.widget.Toast.LENGTH_LONG).show()
                 }
             }) { Text("Choose default assistant") }
+            OutlinedButton(onClick = {
+                val intent = Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.fromParts("package", "com.google.android.googlequicksearchbox", null),
+                )
+                runCatching { context.startActivity(intent) }
+                    .onFailure {
+                        android.widget.Toast.makeText(
+                            context,
+                            "Open Settings -> Apps -> Google -> Open by default -> Clear.",
+                            android.widget.Toast.LENGTH_LONG,
+                        ).show()
+                    }
+            }) { Text("Clear Google BT shortcut default") }
             Text(
-                "Use the MyAssistant Quick Settings tile or home-screen widget to talk. Choose Power menu in your phone’s power-button settings to restore restart and shutdown. Select MyAssistant as the digital assistant for supported headset voice buttons.",
+                "Use the MyAssistant Quick Settings tile or home-screen widget to talk. If a Bluetooth headset shortcut still opens Digital assistant settings, open Google above -> Open by default -> Clear, then press your headset button and pick MyAssistant (Always).",
                 style = MaterialTheme.typography.bodySmall,
             )
             SettingsTextSaveField(

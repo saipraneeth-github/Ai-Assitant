@@ -7,8 +7,14 @@ import android.view.KeyEvent
 internal object HeadsetKeys {
     fun supports(code: Int) = code in supportedKeys
 
-    private val supportedKeys = setOf(KeyEvent.KEYCODE_HEADSETHOOK, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
-        KeyEvent.KEYCODE_MEDIA_PLAY, KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_VOICE_ASSIST)
+    private val supportedKeys = setOf(
+        KeyEvent.KEYCODE_HEADSETHOOK,
+        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+        KeyEvent.KEYCODE_MEDIA_PLAY,
+        KeyEvent.KEYCODE_MEDIA_PAUSE,
+        KeyEvent.KEYCODE_VOICE_ASSIST,
+        KeyEvent.KEYCODE_ASSIST,
+    )
     private var lastPress = -400L
 
     @Synchronized fun claim(): Boolean {

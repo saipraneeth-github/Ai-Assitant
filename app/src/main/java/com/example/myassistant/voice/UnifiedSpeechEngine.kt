@@ -414,10 +414,12 @@ class UnifiedSpeechEngine(
 
             var capturedPcm: ShortArray? = null
             var timedOut = false
+            val useBtCommunicationMic = (context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager)
+                ?.mode == android.media.AudioManager.MODE_IN_COMMUNICATION
 
             audioCapture.captureFrames(
                 mode = "unified_stt",
-                useCommunicationSource = false,
+                useCommunicationSource = useBtCommunicationMic,
             ) { frame ->
                 withContext(Dispatchers.Main.immediate) { onRmsChanged(frame.rms) }
                 if (finishRequested.get()) {

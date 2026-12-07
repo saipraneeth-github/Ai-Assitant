@@ -52,23 +52,33 @@ class VoiceForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
         if (action == ACTION_STOP) cancelActiveMicrophone()
-        if (action != ACTION_START && action != ACTION_CAPTURE) {
-            stopSelf()
+        val valid = action == ACTION_START ||
+            action == ACTION_CAPTURE ||
+            action == ACTION_TRIGGER_HEADSET ||
+            action == ACTION_TRIGGER_SYSTEM_ASSIST
+        if (!valid) {
+            if (monitor == null) stopSelf()
             return START_NOT_STICKY
         }
-        if (monitor != null) return START_NOT_STICKY
         try {
-            startForeground(NOTIFICATION_ID, notification(action == ACTION_START), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            startForeground(NOTIFICATION_ID, notification(action == ACTION_START || monitor != null), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
             foregroundRunning.value = true
         } catch (_: SecurityException) {
             if (action == ACTION_START) {
                 fail("Android couldn't start the microphone. Check microphone permission and try again.", "permission")
-            } else {
+            } else if (monitor == null) {
                 stopSelf()
             }
             return START_NOT_STICKY
         }
-        if (action == ACTION_START) monitor = scope.launch { monitorWakeWord() }
+        if (action == ACTION_START && monitor == null) {
+            monitor = scope.launch { monitorWakeWord() }
+        }
+        if (action == ACTION_TRIGGER_HEADSET || action == ACTION_TRIGGER_SYSTEM_ASSIST) {
+            val container = (application as MyAssistantApp).container
+            if (action == ACTION_TRIGGER_SYSTEM_ASSIST) container.orchestrator.onSystemAssist()
+            else container.orchestrator.onTrigger()
+        }
         return START_NOT_STICKY
     }
 
@@ -203,6 +213,8 @@ class VoiceForegroundService : Service() {
         private const val ACTION_START = "com.example.myassistant.action.ENABLE_WAKE_WORD"
         private const val ACTION_STOP = "com.example.myassistant.action.DISABLE_WAKE_WORD"
         private const val ACTION_CAPTURE = "com.example.myassistant.action.START_VOICE_SERVICE"
+        private const val ACTION_TRIGGER_HEADSET = "com.example.myassistant.action.TRIGGER_HEADSET"
+        private const val ACTION_TRIGGER_SYSTEM_ASSIST = "com.example.myassistant.action.TRIGGER_SYSTEM_ASSIST"
         private val foregroundRunning = MutableStateFlow(false)
         private val status = MutableStateFlow<WakeStatus>(WakeStatus.Off)
         internal val wakeStatus = status.asStateFlow()
@@ -223,6 +235,22 @@ class VoiceForegroundService : Service() {
             )
             check(withTimeoutOrNull(2500L) { foregroundRunning.first { it } } == true) {
                 "Microphone service failed to enter foreground"
+            }
+        }
+
+        internal fun triggerAssist(context: Context, systemAssist: Boolean): Boolean {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED
+            ) return false
+            val action = if (systemAssist) ACTION_TRIGGER_SYSTEM_ASSIST else ACTION_TRIGGER_HEADSET
+            return try {
+                ContextCompat.startForegroundService(
+                    context,
+                    Intent(context, VoiceForegroundService::class.java).setAction(action),
+                )
+                true
+            } catch (_: RuntimeException) {
+                false
             }
         }
 

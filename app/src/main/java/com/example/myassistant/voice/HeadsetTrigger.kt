@@ -1,25 +1,65 @@
 package com.example.myassistant.voice
 
+import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
+import android.util.Log
 import android.view.KeyEvent
+import com.example.myassistant.service.MediaButtonReceiver
+import com.example.myassistant.ui.MainActivity
 
 /**
  * Lets a wired/Bluetooth headset's play/pause, hook, or voice-assist button trigger the assistant
- * while active (T-035). Filters strictly for ACTION_DOWN with repeatCount == 0 and a 400ms
- * debounce so a single press never fires twice (ACTION_DOWN + ACTION_UP) and cancels itself.
+ * while active (T-035). Registers [MediaButtonReceiver] so background presses also route through
+ * Android's MediaButton FGS allowlist, and filters strictly for ACTION_DOWN with repeatCount == 0
+ * plus a 400ms debounce so a single press never fires twice.
  */
 class HeadsetTrigger(context: Context, private val onTrigger: () -> Unit) {
 
     private val session = MediaSession(context, "MyAssistantHeadset")
 
     init {
+        @Suppress("DEPRECATION")
+        session.setFlags(
+            MediaSession.FLAG_HANDLES_MEDIA_BUTTONS or
+                MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS,
+        )
+        session.setSessionActivity(
+            PendingIntent.getActivity(
+                context,
+                0,
+                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE,
+            ),
+        )
+        session.setPlaybackToLocal(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build(),
+        )
+        val mbrComponent = ComponentName(context, MediaButtonReceiver::class.java)
+        if (Build.VERSION.SDK_INT >= 33) {
+            runCatching { session.setMediaButtonBroadcastReceiver(mbrComponent) }
+        } else {
+            val pending = PendingIntent.getBroadcast(
+                context,
+                0,
+                Intent(Intent.ACTION_MEDIA_BUTTON).setComponent(mbrComponent),
+                PendingIntent.FLAG_IMMUTABLE,
+            )
+            @Suppress("DEPRECATION")
+            session.setMediaButtonReceiver(pending)
+        }
         session.setCallback(object : MediaSession.Callback() {
-            override fun onPlay() = triggerDebounced()
-            override fun onPause() = triggerDebounced()
+            override fun onPlay() = triggerDebounced("onPlay")
+            override fun onPause() = triggerDebounced("onPause")
+            override fun onStop() = triggerDebounced("onStop")
             override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
                 val event = if (Build.VERSION.SDK_INT >= 33) {
                     mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
@@ -30,7 +70,7 @@ class HeadsetTrigger(context: Context, private val onTrigger: () -> Unit) {
 
                 if (!HeadsetKeys.supports(event.keyCode)) return false
                 if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                    triggerDebounced()
+                    triggerDebounced("key_${event.keyCode}")
                 }
                 // Consume both DOWN and UP so Android doesn't also launch another media player.
                 return true
@@ -38,8 +78,11 @@ class HeadsetTrigger(context: Context, private val onTrigger: () -> Unit) {
         })
     }
 
-    private fun triggerDebounced() {
-        if (HeadsetKeys.claim()) onTrigger()
+    private fun triggerDebounced(source: String) {
+        if (HeadsetKeys.claim()) {
+            Log.d("AssistantHeadset", "HeadsetTrigger fired via $source")
+            onTrigger()
+        }
     }
 
     fun start() {
@@ -49,7 +92,8 @@ class HeadsetTrigger(context: Context, private val onTrigger: () -> Unit) {
                 .setActions(
                     PlaybackState.ACTION_PLAY_PAUSE or
                         PlaybackState.ACTION_PLAY or
-                        PlaybackState.ACTION_PAUSE,
+                        PlaybackState.ACTION_PAUSE or
+                        PlaybackState.ACTION_STOP,
                 )
                 .build(),
         )
