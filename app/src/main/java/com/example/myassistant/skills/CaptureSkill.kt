@@ -164,6 +164,15 @@ internal class CaptureSkill(
             val hour = partOfDayHour(m.groupValues[2]) ?: return null
             return nextWeekday(day, hour)
         }
+        weekdayClockPhrase.matchEntire(text)?.let { m ->
+            val day = dayOfWeek(m.groupValues[1]) ?: return null
+            val hour = m.groupValues[2].toIntOrNull() ?: (hourWords[m.groupValues[2]] ?: return null)
+            val minute = m.groupValues[3].toIntOrNull() ?: 0
+            val period = m.groupValues[4]
+            if (hour !in 1..12 || minute !in 0..59) return null
+            val hour24 = if (period == "am") hour % 12 else hour % 12 + 12
+            return nextWeekday(day, hour24, minute)
+        }
         relativeTime.matchEntire(text)?.let { m ->
             val seconds = DurationParser.parseSeconds(m.groupValues[1]) ?: return null
             return nowMillis() + seconds * 1000L
@@ -195,13 +204,29 @@ internal class CaptureSkill(
             display = "Note: ${proposal.note}\nReminder: ${proposal.reminderText}\nWhen: $whenText",
             keyPoints = listOf("Note: ${proposal.note}", "Reminder: ${proposal.reminderText}", "When: $whenText"),
             pending = Confirm(onYes = {
-                val noteResult = notes.run(ctx, utterance, Match(1f, mapOf("op" to "add", "text" to proposal.note)))
-                val reminderResult = reminders.run(ctx, utterance, Match(1f, mapOf("text" to proposal.reminderText, "triggerAt" to proposal.triggerAt.toString())))
-                AssistantResponse(
-                    spoken = "Saved the note and set the reminder.",
-                    display = "Captured",
-                    keyPoints = listOf("Note: ${noteResult.spoken}", "Reminder: ${reminderResult.spoken}"),
-                )
+                val noteMatch = Match(1f, mapOf("op" to "add", "text" to proposal.note))
+                val remMatch = Match(1f, mapOf("text" to proposal.reminderText, "triggerAt" to proposal.triggerAt.toString()))
+                val noteResult = notes.run(ctx, utterance, noteMatch)
+                val reminderResult = reminders.run(ctx, utterance, remMatch)
+                when {
+                    reminderResult.needsPermission != null -> AssistantResponse(
+                        spoken = "Note saved. ${reminderResult.spoken}",
+                        display = "Note: ${noteResult.display}\nReminder: ${reminderResult.display}",
+                        keyPoints = listOf("Note: ${noteResult.spoken}", "Reminder: ${reminderResult.spoken}"),
+                        needsPermission = reminderResult.needsPermission,
+                        afterPermissionGranted = reminderResult.afterPermissionGranted,
+                    )
+                    noteResult.pending != null || reminderResult.pending != null -> AssistantResponse(
+                        spoken = listOfNotNull(noteResult.spoken.takeIf { it.isNotBlank() }, reminderResult.spoken.takeIf { it.isNotBlank() }).joinToString(" "),
+                        display = "Capture partial",
+                        keyPoints = listOf("Note: ${noteResult.display}", "Reminder: ${reminderResult.display}"),
+                    )
+                    else -> AssistantResponse(
+                        spoken = "Saved the note and set the reminder.",
+                        display = "Captured",
+                        keyPoints = listOf("Note: ${noteResult.spoken}", "Reminder: ${reminderResult.spoken}"),
+                    )
+                }
             }),
         )
     }
@@ -238,6 +263,7 @@ internal class CaptureSkill(
         val weekdayLeading = Regex("""^remind me\s+(?:on\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+(morning|afternoon|evening|night)\s+to\s+(.+)$""")
         val weekdayTrailing = Regex("""^remind me\s+to\s+(.+?)\s+(?:on\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+(morning|afternoon|evening|night)$""")
         val weekdayClock = Regex("""^remind me\s+(?:on\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+at\s+(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?::(\d{2}))?\s*(am|pm)?\s+to\s+(.+)$""")
+        val weekdayClockPhrase = Regex("""^(?:on\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+(?:at\s+)?(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?::(\d{2}))?\s*(am|pm)$""")
         val weekdayTime = Regex("""^(?:on\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+(morning|afternoon|evening|night)$""")
         val relativeTime = Regex("""^in\s+(\d+\s*(?:seconds?|secs?|minutes?|mins?|hours?|hrs?))$""")
         val commandLead = Regex("""^(?:set|start|call|text|send|open|play|navigate|delete|timer|alarm|remind)\b""")
@@ -274,5 +300,6 @@ internal fun looksLikeCapture(text: String): Boolean {
     val statement = match.groupValues[1].trim().removePrefix("note that ").removePrefix("note ").trim()
     return statement.length >= 8 && statement.split(Regex("\\s+")).size >= 3 &&
         !Regex("""^(?:i (?:told|asked) you|did i|did you|why|what|when)\b""").containsMatchIn(statement) &&
+        !Regex("""^(?:can you|could you|would you|will you|please|hey|ok|okay|echo)\b""").containsMatchIn(statement) &&
         !Regex("""^(?:set|start|call|text|send|open|play|navigate|delete|timer|alarm|remind)\b""").containsMatchIn(statement)
 }

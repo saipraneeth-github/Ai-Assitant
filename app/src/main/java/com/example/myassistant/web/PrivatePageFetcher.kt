@@ -62,7 +62,8 @@ internal class PrivatePageFetcher(
             }
         }
 
-        return staticArticle
+        // Do not feed unreadable JavaScript/cookie stubs into the summarizer; let callers fall back.
+        return null
     }
 
     private suspend fun isSafePublicUrl(url: String): Boolean = withContext(Dispatchers.IO) {

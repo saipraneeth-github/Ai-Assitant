@@ -221,6 +221,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     fun universalBlastIr(category: String) = irController.universalBlastIr(category)
     fun stepIrSweep(category: String) = irController.stepIrSweep(category)
     fun stopIrSweep() = irController.stopIrSweep()
+    fun resetIrSweep() = irController.resetIrSweep()
     fun saveMatchedSweep(name: String, onSaved: (com.example.myassistant.ir.IrRemoteProfile) -> Unit) =
         irController.saveMatchedSweep(name, onSaved)
     fun saveIrProfile(profile: com.example.myassistant.ir.IrRemoteProfile) = irController.saveIrProfile(profile)
@@ -240,16 +241,21 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     val gateLAvailable: Boolean get() = MultimodalGate.isAvailable()
 
     fun runGateL() {
-        if (!gateLAvailable || _gateLRunning.value) return
+        if (!gateLAvailable || _gateLRunning.value || _modelRun.value.running ||
+            container.orchestrator.state.value != AssistantState.IDLE
+        ) return
         viewModelScope.launch {
             _gateLRunning.value = true
             try {
                 val manager = container.modelManager
+                if (manager.llm.isLoaded) manager.llm.unload()
                 val outcome = MultimodalGate.probe(
                     manager.modelFile(manager.active),
                     getApplication<Application>().cacheDir,
                 )
                 _gateL.value = GateL.interpret(outcome)
+            } catch (_: OutOfMemoryError) {
+                _gateL.value = GateL.interpret(com.example.myassistant.llm.GateLOutcome.MODEL_ERROR)
             } catch (_: Exception) {
                 _gateL.value = GateL.interpret(com.example.myassistant.llm.GateLOutcome.MODEL_ERROR)
             } finally {
@@ -519,6 +525,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         undoBannerJob?.cancel()
         _undoBanner.value = display.lineSequence().firstOrNull()?.take(72) ?: "Saved locally"
         undoBannerJob = viewModelScope.launch {
+            while (state.value != AssistantState.IDLE) delay(250L)
             delay(5_000L)
             _undoBanner.value = null
         }
@@ -583,6 +590,12 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     fun onFinishSpeaking() = container.orchestrator.onFinishSpeaking()
 
     fun onText(text: String) = container.orchestrator.onText(text)
+
+    /** Cancels any pending prompt before running a dedicated quick-action tile command. */
+    fun onQuickCommand(text: String) {
+        container.orchestrator.cancel()
+        container.orchestrator.onText(text)
+    }
 
     fun onApproval(id: Long, approved: Boolean) = container.orchestrator.onApproval(id, approved)
 

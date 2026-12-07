@@ -34,6 +34,8 @@ internal class LocalIntentFallback(
     private var lastToolName: String? = null
     private var lastToolRequest: String? = null
     private var lastToolAtMs: Long = 0L
+    private var lastIsRevision = false
+
     private val registry = LocalToolRegistry(
         LocalTool(
             name = "set_timer",
@@ -42,7 +44,7 @@ internal class LocalIntentFallback(
             keywords = setOf("timer", "countdown", "minutes", "seconds", "hours", "wake"),
             example = """Give me five minutes to stretch → {"intent":"set_timer","duration":"five minutes"}""",
             decode = { IntentProposal.Timer(it.slot("duration")) },
-            verify = { utterance, proposal -> validTimer(normalize(utterance.raw), proposal) },
+            verify = { utterance, proposal -> validTimer(normalize(utterance.raw), proposal, allowInstead = lastIsRevision) },
             handler = { ctx, utterance, _, proposal -> handleTimer(ctx, utterance, proposal) },
         ),
         LocalTool(
@@ -74,25 +76,36 @@ internal class LocalIntentFallback(
         return interpret(ctx, utterance, allowQuestion = true)
     }
 
-    private suspend fun interpret(ctx: SkillContext, utterance: Utterance, allowQuestion: Boolean): AssistantResponse? {
+    private suspend fun interpret(
+        ctx: SkillContext,
+        utterance: Utterance,
+        allowQuestion: Boolean,
+        promptInputOverride: String? = null,
+    ): AssistantResponse? {
         val request = normalize(utterance.raw)
         if (request == "clear conversation context") {
             clearContext()
             return AssistantResponse("Conversation context cleared.")
         }
         if (request.length !in 1..400 || cancelled.containsMatchIn(request)) return null
-        val isFollowUpRevision = lastToolName != null &&
+        val isFollowUpRevision = promptInputOverride == null && lastToolName != null &&
             (nowMillis() - lastToolAtMs) in 0..90_000L &&
             revisionHint.containsMatchIn(request)
+        lastIsRevision = isFollowUpRevision
         val effectiveRequest = if (isFollowUpRevision && lastToolRequest != null) {
-            "$lastToolRequest | revision: $request"
+            "$lastToolRequest $request"
         } else {
             request
+        }
+        val verifyUtterance = if (isFollowUpRevision && lastToolRequest != null) {
+            Utterance("$lastToolRequest ${utterance.raw}")
+        } else {
+            utterance
         }
         val tools = registry.select(effectiveRequest)
         val allowed = tools.mapTo(mutableSetOf()) { it.name }
         lastToolName?.takeIf { isFollowUpRevision }?.let { allowed.add(it) }
-        val promptInput = if (isFollowUpRevision && lastToolRequest != null) {
+        val promptInput = promptInputOverride ?: if (isFollowUpRevision && lastToolRequest != null) {
             "Previous action: $lastToolRequest\nUpdate it with: ${utterance.raw}"
         } else {
             utterance.raw
@@ -108,8 +121,9 @@ internal class LocalIntentFallback(
             return { AssistantResponse(question, pending = object : PendingAction {
                 override suspend fun onReply(reply: Utterance): AssistantResponse {
                     if (com.example.myassistant.core.YesNo.isNo(reply.text)) return AssistantResponse("Cancelled.")
-                    val combined = "Request: ${utterance.raw}\nClarifying question asked: $question\nUser reply: ${reply.raw}"
-                    return interpret(ctx, Utterance(combined), false)
+                    val cleanCombined = "${utterance.raw} ${reply.raw}".trim()
+                    val promptContext = "Request: ${utterance.raw}\nClarifying question asked: $question\nUser reply: ${reply.raw}"
+                    return interpret(ctx, Utterance(cleanCombined), false, promptInputOverride = promptContext)
                         ?: AssistantResponse("I couldn't work out the action from those details.")
                 }
             }) }
@@ -118,7 +132,8 @@ internal class LocalIntentFallback(
         val action = try {
             withTimeoutOrNull(if (llm.isLoaded) 45_000L else 120_000L) {
                 refinement.prepare(prompt) { proposal ->
-                    val prepared = prepareQuestion(proposal) ?: registry.prepare(proposal, ctx, utterance, request, allowed)
+                    val prepared = prepareQuestion(proposal)
+                        ?: registry.prepare(proposal, ctx, verifyUtterance, normalize(verifyUtterance.raw), allowed)
                     if (prepared != null) {
                         val intent = proposal.optString("intent").takeIf { it.isNotBlank() && it != "clarify" }
                         if (intent != null) matchedIntent = intent
@@ -128,11 +143,13 @@ internal class LocalIntentFallback(
             }
         } catch (_: LlmException) {
             null
+        } finally {
+            lastIsRevision = false
         } ?: return null
         val response = action() ?: return null
         if (matchedIntent != null) {
             lastToolName = matchedIntent
-            lastToolRequest = utterance.raw.trim()
+            lastToolRequest = verifyUtterance.raw.trim()
             lastToolAtMs = nowMillis()
         }
         if (recent.size >= 6) recent.removeFirst()
@@ -140,11 +157,17 @@ internal class LocalIntentFallback(
         return response
     }
 
-    private fun validTimer(request: String, proposal: IntentProposal.Timer): Boolean {
-        if (!timerRequest.containsMatchIn(request) || negativeTimerWords.containsMatchIn(request)) return false
+    private fun validTimer(request: String, proposal: IntentProposal.Timer, allowInstead: Boolean = false): Boolean {
+        if (!timerRequest.containsMatchIn(request)) return false
+        val disallowed = if (allowInstead) {
+            Regex("""\b(?:not|don't|dont|never|cancel|stop)\b""")
+        } else {
+            negativeTimerWords
+        }
+        if (disallowed.containsMatchIn(request)) return false
         val duration = proposal.duration ?: return true
         val seconds = timerSeconds(duration) ?: return false
-        return containsSlot(request, duration) && seconds == DurationParser.parseSeconds(request)
+        return containsSlot(request, duration) && (allowInstead || seconds == DurationParser.parseSeconds(request))
     }
 
     private fun validReminder(request: String, proposal: IntentProposal.Reminder): Boolean {

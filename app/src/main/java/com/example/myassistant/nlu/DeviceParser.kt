@@ -1,7 +1,7 @@
 package com.example.myassistant.nlu
 
 /** Device control actions understood by DeviceSkill. */
-enum class DeviceAction { FLASHLIGHT_ON, FLASHLIGHT_OFF, VOLUME_UP, VOLUME_DOWN, VOLUME_MAX, VOLUME_MUTE, OPEN_APP }
+enum class DeviceAction { FLASHLIGHT_ON, FLASHLIGHT_OFF, VOLUME_UP, VOLUME_DOWN, VOLUME_MAX, VOLUME_MUTE, VOLUME_UNMUTE, OPEN_APP }
 
 /** A parsed device command; [appName] is set only for OPEN_APP. */
 data class DeviceCommand(val action: DeviceAction, val appName: String? = null)
@@ -24,8 +24,10 @@ object DeviceParser {
                 DeviceCommand(DeviceAction.VOLUME_DOWN)
             Regex("""^(?:volume max|max volume|turn (?:the )?volume (?:all the way up|to max|up all the way)|full volume)$""").matches(t) ->
                 DeviceCommand(DeviceAction.VOLUME_MAX)
-            Regex("""^(?:mute|volume mute|mute (?:the )?volume|silence (?:the )?volume)$""").matches(t) ->
+            Regex("""^(?:mute|volume mute|mute (?:the )?(?:media )?volume|silence (?:the )?(?:media )?volume)$""").matches(t) ->
                 DeviceCommand(DeviceAction.VOLUME_MUTE)
+            Regex("""^(?:unmute|volume unmute|unmute (?:the )?(?:media )?volume)$""").matches(t) ->
+                DeviceCommand(DeviceAction.VOLUME_UNMUTE)
             else -> openApp.find(t)?.groupValues?.get(1)?.trim()
                 ?.takeUnless { "://" in it || it.startsWith("http") || it.isEmpty() }
                 ?.let { DeviceCommand(DeviceAction.OPEN_APP, it) }

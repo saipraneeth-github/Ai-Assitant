@@ -113,4 +113,23 @@ class ReminderDeleteSkillTest {
         assertTrue(!YesNo.isYes("yes no cancel"))
         assertTrue(!YesNo.isYes("please"))
     }
+
+    @Test
+    fun single_reminder_containing_everything_is_not_treated_as_bulk_delete() = runTest {
+        val dao = TestReminderDao()
+        dao.insert(ReminderEntity(text = "pack everything", triggerAt = triggerAt(9, 0)))
+        dao.insert(ReminderEntity(text = "pay internet", triggerAt = triggerAt(11, 0)))
+        val skill = ReminderStatusSkill(dao)
+
+        val u = Utterance("delete my reminder to pack everything")
+        val resp = skill.run(stubContext, u, skill.match(u)!!)
+        org.junit.Assert.assertNull(resp.pending)
+        assertEquals("Deleted reminder: pack everything.", resp.spoken)
+        assertEquals(listOf("pay internet"), dao.all().map { it.text })
+    }
+
+    @Test
+    fun reminders_list_phrase_does_not_tie_with_list_skill() {
+        assertEquals(null, ReminderStatusSkill(TestReminderDao()).match(Utterance("show my reminders list")))
+    }
 }

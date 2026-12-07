@@ -86,10 +86,25 @@ class VoiceForegroundService : Service() {
             }.collectLatest { idle ->
                 if (!idle) return@collectLatest
                 delay((wakeResumeAt - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+                var consecutiveErrors = 0
                 while (phase.value == VoicePhase.IDLE_WAKEWORD && !audioReserved.value && orchestrator.approval.value == null) {
-                    val detected = audioLock.withLock {
-                        if (phase.value != VoicePhase.IDLE_WAKEWORD || audioReserved.value) return@withLock false
-                        withContext(Dispatchers.IO) { listenForWakeWord(detector) }
+                    val detected = try {
+                        val hit = audioLock.withLock {
+                            if (phase.value != VoicePhase.IDLE_WAKEWORD || audioReserved.value) return@withLock false
+                            withContext(Dispatchers.IO) { listenForWakeWord(detector) }
+                        }
+                        consecutiveErrors = 0
+                        hit
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: SecurityException) {
+                        throw e
+                    } catch (e: Exception) {
+                        consecutiveErrors++
+                        Log.w(TAG, "wake listen transient error #$consecutiveErrors (${e.javaClass.simpleName})")
+                        if (consecutiveErrors >= 3) throw e
+                        delay(1_500L)
+                        continue
                     }
                     if (!detected) return@collectLatest
                     if (phase.value != VoicePhase.IDLE_WAKEWORD || audioReserved.value) return@collectLatest

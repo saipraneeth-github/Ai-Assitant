@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -85,6 +86,7 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
     val colors = MaterialTheme.colorScheme
 
     BackHandler { onBack() }
+    LaunchedEffect(Unit) { viewModel.preloadIfInstalled() }
     DisposableEffect(Unit) {
         onDispose { session.stop() }
     }
@@ -112,12 +114,14 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
                 activeSpeaker == pair.a && partial.isNotBlank() -> partial
                 lastTurn == null -> ""
                 lastTurn.target == pair.a -> lastTurn.translated
-                else -> lastTurn.source
+                lastTurn.speaker == pair.a -> lastTurn.source
+                else -> lastTurnForTop?.translated.orEmpty()
             },
             secondaryText = when {
                 lastTurn == null -> ""
                 lastTurn.target == pair.a -> "From ${lastTurn.speaker.label}: ${lastTurn.source}"
-                else -> "Translated to ${lastTurn.target.label}"
+                lastTurn.speaker == pair.a -> "Translated to ${lastTurn.target.label}"
+                else -> ""
             },
             accentColor = colors.primary,
             containerColor = colors.primaryContainer.copy(alpha = 0.28f),
@@ -317,12 +321,14 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
                 activeSpeaker == pair.b && partial.isNotBlank() -> partial
                 lastTurn == null -> ""
                 lastTurn.target == pair.b -> lastTurn.translated
-                else -> lastTurn.source
+                lastTurn.speaker == pair.b -> lastTurn.source
+                else -> lastTurnForBottom?.translated.orEmpty()
             },
             secondaryText = when {
                 lastTurn == null -> ""
                 lastTurn.target == pair.b -> "From ${lastTurn.speaker.label}: ${lastTurn.source}"
-                else -> "Translated to ${lastTurn.target.label}"
+                lastTurn.speaker == pair.b -> "Translated to ${lastTurn.target.label}"
+                else -> ""
             },
             accentColor = colors.secondary,
             containerColor = colors.surface,

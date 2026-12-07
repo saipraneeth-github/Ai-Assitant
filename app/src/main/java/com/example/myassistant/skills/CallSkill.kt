@@ -148,7 +148,8 @@ class CallSkill(private val resolver: ContactResolver, private val llm: LlmEngin
 
     private inner class NamePrompt(val ctx: SkillContext) : PendingAction {
         override suspend fun onReply(reply: Utterance): AssistantResponse =
-            resolveAndConfirm(ctx, reply.text)
+            if (YesNo.isNo(reply.text)) AssistantResponse(Spoken.CANCELLED)
+            else resolveAndConfirm(ctx, reply.text)
     }
 
     private inner class ChoicePrompt(val ctx: SkillContext, val ranked: List<ScoredContact>) : PendingAction {

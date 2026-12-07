@@ -192,7 +192,9 @@ internal class ReminderStatusSkill(
     companion object {
         private val queryLead = Regex("""^(?:why|did|was|were|have|has|what|which|when|show|list)\b|^i (?:told|asked) you\b""")
         private val deleteLead = Regex("""^(?:please\s+)?(?:delete|remove|cancel|clear|dismiss)\b""")
-        private val bulkWords = Regex("""\b(?:all|every|everything)\b|\bclear\s+(?:my\s+|saved\s+)?reminders?\b""")
+        private val bulkWords = Regex(
+            """\b(?:all|every(?:\s+single)?)\s+(?:(?:my|the|saved|upcoming|pending|fired)\s+)*reminders?\b|\bclear\s+(?:all\s+)?(?:my\s+|saved\s+)?reminders?\b|^(?:please\s+)?(?:delete|remove|cancel|clear|dismiss)\s+(?:all|everything)\b$""",
+        )
         private val reminderWords = Regex("""\b(?:remind|reminder|reminders|alarm|alarms)\b""")
         private val reminderNoun = Regex("""\breminders?\b""")
         private val meridiem = Regex("""\b(?:am|pm|morning|afternoon|evening|night)\b""")
@@ -203,10 +205,11 @@ internal class ReminderStatusSkill(
 
         internal fun isStatusQuestion(text: String): Boolean =
             queryLead.containsMatchIn(text) && reminderWords.containsMatchIn(text) &&
-                !text.startsWith("what is a ")
+                !text.startsWith("what is a ") && !text.endsWith(" list")
 
         internal fun isDeleteRequest(text: String): Boolean =
-            deleteLead.containsMatchIn(text) && reminderNoun.containsMatchIn(text)
+            deleteLead.containsMatchIn(text) && reminderNoun.containsMatchIn(text) &&
+                !text.endsWith(" list")
 
         private fun isBulkDelete(text: String): Boolean =
             bulkWords.containsMatchIn(text)

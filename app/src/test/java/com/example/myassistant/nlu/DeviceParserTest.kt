@@ -20,6 +20,9 @@ class DeviceParserTest {
     @Test fun full_volume() = assertEquals(DeviceAction.VOLUME_MAX, a("full volume"))
     @Test fun mute() = assertEquals(DeviceAction.VOLUME_MUTE, a("mute"))
     @Test fun mute_the_volume() = assertEquals(DeviceAction.VOLUME_MUTE, a("mute the volume"))
+    @Test fun mute_media_volume() = assertEquals(DeviceAction.VOLUME_MUTE, a("mute media volume"))
+    @Test fun unmute() = assertEquals(DeviceAction.VOLUME_UNMUTE, a("unmute"))
+    @Test fun unmute_media_volume() = assertEquals(DeviceAction.VOLUME_UNMUTE, a("unmute media volume"))
 
     @Test fun open_app() {
         val c = DeviceParser.parse("open spotify")!!

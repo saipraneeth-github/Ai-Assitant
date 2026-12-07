@@ -76,29 +76,33 @@ internal object LocalDocumentReader {
         val raw = String(pdfBytes, Charsets.ISO_8859_1)
         val chunks = StringBuilder()
 
-        // 1. Scan uncompressed content blocks.
-        extractTextOperators(raw, chunks)
-
-        // 2. Inflate FlateDecode streams and extract text operators from each.
-        var searchFrom = 0
-        while (searchFrom < raw.length && chunks.length < MAX_OUTPUT_CHARS) {
-            val streamIdx = raw.indexOf("stream", searchFrom)
-            if (streamIdx < 0) break
-            var start = streamIdx + 6
-            if (start < raw.length && raw[start] == '\r') start++
-            if (start < raw.length && raw[start] == '\n') start++
-            val end = raw.indexOf("endstream", start)
-            if (end < 0) break
-            searchFrom = end + 9
-
-            val headerWindow = raw.substring((streamIdx - 180).coerceAtLeast(0), streamIdx)
-            if (headerWindow.contains("FlateDecode")) {
-                val compressed = pdfBytes.copyOfRange(start, end)
+        // 1. Scan uncompressed content blocks outside binary stream payloads.
+        val streamToken = Regex("""(?<![A-Za-z])stream\r?\n""")
+        val endStreamToken = Regex("""\r?\n?endstream(?![A-Za-z])""")
+        val uncompressed = StringBuilder()
+        var pos = 0
+        while (pos < raw.length && chunks.length < MAX_OUTPUT_CHARS) {
+            val startMatch = streamToken.find(raw, pos)
+            if (startMatch == null) {
+                uncompressed.append(raw, pos, raw.length)
+                break
+            }
+            uncompressed.append(raw, pos, startMatch.range.first)
+            val streamStart = startMatch.range.last + 1
+            val endMatch = endStreamToken.find(raw, streamStart) ?: break
+            val streamEnd = endMatch.range.first
+            val headerWindow = raw.substring((startMatch.range.first - 180).coerceAtLeast(0), startMatch.range.first)
+            if (headerWindow.contains("FlateDecode") && streamEnd > streamStart) {
+                val compressed = pdfBytes.copyOfRange(streamStart, streamEnd)
                 val inflated = inflateQuietly(compressed)
                 if (inflated != null) {
                     extractTextOperators(String(inflated, Charsets.ISO_8859_1), chunks)
                 }
             }
+            pos = endMatch.range.last + 1
+        }
+        if (uncompressed.isNotEmpty() && chunks.length < MAX_OUTPUT_CHARS) {
+            extractTextOperators(uncompressed.toString(), chunks)
         }
         return chunks.toString().replace(Regex("\\s+"), " ").trim()
     }
@@ -123,13 +127,18 @@ internal object LocalDocumentReader {
         }
     }
 
-    private fun unescapePdfString(s: String): String = s
-        .replace("\\n", "\n")
-        .replace("\\r", " ")
-        .replace("\\t", " ")
-        .replace("\\(", "(")
-        .replace("\\)", ")")
-        .replace("\\\\", "\\")
+    private fun unescapePdfString(s: String): String =
+        Regex("""\\([nrt()\\])""").replace(s) { m ->
+            when (m.groupValues[1]) {
+                "n" -> "\n"
+                "r" -> " "
+                "t" -> " "
+                "(" -> "("
+                ")" -> ")"
+                "\\" -> "\\"
+                else -> m.value
+            }
+        }
 
     private fun inflateQuietly(data: ByteArray): ByteArray? = runCatching {
         val inflater = Inflater()

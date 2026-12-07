@@ -117,7 +117,8 @@ internal fun CommuteModeScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            val latestReply = transcript.lastOrNull { it.kind == TranscriptEntry.Kind.RESPONDED }?.text.orEmpty()
+            val latestEntry = transcript.lastOrNull { it.kind == TranscriptEntry.Kind.RESPONDED }
+            val latestReply = latestEntry?.text.orEmpty()
             val displayLine = when {
                 liveTranscript.isNotBlank() -> liveTranscript
                 approval != null -> approval?.preview.orEmpty()
@@ -135,6 +136,18 @@ internal fun CommuteModeScreen(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
             )
+            if (liveTranscript.isBlank() && approval == null && latestEntry != null && latestEntry.keyPoints.isNotEmpty()) {
+                Text(
+                    text = latestEntry.keyPoints.joinToString(" · "),
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    color = Color(0xFFCBD5E1),
+                    textAlign = TextAlign.Center,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+                )
+            }
 
             approval?.let { prompt ->
                 Row(
@@ -197,18 +210,18 @@ internal fun CommuteModeScreen(
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 CommuteTile("Drive Home", "Navigation", PrototypeBlue, Modifier.weight(1f)) {
-                    viewModel.onText("drive home")
+                    viewModel.onQuickCommand("drive home")
                 }
                 CommuteTile("Drive Work", "Navigation", PrototypeBlue, Modifier.weight(1f)) {
-                    viewModel.onText("start my commute")
+                    viewModel.onQuickCommand("start my commute")
                 }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 CommuteTile("Notifications", "Read aloud", PrototypeAmber, Modifier.weight(1f)) {
-                    viewModel.onText("read my notifications")
+                    viewModel.onQuickCommand("read my notifications")
                 }
                 CommuteTile("Play Music", "Media", PrototypeEmerald, Modifier.weight(1f)) {
-                    viewModel.onText("play music")
+                    viewModel.onQuickCommand("play music")
                 }
             }
             Spacer(Modifier.height(2.dp))

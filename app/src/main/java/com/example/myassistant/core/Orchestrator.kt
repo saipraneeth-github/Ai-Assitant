@@ -144,12 +144,18 @@ class Orchestrator(
         }
         val previous = job
         if (previous?.isActive == true) {
-            // Allow typing to interrupt TTS playback cleanly instead of being silently dropped.
-            if (_state.value == AssistantState.SPEAKING) {
-                previous.cancel()
-                tts.stop()
-            } else {
-                return
+            // Allow typing to interrupt TTS playback or active listening cleanly instead of dropping input.
+            when (_state.value) {
+                AssistantState.SPEAKING -> {
+                    previous.cancel()
+                    tts.stop()
+                }
+                AssistantState.LISTENING -> {
+                    previous.cancel()
+                    stt.cancel()
+                    tts.stop()
+                }
+                else -> return
             }
         }
         permissionAction = null
@@ -196,7 +202,7 @@ class Orchestrator(
     fun onPermissionResult(permission: String, granted: Boolean) {
         val action = permissionAction?.takeIf { it.permission == permission }
         if (action == null) {
-            if (granted && permission != "android.permission.CALL_PHONE") onTrigger()
+            if (granted && permission == "android.permission.RECORD_AUDIO") onTrigger()
             return
         }
         permissionAction = null
@@ -214,7 +220,15 @@ class Orchestrator(
                             "Phone permission enabled. Ask me to call again." else "Permission enabled. Please ask again.")
                     else -> {
                         onVoicePhase(VoicePhase.EXECUTING)
-                        action.run()
+                        try {
+                            action.run()
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: PermissionNeeded) {
+                            AssistantResponse(Spoken.needPermission("complete that request"), needsPermission = e.permission)
+                        } catch (_: Exception) {
+                            AssistantResponse(Spoken.failed("that request"))
+                        }
                     }
                 }
                 publishResponse(response)

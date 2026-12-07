@@ -122,7 +122,8 @@ class AndroidSttEngine(
             }
             // When offline (or in Offline-only mode), prefer on-device Silero VAD + Whisper/Moonshine
             // directly instead of stalling on unavailable/silent platform on-device recognizers.
-            if (forceOffline && localeOverride == null && replyHints == null && !wakeCommand) {
+            val indicLocaleRun = !shortEnglishReply && !wakeCommand && locale.language in setOf("te", "or")
+            if (forceOffline && localeOverride == null && replyHints == null && !wakeCommand && !indicLocaleRun) {
                 offlineSpeech?.invoke(locale, confirmation, onPartial, onRmsChanged)?.let { local ->
                     if (local is SttResult.Text ||
                         (local is SttResult.Failure && local.reason in setOf(SttFailure.NO_MATCH, SttFailure.TIMEOUT, SttFailure.NO_PERMISSION))
@@ -165,7 +166,7 @@ class AndroidSttEngine(
 
             // Before waiting 5s on a regional Android SpeechRecognizer fallback (which often misses
             // speech on some devices), use our installed on-device Silero VAD + Whisper/Moonshine ASR.
-            if (localeOverride == null && replyHints == null && !wakeCommand) {
+            if (localeOverride == null && replyHints == null && !wakeCommand && priorLocalFailure == null) {
                 offlineSpeech?.invoke(locale, confirmation, onPartial, onRmsChanged)?.let { local ->
                     if (local is SttResult.Text ||
                         (local is SttResult.Failure && local.reason in setOf(SttFailure.NO_MATCH, SttFailure.TIMEOUT, SttFailure.NO_PERMISSION))

@@ -179,8 +179,7 @@ private class IndicVoiceSynthesis(
             duration += ceil(exp(logDuration[index].toDouble())) * stretch
             ends[index] = duration
         }
-        val frames = duration.toInt().coerceAtLeast(1)
-        require(frames in 5..2400)
+        val frames = duration.toInt().coerceIn(5, 2400)
         val paddedFrames = (frames + 1) / 2 * 2
         val frameTokens = IntArray(frames)
         var token = 0

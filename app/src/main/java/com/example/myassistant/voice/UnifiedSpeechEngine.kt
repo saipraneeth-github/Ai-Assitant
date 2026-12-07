@@ -334,6 +334,7 @@ class UnifiedSpeechEngine(
                     audioCapture.updateExternalLevel(level)
                     onRmsChanged(level)
                 },
+                allowOnline = !request.preferOffline,
             )
         }
         return SpeechTurnResult(
@@ -359,7 +360,7 @@ class UnifiedSpeechEngine(
         val scorer = withContext(Dispatchers.IO) { vadFactory() }
         val vad = VadSegmenter(
             scorer = scorer,
-            speechThreshold = 0.28f,
+            speechThreshold = if (scorer.isSileroOnnx) 0.28f else 0.50f,
             silenceDurationMs = request.silenceDurationMs,
             startTimeoutMs = request.startTimeoutMs,
             maxUtteranceMs = request.maxUtteranceMs,

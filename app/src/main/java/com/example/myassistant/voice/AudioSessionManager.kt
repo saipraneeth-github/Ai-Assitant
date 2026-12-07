@@ -78,7 +78,9 @@ class AudioSessionManager(private val context: Context) : AudioSession {
         val devices = audio.availableCommunicationDevices.filter {
             it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
         }
-        devices.firstOrNull { it.id == audio.communicationDevice?.id } ?: devices.singleOrNull()
+        devices.firstOrNull { it.id == audio.communicationDevice?.id }
+            ?: devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BLE_HEADSET }
+            ?: devices.firstOrNull()
     } catch (e: SecurityException) {
         null
     }

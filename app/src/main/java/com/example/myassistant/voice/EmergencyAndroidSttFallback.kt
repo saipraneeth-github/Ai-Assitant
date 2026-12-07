@@ -49,10 +49,11 @@ class EmergencyAndroidSttFallback(
         keyterms: List<String>,
         onPartial: (String) -> Unit,
         onRmsChanged: (Float) -> Unit,
+        allowOnline: Boolean = true,
     ): SttResult = withContext(Dispatchers.Main.immediate) {
-        val stitchSpeech = !confirmation && isOnline()
+        val stitchSpeech = !confirmation && allowOnline && isOnline()
         val session = SpeechSession(stitch = stitchSpeech) { confirm ->
-            recognize(confirm, locale, keyterms, allowOnline = false)
+            recognize(confirm, locale, keyterms, allowOnline = false, allowNetworkFallback = allowOnline)
         }
         activeSession.set(session)
         try {
@@ -60,9 +61,9 @@ class EmergencyAndroidSttFallback(
             if (primary is SttResult.Failure &&
                 (primary.reason == SttFailure.UNAVAILABLE || primary.reason == SttFailure.NETWORK)
             ) {
-                if (isOnline() && SpeechRecognizer.isRecognitionAvailable(context)) {
+                if (allowOnline && isOnline() && SpeechRecognizer.isRecognitionAvailable(context)) {
                     val onlineSession = SpeechSession(stitch = !confirmation) { confirm ->
-                        recognize(confirm, locale, keyterms, allowOnline = true)
+                        recognize(confirm, locale, keyterms, allowOnline = true, allowNetworkFallback = true)
                     }
                     onPartial("")
                     activeSession.set(onlineSession)
@@ -72,7 +73,7 @@ class EmergencyAndroidSttFallback(
                 val enFallback = offlineEnglishFallback(locale)
                 if (enFallback != null) {
                     val retrySession = SpeechSession(stitch = stitchSpeech) { confirm ->
-                        recognize(confirm, enFallback, keyterms, allowOnline = false)
+                        recognize(confirm, enFallback, keyterms, allowOnline = false, allowNetworkFallback = allowOnline)
                     }
                     onPartial("")
                     activeSession.set(retrySession)
@@ -91,6 +92,7 @@ class EmergencyAndroidSttFallback(
         locale: Locale,
         keyterms: List<String>,
         allowOnline: Boolean,
+        allowNetworkFallback: Boolean = true,
     ) = callbackFlow {
         fun finish(event: RecognitionEvent) {
             trySend(event)
@@ -110,7 +112,7 @@ class EmergencyAndroidSttFallback(
                     SpeechRecognizer.createSpeechRecognizer(context)
                 SpeechRecognizer.isOnDeviceRecognitionAvailable(context) ->
                     SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-                isOnline() && SpeechRecognizer.isRecognitionAvailable(context) ->
+                allowNetworkFallback && isOnline() && SpeechRecognizer.isRecognitionAvailable(context) ->
                     SpeechRecognizer.createSpeechRecognizer(context)
                 else -> null
             }

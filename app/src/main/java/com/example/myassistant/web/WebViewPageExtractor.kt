@@ -11,6 +11,7 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import java.io.ByteArrayInputStream
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -26,10 +27,12 @@ import org.json.JSONObject
  * storage isolation, and extracts clean visible text for Gemma summarization.
  */
 internal class WebViewPageExtractor(private val context: Context) {
+    private val hostSafetyCache = ConcurrentHashMap<String, Boolean>()
 
     @SuppressLint("SetJavaScriptEnabled")
     suspend fun extract(url: String, timeoutMs: Long = 9_000L): Article? = withTimeoutOrNull(timeoutMs) {
-        if (!isPublicHttpsUrl(url)) return@withTimeoutOrNull null
+        val safeUrl = withContext(Dispatchers.IO) { isPublicHttpsUrl(url) }
+        if (!safeUrl) return@withTimeoutOrNull null
         withContext(Dispatchers.Main) {
             val loaded = CompletableDeferred<Boolean>()
             val webView = runCatching { WebView(context.applicationContext) }.getOrNull()
@@ -58,7 +61,7 @@ internal class WebViewPageExtractor(private val context: Context) {
                         request: WebResourceRequest?,
                     ): Boolean {
                         val target = request?.url?.toString() ?: return true
-                        return !isPublicHttpsUrl(target)
+                        return !looksLikeSafeHttpsTarget(target)
                     }
 
                     override fun shouldInterceptRequest(
@@ -128,13 +131,24 @@ internal class WebViewPageExtractor(private val context: Context) {
         runCatching { WebStorage.getInstance().deleteAllData() }
     }
 
+    private fun looksLikeSafeHttpsTarget(raw: String): Boolean {
+        val parsed = raw.toHttpUrlOrNull() ?: return false
+        if (parsed.scheme != "https" || parsed.port != 443) return false
+        if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
+        return hostSafetyCache[parsed.host] != false
+    }
+
     private fun isPublicHttpsUrl(raw: String): Boolean {
         val parsed = raw.toHttpUrlOrNull() ?: return false
-        if (parsed.scheme != "https") return false
-        return runCatching {
+        if (parsed.scheme != "https" || parsed.port != 443) return false
+        if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
+        hostSafetyCache[parsed.host]?.let { return it }
+        val safe = runCatching {
             val addresses = Dns.SYSTEM.lookup(parsed.host)
             addresses.isNotEmpty() && addresses.all(::isPublicPageAddress)
         }.getOrDefault(false)
+        hostSafetyCache[parsed.host] = safe
+        return safe
     }
 
     private fun blockedResponse(): WebResourceResponse = WebResourceResponse(

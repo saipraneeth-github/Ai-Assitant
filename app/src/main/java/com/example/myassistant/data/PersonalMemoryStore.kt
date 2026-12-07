@@ -111,12 +111,22 @@ class PersonalMemoryStore(directory: File) {
 
     private fun readEntries(): List<String> {
         if (Files.notExists(file)) return emptyList()
-        val text = runCatching { LocalFileCrypto.decryptFromBytes(Files.readAllBytes(file)) }.getOrNull()
-            ?: return emptyList()
+        val raw = runCatching { Files.readAllBytes(file) }.getOrNull() ?: return emptyList()
+        val text = runCatching { LocalFileCrypto.decryptFromBytes(raw) }.getOrElse {
+            quarantineCorruptFile()
+            return emptyList()
+        }
         return text.lineSequence()
             .filter { it.startsWith("- ") }
             .map { it.removePrefix("- ") }
             .toList()
+    }
+
+    private fun quarantineCorruptFile() {
+        runCatching {
+            val backup = file.resolveSibling("memory.md.corrupt.${System.currentTimeMillis()}")
+            LocalFileCrypto.atomicMoveWithFallback(file, backup)
+        }
     }
 
     private companion object {

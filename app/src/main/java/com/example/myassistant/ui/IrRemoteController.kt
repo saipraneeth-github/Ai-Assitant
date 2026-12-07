@@ -148,11 +148,19 @@ internal class IrRemoteController(
                 delay(140L)
             }
             _irSweepState.value = _irSweepState.value.copy(running = false)
-            _irStatusMessage.value = "Universal blast fired $transmitted/${candidates.size} $category codes."
+            _irStatusMessage.value = if (transmitted == 0 && candidates.isNotEmpty()) {
+                "Universal blast could not transmit any $category codes."
+            } else {
+                "Universal blast fired $transmitted/${candidates.size} $category codes."
+            }
         }
     }
 
     fun stepIrSweep(category: String) {
+        if (!irHardware.isSupported) {
+            _irStatusMessage.value = "This phone has no IR blaster hardware."
+            return
+        }
         val candidates = IrDatabase.sweepCandidates(category)
         if (candidates.isEmpty()) return
         val nextIndex = (_irSweepState.value.index + 1) % candidates.size
@@ -184,6 +192,12 @@ internal class IrRemoteController(
         irSweepJob?.cancel()
         irSweepJob = null
         _irSweepState.value = _irSweepState.value.copy(running = false)
+    }
+
+    fun resetIrSweep() {
+        irSweepJob?.cancel()
+        irSweepJob = null
+        _irSweepState.value = IrSweepUiState()
     }
 
     fun saveMatchedSweep(name: String, onSaved: (IrRemoteProfile) -> Unit) {

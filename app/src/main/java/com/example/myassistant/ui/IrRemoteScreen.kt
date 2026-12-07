@@ -1,6 +1,14 @@
 package com.example.myassistant.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -87,6 +95,15 @@ internal fun IrRemoteScreen(
     var selectedProfileId by rememberSaveable { mutableStateOf(IrDatabase.builtInProfiles.first().id) }
 
     LaunchedEffect(Unit) { viewModel.refreshIrRemotes() }
+    LaunchedEffect(initialSweepCategory) {
+        if (initialSweepCategory != null) {
+            selectedCategory = initialSweepCategory
+            activeTab = IrLabTab.SWEEP
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { viewModel.stopIrSweep() }
+    }
     BackHandler {
         viewModel.stopIrSweep()
         onClose()
@@ -198,13 +215,24 @@ internal fun IrRemoteScreen(
                     selected = selectedProfile,
                     onSelectProfile = { selectedProfileId = it.id },
                     onTransmit = { sig -> viewModel.transmitIrSignal(selectedProfile.name, sig) },
-                    onSaveCopy = { viewModel.saveIrProfile(selectedProfile) },
+                    onSaveCopy = {
+                        val isBuiltIn = IrDatabase.profileById(selectedProfile.id) != null
+                        val copyProfile = if (isBuiltIn) {
+                            selectedProfile.copy(
+                                id = "${selectedProfile.id}_custom",
+                                name = "${selectedProfile.name} (Custom)",
+                            )
+                        } else {
+                            selectedProfile
+                        }
+                        viewModel.saveIrProfile(copyProfile)
+                    },
                 )
 
                 IrLabTab.SWEEP -> AutoSweepTab(
                     selectedCategory = selectedCategory,
                     onSelectCategory = {
-                        viewModel.stopIrSweep()
+                        viewModel.resetIrSweep()
                         selectedCategory = it
                     },
                     sweepState = sweepState,
@@ -228,6 +256,7 @@ internal fun IrRemoteScreen(
                         }
                     },
                     onTestSignal = { sig -> viewModel.transmitIrSignal("Flipper Test", sig) },
+                    onNotify = viewModel::notifyIrStatus,
                 )
 
                 IrLabTab.SAVED -> SavedRemotesTab(
@@ -242,6 +271,7 @@ internal fun IrRemoteScreen(
                         viewModel.notifyIrStatus("Copied ${it.name} (${it.signals.size} signals) in Flipper .ir format.")
                     },
                     onDelete = { viewModel.deleteIrRemote(it.id) },
+                    onNotify = viewModel::notifyIrStatus,
                 )
             }
         }
@@ -486,6 +516,7 @@ private fun AutoSweepTab(
 private fun FlipperImportTab(
     onImportAndSave: (String, String, String) -> Unit,
     onTestSignal: (IrSignal) -> Unit,
+    onNotify: (String) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     var remoteName by rememberSaveable { mutableStateOf("Living Room TV") }
@@ -538,6 +569,33 @@ private fun FlipperImportTab(
                     shape = RoundedCornerShape(12.dp),
                 )
             }
+            val context = LocalContext.current
+            val scope = rememberCoroutineScope()
+            val openIrFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+                if (uri != null) {
+                    scope.launch {
+                        val loaded = withContext(Dispatchers.IO) {
+                            runCatching {
+                                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                                    it.readText().take(256_000)
+                                }
+                            }.getOrNull()
+                        }
+                        if (!loaded.isNullOrBlank()) {
+                            irText = loaded
+                        } else {
+                            onNotify("Couldn't read that .ir file.")
+                        }
+                    }
+                }
+            }
+            OutlinedButton(
+                onClick = { openIrFile.launch(arrayOf("text/*", "application/octet-stream", "*/*")) },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Text("Load .ir File from Device")
+            }
             OutlinedTextField(
                 value = irText,
                 onValueChange = { irText = it },
@@ -578,6 +636,7 @@ private fun SavedRemotesTab(
     onOpen: (IrRemoteProfile) -> Unit,
     onCopyFlipper: (IrRemoteProfile) -> Unit,
     onDelete: (IrRemoteProfile) -> Unit,
+    onNotify: (String) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     if (savedRemotes.isEmpty()) {
@@ -598,6 +657,27 @@ private fun SavedRemotesTab(
         }
         return
     }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var pendingExportId by rememberSaveable { mutableStateOf<String?>(null) }
+    val exportIrFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        val exportId = pendingExportId
+        pendingExportId = null
+        val target = savedRemotes.firstOrNull { it.id == exportId }
+        if (uri != null && target != null) {
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val serialized = FlipperIrFormat.serialize(target.name, target.signals)
+                        context.contentResolver.openOutputStream(uri)?.use { out ->
+                            out.write(serialized.toByteArray(Charsets.UTF_8))
+                        } ?: error("Null output stream")
+                    }.isSuccess
+                }
+                onNotify(if (ok) "Exported ${target.name}.ir" else "Couldn't export ${target.name}.ir.")
+            }
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         savedRemotes.forEach { profile ->
             Surface(
@@ -613,12 +693,24 @@ private fun SavedRemotesTab(
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         Button(onClick = { onOpen(profile) }, shape = RoundedCornerShape(10.dp)) {
                             Text("Open")
                         }
                         OutlinedButton(onClick = { onCopyFlipper(profile) }, shape = RoundedCornerShape(10.dp)) {
                             Text("Copy .ir")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                pendingExportId = profile.id
+                                exportIrFile.launch("${profile.id}.ir")
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                        ) {
+                            Text("Export .ir")
                         }
                         TextButton(onClick = { onDelete(profile) }) {
                             Text("Delete", color = colors.error)

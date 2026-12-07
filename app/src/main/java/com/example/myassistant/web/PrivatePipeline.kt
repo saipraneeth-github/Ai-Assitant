@@ -29,7 +29,7 @@ internal class PrivatePipeline(
     private val parseUrl: (String) -> String?,
     private val maxPromptTokens: Int = 800,
     private val watchdogMs: Long = 3_000L,
-    private val fetchTimeoutMs: Long = 8_000L,
+    private val fetchTimeoutMs: Long = 18_000L,
     private val maxOutputTokens: Int = 250,
 ) {
     suspend fun summarizeUrl(url: String, onStreamTts: Boolean = true): AssistantResponse {
@@ -85,20 +85,28 @@ internal class PrivatePipeline(
     private suspend fun synthesizeHits(query: String, hits: List<WebHit>): AssistantResponse {
         if (hits.isEmpty()) return AssistantResponse("I couldn't find readable sources for that query.")
         if (!isModelInstalled()) return snippetCards(hits)
-        val top = hits.first()
-        val url = parseUrl(top.url) ?: return snippetCards(hits)
+        val candidates = hits.mapNotNull { parseUrl(it.url) }.distinct().take(3)
+        if (candidates.isEmpty()) return snippetCards(hits)
         return withWatchdog(onStreamTts = true) { firstToken ->
-            val article = withTimeoutOrNull(fetchTimeoutMs) { fetchArticle(url) }
-                ?: return@withWatchdog snippetCards(hits)
-            val sentences = SentenceSplitter.split(article.text.take(24_000)).take(80)
-            val ranked = rankWithinBudget(sentences)
+            var ranked = emptyList<String>()
+            var fallbackSentences = emptyList<String>()
+            for (url in candidates) {
+                val article = withTimeoutOrNull(fetchTimeoutMs) { fetchArticle(url) } ?: continue
+                val sentences = SentenceSplitter.split(article.text.take(24_000)).take(80)
+                val scored = rankWithinBudget(sentences)
+                if (scored.isNotEmpty()) {
+                    ranked = scored
+                    fallbackSentences = TextRank.topSentences(sentences, 2)
+                    break
+                }
+            }
             if (ranked.isEmpty()) return@withWatchdog snippetCards(hits)
             generateSummary(
                 ranked = ranked,
                 sources = hits.map { Source(it.title, it.url) },
                 onStreamTts = true,
                 firstToken = firstToken,
-                fallbackSentences = TextRank.topSentences(sentences, 2),
+                fallbackSentences = fallbackSentences,
             )
         }
     }

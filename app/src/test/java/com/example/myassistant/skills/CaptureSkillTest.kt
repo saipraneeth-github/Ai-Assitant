@@ -126,6 +126,20 @@ class CaptureSkillTest {
         assertFalse(looksLikeCapture(Utterance("remind me to stretch in 20 minutes").text))
         assertFalse(looksLikeCapture(Utterance("call mom and then remind me to buy milk").text))
         assertFalse(looksLikeCapture(Utterance("please remind me to call dad at 6 pm").text))
+        assertFalse(looksLikeCapture(Utterance("can you please remind me to call mom at 5 pm").text))
+    }
+
+    @Test fun model_refinement_preserves_weekday_clock_date() = runTest {
+        val text = "The audit is Monday. Remind me Friday at 10 am to send the report"
+        val json = """{"note":"The audit is Monday","reminder_text":"send the report","reminder_time":"Friday at 10 am"}"""
+        val reminders = RecordingSkill("reminder")
+        val capture = skill(reminders = reminders, llm = FakeLlmEngine(listOf(json)), modelAvailable = true)
+        val preview = capture.run(stubContext, Utterance(text), capture.match(Utterance(text))!!)
+        preview.pending!!.onReply(Utterance("yes"))
+        val triggerAt = reminders.calls.single().slots.getValue("triggerAt").toLong()
+        val zoned = Instant.ofEpochMilli(triggerAt).atZone(ZoneId.systemDefault())
+        assertEquals(DayOfWeek.FRIDAY, zoned.dayOfWeek)
+        assertEquals(10, zoned.hour)
     }
 
     @Test fun router_bypasses_multi_command_block_only_for_capture_shape() = runTest {

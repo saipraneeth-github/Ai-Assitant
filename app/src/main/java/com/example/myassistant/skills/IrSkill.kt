@@ -8,6 +8,7 @@ import com.example.myassistant.core.SkillContext
 import com.example.myassistant.core.Utterance
 import com.example.myassistant.ir.IrDatabase
 import com.example.myassistant.ir.IrHardware
+import com.example.myassistant.ir.IrMacroStore
 import com.example.myassistant.ir.IrRemoteProfile
 import com.example.myassistant.ir.IrRemoteStore
 import com.example.myassistant.ir.IrSignal
@@ -20,6 +21,7 @@ import kotlinx.coroutines.delay
 internal class IrSkill(
     private val hardware: IrHardware,
     private val store: IrRemoteStore,
+    private val macroStore: IrMacroStore? = null,
     private val onOpenRemote: (sweepCategory: String?) -> Unit = {},
 ) : Skill {
     override val id = "ir_remote"
@@ -29,11 +31,20 @@ internal class IrSkill(
         if (openPattern.matches(text)) {
             return Match(1.0f, mapOf("kind" to "open"))
         }
+        macroPattern.matchEntire(text)?.let { m ->
+            val name = m.groupValues[1].trim()
+            if (name.isNotEmpty()) return Match(1.0f, mapOf("kind" to "macro", "name" to name))
+        }
         sweepPattern.matchEntire(text)?.let { m ->
             return Match(1.0f, mapOf("kind" to "sweep", "target" to m.groupValues[1].trim()))
         }
         sendExplicitPattern.matchEntire(text)?.let { m ->
-            return Match(1.0f, mapOf("kind" to "transmit", "button" to m.groupValues[1].trim(), "target" to m.groupValues[2].trim()))
+            val hasIrPrefix = Regex("""^send\s+ir\s+""").containsMatchIn(text)
+            val button = m.groupValues[1].trim()
+            val target = m.groupValues[2].trim()
+            if (hasIrPrefix || targetPattern.containsMatchIn(target)) {
+                return Match(1.0f, mapOf("kind" to "transmit", "button" to button, "target" to target))
+            }
         }
         val button = extractButton(text) ?: return null
         val target = extractTarget(text) ?: return null
@@ -58,8 +69,32 @@ internal class IrSkill(
                     origin = AnswerOrigin.LOCAL,
                 )
             }
+            "macro" -> runMacro(match.slots.getValue("name"))
             else -> transmitCommand(match.slots.getValue("button"), match.slots.getValue("target"))
         }
+    }
+
+    private suspend fun runMacro(name: String): AssistantResponse {
+        val macros = macroStore ?: return AssistantResponse("IR macros aren't configured on this device.", origin = AnswerOrigin.LOCAL)
+        val macro = macros.findMatching(name)
+            ?: return AssistantResponse("I couldn't find an IR macro named $name.", origin = AnswerOrigin.LOCAL)
+        if (!hardware.isSupported) {
+            return AssistantResponse("This phone does not have a hardware IR blaster.", origin = AnswerOrigin.LOCAL)
+        }
+        val notes = mutableListOf<String>()
+        for ((idx, step) in macro.steps.withIndex()) {
+            val res = transmitCommand(step.buttonName, step.profileQuery)
+            notes += res.display
+            if (idx < macro.steps.lastIndex) {
+                delay(step.delayAfterMs.coerceIn(150L, 2_000L))
+            }
+        }
+        return AssistantResponse(
+            spoken = "Ran IR macro ${macro.name} (${macro.steps.size} steps).",
+            display = "IR Macro · ${macro.name}",
+            keyPoints = notes,
+            origin = AnswerOrigin.LOCAL,
+        )
     }
 
     private suspend fun transmitCommand(buttonQuery: String, targetQuery: String): AssistantResponse {
@@ -208,6 +243,7 @@ internal class IrSkill(
     }
 
     private companion object {
+        val macroPattern = Regex("""^(?:run|execute|start)\s+(?:ir\s+)?macro\s+(.+)$""", RegexOption.IGNORE_CASE)
         val openPattern = Regex("""^(?:open|launch|show)\s+(?:the\s+)?(?:ir\s+remote|universal\s+remote|ir\s+blaster|infrared(?:\s+remote)?|flipper(?:\s+remote|\s+ir)?)$""")
         val sweepPattern = Regex("""^(?:sweep|auto[- ]?sweep|auto[- ]?scan|scan|brute[- ]?force)\s+(?:for\s+)?(?:the\s+)?(tv|television|ac|air conditioner|fan|projector|audio|soundbar|stb|set top box)(?:\s+power)?$""")
         val sendExplicitPattern = Regex("""^send\s+(?:ir\s+)?(.+?)\s+(?:to|on)\s+(?:the\s+)?(.+)$""")

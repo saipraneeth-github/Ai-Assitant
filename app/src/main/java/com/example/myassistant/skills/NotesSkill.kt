@@ -20,6 +20,7 @@ class NotesSkill(private val database: AppDatabase) : Skill {
     private val noteDao = database.noteDao()
 
     override fun match(utterance: Utterance): Match? {
+        if (looksLikeCapture(utterance.text)) return null
         val cmd = NoteParser.parse(utterance.text) ?: return null
         val slots = mutableMapOf("op" to cmd.op.name.lowercase())
         if (cmd.text.isNotEmpty()) slots["text"] = cmd.text

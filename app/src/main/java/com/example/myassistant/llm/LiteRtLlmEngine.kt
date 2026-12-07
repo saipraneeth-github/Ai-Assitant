@@ -97,9 +97,11 @@ class LiteRtLlmEngine(
         val target = engine ?: return
         cleanupScope.launch(Dispatchers.IO) {
             mutex.withLock {
+                // Wait for any cancelled stream's conversation to drain so teardown isn't dropped.
+                runCatching { draining?.await() }
                 // Serialize native teardown against any subsequent engine initialization across instances.
                 nativeLifecycleLock.withLock release@{
-                    if (draining?.isCompleted == false || engine !== target) return@release
+                    if (engine !== target) return@release
                     try {
                         target.close()
                     } catch (_: Exception) {

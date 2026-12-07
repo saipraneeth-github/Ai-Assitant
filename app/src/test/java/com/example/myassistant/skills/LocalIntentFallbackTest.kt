@@ -159,6 +159,29 @@ class LocalIntentFallbackTest {
         assertEquals("Handled.", result.spoken)
     }
 
+    @Test fun clarify_on_timer_and_follow_up_instead_revision_both_pass_verification() = runTest {
+        val timer = RecordingSkill("timer", exact = "set a timer for ten minutes")
+        var now = 1_000_000L
+        val model = QueuedLlm(
+            """{"intent":"clarify","question":"How many minutes should I set the timer for?"}""",
+            """{"intent":"set_timer","duration":"ten minutes"}""",
+            """{"intent":"set_timer","duration":"five minutes"}""",
+        )
+        val fallback = LocalIntentFallback(model, timer, RecordingSkill("reminder"), nowMillis = { now })
+        val router = SkillRouter(emptyList(), localFallback = fallback::handle)
+
+        val q = router.handle(stubContext, Utterance("Could you start a quick countdown?"))
+        assertEquals("How many minutes should I set the timer for?", q.spoken)
+
+        router.handle(stubContext, Utterance("ten minutes"), checkNotNull(q.pending))
+        assertEquals("600", timer.calls.single().slots["seconds"])
+
+        now += 5_000L
+        router.handle(stubContext, Utterance("Make it five minutes instead"))
+        assertEquals(2, timer.calls.size)
+        assertEquals("300", timer.calls.last().slots["seconds"])
+    }
+
     private class QueuedLlm(vararg replies: String) : LlmEngine {
         private val queue = ArrayDeque(replies.toList())
         val prompts = mutableListOf<String>()

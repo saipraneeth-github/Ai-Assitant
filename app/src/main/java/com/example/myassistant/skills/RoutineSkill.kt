@@ -238,7 +238,8 @@ internal class RoutineSkill(
     private suspend fun runMovieMode(ctx: SkillContext): AssistantResponse {
         val steps = mutableListOf<String>()
         irSkill?.let { ir ->
-            steps += runStep(ctx, ir, "turn on tv")
+            val tvStep = runOptionalIrStep(ctx, ir, "turn on tv")
+            if (tvStep != null) steps += tvStep
         }
         steps += runStep(ctx, deviceSkill, "turn off flashlight")
         steps += runStep(ctx, deviceSkill, "unmute")
@@ -262,7 +263,8 @@ internal class RoutineSkill(
     private suspend fun runStep(ctx: SkillContext, skill: Skill, text: String): String {
         val command = Utterance(text)
         val match = skill.match(command) ?: return "I couldn't run $text."
-        return skill.run(ctx, command, match).display
+        val res = skill.run(ctx, command, match)
+        return if (res.pending != null || res.needsPermission != null) "Skipped $text (${res.display})." else res.display
     }
 
     private companion object {

@@ -103,14 +103,16 @@ private fun ShareScreen(payload: SharePayload, container: AppContainer, onClose:
     var selectedAction by remember(payload) { mutableStateOf(ShareAction.SUMMARIZE) }
     var targetLanguage by remember { mutableStateOf(InterpreterLanguage.TELUGU) }
     var documentTitle by remember(payload) { mutableStateOf<String?>(null) }
-    var resolvedText by remember(payload) { mutableStateOf(payload.text) }
+    var resolvedText by remember(payload) { mutableStateOf("") }
+    var textReady by remember(payload) { mutableStateOf(false) }
+    var savedNoteResponse by remember(payload) { mutableStateOf<AssistantResponse?>(null) }
     var response by remember(payload, selectedAction, targetLanguage) { mutableStateOf<AssistantResponse?>(null) }
     var error by remember(payload, selectedAction, targetLanguage) { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(payload, selectedAction, targetLanguage) {
-        val text = if (payload.text.isNotBlank()) {
-            payload.text
-        } else if (payload.streamUri != null) {
+    LaunchedEffect(payload) {
+        textReady = false
+        error = null
+        val text = if (payload.streamUri != null) {
             val doc = LocalDocumentReader.read(context, payload.streamUri, payload.mimeType)
             documentTitle = doc?.title
             if (doc == null) {
@@ -123,13 +125,20 @@ private fun ShareScreen(payload: SharePayload, container: AppContainer, onClose:
             }
             doc.text
         } else {
-            ""
+            payload.text
         }
         resolvedText = text
+        textReady = true
+    }
+
+    LaunchedEffect(payload, textReady, selectedAction, targetLanguage) {
+        if (!textReady) return@LaunchedEffect
+        val text = resolvedText
         if (text.isBlank()) {
             error = "Nothing to process."
             return@LaunchedEffect
         }
+        error = null
         try {
             response = when (selectedAction) {
                 ShareAction.SUMMARIZE -> {
@@ -138,35 +147,35 @@ private fun ShareScreen(payload: SharePayload, container: AppContainer, onClose:
                     else container.privatePipeline.summarizeText(text)
                 }
                 ShareAction.SAVE_NOTE -> {
-                    val prefix = documentTitle?.let { "[$it] " }.orEmpty()
-                    val clean = (prefix + text.trim()).take(4_000)
-                    withContext(Dispatchers.IO) {
-                        val rowId = container.database.noteDao().insert(
-                            NoteEntity(text = clean, createdAt = System.currentTimeMillis()),
-                        )
-                        container.database.actionLogDao().insert(
-                            ActionLogEntity(
-                                opType = ActionLogEntity.OP_CREATE_NOTE,
-                                timestampMs = System.currentTimeMillis(),
-                                outcome = ActionLogEntity.OUTCOME_SUCCESS,
-                                targetTable = "notes",
-                                targetRowId = rowId,
-                                undone = false,
-                            ),
-                        )
+                    savedNoteResponse ?: run {
+                        val prefix = documentTitle?.let { "[$it] " }.orEmpty()
+                        val clean = (prefix + text.trim()).take(4_000)
+                        withContext(Dispatchers.IO) {
+                            val rowId = container.database.noteDao().insert(
+                                NoteEntity(text = clean, createdAt = System.currentTimeMillis()),
+                            )
+                            container.database.actionLogDao().insert(
+                                ActionLogEntity(
+                                    opType = ActionLogEntity.OP_CREATE_NOTE,
+                                    timestampMs = System.currentTimeMillis(),
+                                    outcome = ActionLogEntity.OUTCOME_SUCCESS,
+                                    targetTable = "notes",
+                                    targetRowId = rowId,
+                                    undone = false,
+                                ),
+                            )
+                        }
+                        AssistantResponse("Saved to your local Notes.", display = "Saved to Notes:\n$clean").also {
+                            savedNoteResponse = it
+                        }
                     }
-                    AssistantResponse("Saved to your local Notes.", display = "Saved to Notes:\n$clean")
                 }
                 ShareAction.TRANSLATE -> {
                     val translator = LocalTranslator(
                         llm = container.modelManager.llm,
                         isModelInstalled = { container.modelManager.isInstalled(container.modelManager.active) },
                     )
-                    val sourceLang = if (targetLanguage == InterpreterLanguage.ENGLISH) {
-                        InterpreterLanguage.TELUGU
-                    } else {
-                        InterpreterLanguage.ENGLISH
-                    }
+                    val sourceLang = detectSourceLanguage(text, targetLanguage)
                     when (val result = translator.translate(text.take(1_500), sourceLang, targetLanguage)) {
                         is Translation.Ok -> AssistantResponse(
                             spoken = result.text,
@@ -251,6 +260,17 @@ private fun ShareScreen(payload: SharePayload, container: AppContainer, onClose:
             }
         }
     }
+}
+
+private fun detectSourceLanguage(text: String, target: InterpreterLanguage): InterpreterLanguage {
+    for (ch in text) {
+        when (ch.code) {
+            in 0x0C00..0x0C7F -> return InterpreterLanguage.TELUGU
+            in 0x0B00..0x0B7F -> return InterpreterLanguage.ODIA
+            in 0x0900..0x097F -> return InterpreterLanguage.HINDI
+        }
+    }
+    return if (target == InterpreterLanguage.ENGLISH) InterpreterLanguage.TELUGU else InterpreterLanguage.ENGLISH
 }
 
 private fun extractCleanUrl(text: String): String? =

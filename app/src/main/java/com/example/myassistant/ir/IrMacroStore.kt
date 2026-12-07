@@ -1,0 +1,130 @@
+package com.example.myassistant.ir
+
+import com.example.myassistant.data.LocalFileCrypto
+import java.io.File
+import java.nio.file.Files
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class IrMacroStep(
+    val profileQuery: String,
+    val buttonName: String,
+    val delayAfterMs: Long = 350L,
+)
+
+data class IrMacro(
+    val id: String,
+    val name: String,
+    val steps: List<IrMacroStep>,
+)
+
+/**
+ * Persists custom multi-step Flipper IR macros (`files/ir_remotes/macros.json`) for voice and
+ * one-tap appliance sequences (e.g., "cool down bedroom", "living room off").
+ */
+class IrMacroStore(private val rootDir: File) {
+    private val file = File(rootDir, "macros.json")
+    private val mutex = Mutex()
+
+    suspend fun list(): List<IrMacro> = withContext(Dispatchers.IO) {
+        mutex.withLock { readAllLocked() }
+    }
+
+    suspend fun save(macro: IrMacro): IrMacro = withContext(Dispatchers.IO) {
+        require(macro.steps.isNotEmpty()) { "Macro must contain at least one IR step." }
+        val safeId = sanitizeId(macro.id.ifBlank { macro.name })
+        val normalized = macro.copy(id = safeId, name = macro.name.trim().ifEmpty { safeId }.take(60))
+        mutex.withLock {
+            val current = readAllLocked().filterNot { it.id == safeId }.toMutableList()
+            current.add(0, normalized)
+            writeAllLocked(current.take(MAX_MACROS))
+        }
+        normalized
+    }
+
+    suspend fun delete(id: String): Boolean = withContext(Dispatchers.IO) {
+        val safeId = sanitizeId(id)
+        mutex.withLock {
+            val current = readAllLocked()
+            val updated = current.filterNot { it.id == safeId }
+            if (updated.size == current.size) return@withLock false
+            writeAllLocked(updated)
+            true
+        }
+    }
+
+    suspend fun findMatching(query: String): IrMacro? {
+        val needle = query.trim().lowercase()
+        if (needle.isEmpty()) return null
+        val all = list()
+        return all.firstOrNull { it.name.equals(needle, ignoreCase = true) }
+            ?: all.firstOrNull { needle.contains(it.name.lowercase()) || it.name.lowercase().contains(needle) }
+    }
+
+    private fun readAllLocked(): List<IrMacro> {
+        if (!file.isFile || file.length() == 0L) return emptyList()
+        return runCatching {
+            val array = JSONArray(file.readText(Charsets.UTF_8))
+            buildList {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
+                    val name = obj.optString("name").ifBlank { id }
+                    val stepsJson = obj.optJSONArray("steps") ?: continue
+                    val steps = buildList {
+                        for (j in 0 until stepsJson.length()) {
+                            val s = stepsJson.optJSONObject(j) ?: continue
+                            val profile = s.optString("profileQuery").trim()
+                            val button = s.optString("buttonName").trim()
+                            val delayMs = s.optLong("delayAfterMs", 350L).coerceIn(100L, 2_000L)
+                            if (profile.isNotEmpty() && button.isNotEmpty()) {
+                                add(IrMacroStep(profile, button, delayMs))
+                            }
+                        }
+                    }
+                    if (steps.isNotEmpty()) add(IrMacro(id, name, steps))
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun writeAllLocked(macros: List<IrMacro>) {
+        rootDir.mkdirs()
+        val array = JSONArray()
+        macros.forEach { macro ->
+            val stepsArr = JSONArray()
+            macro.steps.forEach { step ->
+                stepsArr.put(
+                    JSONObject()
+                        .put("profileQuery", step.profileQuery)
+                        .put("buttonName", step.buttonName)
+                        .put("delayAfterMs", step.delayAfterMs),
+                )
+            }
+            array.put(
+                JSONObject()
+                    .put("id", macro.id)
+                    .put("name", macro.name)
+                    .put("steps", stepsArr),
+            )
+        }
+        val tmp = File(rootDir, "macros.json.tmp").toPath()
+        try {
+            Files.write(tmp, array.toString().toByteArray(Charsets.UTF_8))
+            LocalFileCrypto.atomicMoveWithFallback(tmp, file.toPath())
+        } finally {
+            Files.deleteIfExists(tmp)
+        }
+    }
+
+    private fun sanitizeId(raw: String): String =
+        raw.trim().lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').ifEmpty { "macro" }.take(48)
+
+    private companion object {
+        const val MAX_MACROS = 32
+    }
+}

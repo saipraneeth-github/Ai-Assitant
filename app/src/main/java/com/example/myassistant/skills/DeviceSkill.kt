@@ -51,6 +51,7 @@ class DeviceSkill(private val llm: LlmEngine? = null) : Skill {
             DeviceAction.VOLUME_UP -> adjustVolume(context, AudioManager.ADJUST_RAISE, "Volume up.")
             DeviceAction.VOLUME_DOWN -> adjustVolume(context, AudioManager.ADJUST_LOWER, "Volume down.")
             DeviceAction.VOLUME_MUTE -> adjustVolume(context, AudioManager.ADJUST_MUTE, "Media volume muted.")
+            DeviceAction.VOLUME_UNMUTE -> adjustVolume(context, AudioManager.ADJUST_UNMUTE, "Media volume unmuted.")
             DeviceAction.VOLUME_MAX -> maxVolume(context)
             DeviceAction.OPEN_APP -> openApp(context, match.slots.getValue("appName"))
         }

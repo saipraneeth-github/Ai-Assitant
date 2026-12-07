@@ -132,6 +132,9 @@ class AppContainer(application: Context) {
     val irRemoteStore: com.example.myassistant.ir.IrRemoteStore by lazy {
         com.example.myassistant.ir.IrRemoteStore(appContext.filesDir.resolve("ir_remotes"))
     }
+    val irMacroStore: com.example.myassistant.ir.IrMacroStore by lazy {
+        com.example.myassistant.ir.IrMacroStore(appContext.filesDir.resolve("ir_remotes"))
+    }
     internal val toolPolicyStore: ToolPolicyStore by lazy { ToolPolicyStore(database.toolPolicyDao()) }
     private fun guarded(skill: Skill): Skill = PolicyEnforcedSkill(skill, toolPolicyStore)
     val settings: SettingsStore by lazy { SettingsStore(appContext) }
@@ -369,16 +372,19 @@ class AppContainer(application: Context) {
     val placesStore: PlacesStore by lazy { PlacesStore(appContext) }
     private val navigationSkill by lazy { NavigationSkill { label -> placesStore.lookup(label) } }
     private val mediaSkill by lazy { MediaSkill { settings.preferredMusicApp.first() } }
+    private val guardedNavigation by lazy { guarded(navigationSkill) }
+    private val guardedMedia by lazy { guarded(mediaSkill) }
+    private val guardedWeb by lazy { guarded(webSkill) }
     private val irSkill by lazy {
-        guarded(com.example.myassistant.skills.IrSkill(irHardware, irRemoteStore) { sweepCat -> requestOpenIrRemote(sweepCat) })
+        guarded(com.example.myassistant.skills.IrSkill(irHardware, irRemoteStore, irMacroStore) { sweepCat -> requestOpenIrRemote(sweepCat) })
     }
     private val routineSkill by lazy {
         RoutineSkill(
             timerSkill = guardedTimer,
             deviceSkill = guardedDevice,
             reminderDao = database.reminderDao(),
-            navigationSkill = navigationSkill,
-            mediaSkill = mediaSkill,
+            navigationSkill = guardedNavigation,
+            mediaSkill = guardedMedia,
             smsSkill = guardedSms,
             lookupPlace = { label -> placesStore.lookup(label) },
             savePlace = { label, address -> placesStore.save(label, address) },
@@ -426,7 +432,7 @@ class AppContainer(application: Context) {
             guarded(CalculatorSkill(modelManager.llm, toolPolicyStore)),
             guarded(ClipboardSummarizeSkill(privatePipeline, isFocused = { clipboardFocused })),
             guarded(writeAssistSkill),
-            webSkill,
+            guardedWeb,
         ) + if (BuildConfig.DEBUG) listOf(guarded(EchoSkill())) else emptyList()
     }
 
@@ -436,7 +442,17 @@ class AppContainer(application: Context) {
         OfflineAnswer(
             llm = modelManager.llm,
             lookupsEnabled = ::lookupsEnabled,
-            lookup = webSkill::offerLookup,
+            lookup = { ctx, q ->
+                val webPolicy = toolPolicyStore.effective(
+                    "web",
+                    com.example.myassistant.skills.ToolPolicyCatalog.defaultFor("web"),
+                )
+                if (webPolicy == com.example.myassistant.skills.ToolPermission.DISABLED) {
+                    com.example.myassistant.core.AssistantResponse("That tool is turned off in Settings.")
+                } else {
+                    webSkill.offerLookup(ctx, q)
+                }
+            },
             personalMemories = personalMemoryStore::all,
             upcomingReminders = { database.reminderDao().pending().take(6).map { it.text } },
             homeCity = { settings.homeCity.first() },
@@ -475,7 +491,9 @@ class AppContainer(application: Context) {
                 )
             },
             onTurnCompleted = { userText, response ->
-                if (response.origin != com.example.myassistant.core.AnswerOrigin.GEMMA) {
+                if (response.origin != com.example.myassistant.core.AnswerOrigin.GEMMA &&
+                    response.display != "Conversation context cleared."
+                ) {
                     val summary = buildString {
                         append(response.display)
                         if (response.keyPoints.isNotEmpty()) {
@@ -511,6 +529,7 @@ class AppContainer(application: Context) {
 
     /** Restores recent user/assistant turns into Gemma's context when resuming a saved chat. */
     fun hydrateConversationContext(turns: List<Pair<String, String>>) {
+        localIntentFallback.clearContext()
         offlineAnswer.hydrateContext(turns)
     }
 

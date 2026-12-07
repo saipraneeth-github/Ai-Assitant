@@ -1,4 +1,4 @@
-﻿package com.example.myassistant.service
+package com.example.myassistant.service
 
 import android.Manifest
 import android.app.Service
@@ -28,6 +28,8 @@ class ReminderAnnouncementService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val requests = Channel<Request>(Channel.UNLIMITED)
+    private var activeCount = 0
+    private var latestStartId = 0
 
     override fun onCreate() {
         super.onCreate()
@@ -82,7 +84,8 @@ class ReminderAnnouncementService : Service() {
                         }
                     }
                 } finally {
-                    stopSelfResult(request.startId)
+                    activeCount = (activeCount - 1).coerceAtLeast(0)
+                    if (activeCount == 0) stopSelfResult(latestStartId)
                 }
             }
         }
@@ -100,10 +103,15 @@ class ReminderAnnouncementService : Service() {
             }
         }
         if (!voiceReply) startForeground(8901, notification, media)
+        latestStartId = startId
         val id = intent?.getLongExtra(ReminderReceiver.EXTRA_ID, -1) ?: -1
         val time = intent?.getLongExtra(ReminderReceiver.EXTRA_TRIGGER_AT, -1) ?: -1
-        if (id >= 1 && time >= 0) requests.trySend(Request(startId, id, time, voiceReply))
-        else stopSelfResult(startId)
+        if (id >= 1 && time >= 0) {
+            activeCount++
+            requests.trySend(Request(startId, id, time, voiceReply))
+        } else if (activeCount == 0) {
+            stopSelfResult(latestStartId)
+        }
         return START_NOT_STICKY
     }
 

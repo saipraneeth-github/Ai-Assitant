@@ -15,7 +15,7 @@ private val commandForms = mapOf(
     "capability" to "find contact NAME / what permissions do you have",
     "capture" to "note TEXT and remind me to TASK at TIME",
     "clipboard_summarize" to "summarize clipboard",
-    "create_calendar_event" to "what is on my calendar today / what is on my calendar tomorrow / add event TITLE at TIME",
+    "create_calendar_event" to "what is on my calendar today / what is on my calendar tomorrow / add TITLE to my calendar at TIME",
     "device" to "open APP / turn on flashlight / turn off flashlight / mute media volume / unmute / volume up / volume down",
     "ir_remote" to "open ir remote / turn off the tv / mute tv / tv volume up / turn on ac / fan speed up / sweep tv",
     "list" to "what do I still need to buy / check off ITEM on my shopping list / add ITEM to my LIST list / read my LIST list / remove ITEM from my LIST list / clear my LIST list",

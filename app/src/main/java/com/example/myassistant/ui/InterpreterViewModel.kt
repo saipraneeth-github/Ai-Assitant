@@ -3,7 +3,9 @@ package com.example.myassistant.ui
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.room.withTransaction
 import com.example.myassistant.MyAssistantApp
+import com.example.myassistant.data.ActionLogEntity
 import com.example.myassistant.data.NoteEntity
 import com.example.myassistant.llm.LocalTranslator
 import com.example.myassistant.service.VoiceForegroundService
@@ -59,6 +61,10 @@ class InterpreterViewModel(app: Application) : AndroidViewModel(app) {
         get() = container.modelManager.isInstalled(container.modelManager.active)
 
     init {
+        preloadIfInstalled()
+    }
+
+    fun preloadIfInstalled() {
         if (modelInstalled) {
             container.modelManager.preload()
         }
@@ -81,9 +87,20 @@ class InterpreterViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val ok = runCatching {
                 withContext(Dispatchers.IO) {
-                    container.database.noteDao().insert(
-                        NoteEntity(text = formatted, createdAt = System.currentTimeMillis()),
-                    )
+                    container.database.withTransaction {
+                        val rowId = container.database.noteDao().insert(
+                            NoteEntity(text = formatted, createdAt = System.currentTimeMillis()),
+                        )
+                        container.database.actionLogDao().insert(
+                            ActionLogEntity(
+                                opType = ActionLogEntity.OP_CREATE_NOTE,
+                                timestampMs = System.currentTimeMillis(),
+                                outcome = ActionLogEntity.OUTCOME_SUCCESS,
+                                targetTable = ActionLogEntity.TABLE_NOTES,
+                                targetRowId = rowId,
+                            ),
+                        )
+                    }
                 }
             }.isSuccess
             onResult(ok)

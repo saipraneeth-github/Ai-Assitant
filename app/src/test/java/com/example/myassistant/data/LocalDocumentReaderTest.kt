@@ -38,4 +38,11 @@ class LocalDocumentReaderTest {
         val extracted = LocalDocumentReader.extractPdfText(pdf)
         assertTrue(extracted.contains("Odisha train ticket PNR 482910"))
     }
+
+    @Test
+    fun unescapes_backslash_before_n_without_converting_to_newline() {
+        val fakePdf = "%PDF-1.4\nBT (Path C:\\\\notes\\\\new.txt) Tj ET\n%%EOF"
+        val extracted = LocalDocumentReader.extractPdfText(fakePdf.toByteArray(Charsets.ISO_8859_1))
+        assertTrue(extracted.contains("""Path C:\notes\new.txt"""))
+    }
 }

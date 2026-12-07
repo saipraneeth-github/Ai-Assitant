@@ -1,6 +1,7 @@
 package com.example.myassistant.web
 
 import java.net.URLDecoder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -33,7 +34,7 @@ internal class DuckDuckGoSearch(private val client: OkHttpClient) : PrivateSearc
                 val html = response.body?.string().orEmpty()
                 parseResults(html)
             }
-        }.getOrDefault(emptyList())
+        }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
     }
 
     private fun parseResults(html: String): List<WebHit> {
@@ -53,7 +54,6 @@ internal class DuckDuckGoSearch(private val client: OkHttpClient) : PrivateSearc
     }
 
     private fun unwrapRedirect(href: String): String? {
-        if (href.startsWith("https://") || href.startsWith("http://")) return href
         val idx = href.indexOf("uddg=")
         if (idx >= 0) {
             val encoded = href.substring(idx + 5).substringBefore('&')
@@ -62,6 +62,7 @@ internal class DuckDuckGoSearch(private val client: OkHttpClient) : PrivateSearc
                 return decoded
             }
         }
+        if (href.startsWith("https://") || href.startsWith("http://")) return href
         return null
     }
 }

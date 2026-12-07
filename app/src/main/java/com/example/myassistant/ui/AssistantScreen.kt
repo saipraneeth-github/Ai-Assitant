@@ -157,6 +157,14 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     val continuousVoiceChat by viewModel.continuousVoiceChat.collectAsState()
     val preferredMusicApp by viewModel.preferredMusicApp.collectAsState()
 
+    val requester = rememberPermissionRequester(
+        permission = permission,
+        rationale = rationaleFor(permission),
+        onResult = viewModel::onPermissionResult,
+    )
+    LaunchedEffect(permission) { if (permission != null) requester.request() }
+    requester.RationaleDialog()
+
     var activeTab by rememberSaveable { mutableStateOf(AssistantTab.HOME) }
     var showVoiceSettings by rememberSaveable { mutableStateOf(false) }
     var showInterpreter by rememberSaveable { mutableStateOf(false) }
@@ -166,6 +174,10 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     val openCommuteModeEvent by viewModel.openCommuteModeEvent.collectAsState()
     LaunchedEffect(openCommuteModeEvent) {
         if (openCommuteModeEvent) {
+            showVoiceSettings = false
+            showInterpreter = false
+            showMemory = false
+            showIrRemote = false
             showCommuteMode = true
             viewModel.consumeOpenCommuteModeEvent()
         }
@@ -175,6 +187,10 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     LaunchedEffect(openIrEvent) {
         val req = openIrEvent ?: return@LaunchedEffect
         irSweepCategory = req.takeUnless { it == "__OPEN__" }
+        showVoiceSettings = false
+        showInterpreter = false
+        showMemory = false
+        showCommuteMode = false
         showIrRemote = true
         viewModel.consumeOpenIrRemoteEvent()
     }
@@ -202,14 +218,6 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
         return
     }
 
-    val requester = rememberPermissionRequester(
-        permission = permission,
-        rationale = rationaleFor(permission),
-        onResult = viewModel::onPermissionResult,
-    )
-    LaunchedEffect(permission) { if (permission != null) requester.request() }
-    requester.RationaleDialog()
-
     val anyModelInstalled = modelStatus.any { it.installed }
 
     Scaffold(
@@ -227,6 +235,7 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                     irSweepCategory = null
                     showIrRemote = true
                 },
+                onOpenCommuteMode = { showCommuteMode = true },
             )
         },
         bottomBar = { PrototypeNavigation(activeTab) { activeTab = it } },
@@ -381,6 +390,7 @@ private fun AssistantTopBar(
     onCycleLookups: () -> Unit = {},
     onOpenInterpreter: () -> Unit = {},
     onOpenIrRemote: () -> Unit = {},
+    onOpenCommuteMode: () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val brandBrush = remember {
@@ -459,6 +469,20 @@ private fun AssistantTopBar(
                     }
                 }
                 Surface(
+                    onClick = onOpenCommuteMode,
+                    shape = CircleShape,
+                    color = colors.surfaceVariant,
+                    border = BorderStroke(1.dp, colors.outlineVariant),
+                ) {
+                    Text(
+                        text = "Drive",
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onSurface,
+                    )
+                }
+                Surface(
                     onClick = onOpenIrRemote,
                     shape = CircleShape,
                     color = colors.surfaceVariant,
@@ -529,7 +553,7 @@ private fun AssistantHomeContent(
     val focus = LocalFocusManager.current
     val colors = MaterialTheme.colorScheme
     val idle = state == AssistantState.IDLE && !permissionActive
-    val canType = !permissionActive && (idle || approval != null)
+    val canType = !permissionActive && (idle || approval != null || state == AssistantState.SPEAKING)
     val canStartCommand = idle && approval == null
     val talking = state == AssistantState.LISTENING || state == AssistantState.THINKING
     val canSend = canType && command.text.isNotBlank()
