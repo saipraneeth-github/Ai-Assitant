@@ -131,8 +131,8 @@ import kotlinx.coroutines.delay
 internal fun PrototypeCard(content: @Composable ColumnScope.() -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
@@ -199,6 +199,31 @@ internal fun SettingsTabContent(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("Control Center", style = MaterialTheme.typography.titleLarge, color = colors.onBackground)
+                Text(
+                    "Identity, privacy routing, places, and hardware",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                )
+            }
+            Surface(
+                shape = CircleShape,
+                color = colors.secondaryContainer,
+            ) {
+                Text(
+                    text = "ON-DEVICE",
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = PrototypeMono),
+                    color = colors.onSecondaryContainer,
+                )
+            }
+        }
         PrototypeCard {
             Text(
                 text = "ASSISTANT IDENTITY & MODE",

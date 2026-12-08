@@ -297,8 +297,8 @@ private fun RemotePadTab(
     val colors = MaterialTheme.colorScheme
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = colors.surface,
+        shape = RoundedCornerShape(20.dp),
+        color = colors.surfaceContainerHigh,
         border = BorderStroke(1.dp, colors.outlineVariant),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -320,8 +320,8 @@ private fun RemotePadTab(
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = colors.surface,
+        shape = RoundedCornerShape(20.dp),
+        color = colors.surfaceContainerHigh,
         border = BorderStroke(1.dp, colors.outlineVariant),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -393,8 +393,8 @@ private fun AutoSweepTab(
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = colors.surface,
+        shape = RoundedCornerShape(20.dp),
+        color = colors.surfaceContainerHigh,
         border = BorderStroke(1.dp, colors.outlineVariant),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -552,8 +552,8 @@ private fun FlipperImportTab(
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = colors.surface,
+        shape = RoundedCornerShape(20.dp),
+        color = colors.surfaceContainerHigh,
         border = BorderStroke(1.dp, colors.outlineVariant),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -658,8 +658,8 @@ private fun SavedRemotesTab(
 
     Surface(
         modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-        shape = RoundedCornerShape(16.dp),
-        color = colors.surface,
+        shape = RoundedCornerShape(20.dp),
+        color = colors.surfaceContainerHigh,
         border = BorderStroke(1.dp, colors.outlineVariant),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -763,8 +763,8 @@ private fun SavedRemotesTab(
         savedRemotes.forEach { profile ->
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                color = colors.surface,
+                shape = RoundedCornerShape(20.dp),
+                color = colors.surfaceContainerHigh,
                 border = BorderStroke(1.dp, colors.outlineVariant),
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

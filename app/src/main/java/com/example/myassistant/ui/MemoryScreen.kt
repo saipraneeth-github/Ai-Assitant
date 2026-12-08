@@ -90,7 +90,7 @@ internal fun MemoryScreen(viewModel: AssistantViewModel, onClose: () -> Unit) {
                         Column(Modifier.weight(1f)) {
                             Text("Saved memory", style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
                             Text(
-                                "Stored privately on this phone",
+                                "AES-256-GCM encrypted on-device · Second Brain",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.onSurfaceVariant,
                             )

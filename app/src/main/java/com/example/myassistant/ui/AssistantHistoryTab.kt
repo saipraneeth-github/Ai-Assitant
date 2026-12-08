@@ -163,12 +163,38 @@ internal fun HistoryTabContent(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = colors.secondaryContainer.copy(alpha = 0.45f),
+                border = BorderStroke(1.dp, colors.secondary.copy(alpha = 0.3f)),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "AES-256-GCM Vault · Chats & reminders stay on-device",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSecondaryContainer,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "LOCAL",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = PrototypeMono),
+                        color = colors.secondary,
+                    )
+                }
+            }
+        }
+        item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("History", style = MaterialTheme.typography.titleLarge, color = colors.onBackground)
+                Text("Vault & History", style = MaterialTheme.typography.titleLarge, color = colors.onBackground)
                 if (segment == HistorySegment.CHATS) {
                     Surface(
                         onClick = onNewChat,

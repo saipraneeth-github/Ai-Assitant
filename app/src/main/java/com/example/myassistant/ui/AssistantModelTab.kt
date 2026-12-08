@@ -159,9 +159,19 @@ internal fun ModelTabContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(viewModel.activeModelId.uppercase(), style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
-                    Text("LiteRT-LM 0.18.0 · 8K/4K Context · RAM ${if (unlockModelRam) "Unlocked" else "Auto-trim"}", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = viewModel.activeModelId.uppercase(),
+                        style = MaterialTheme.typography.titleMedium.copy(fontFamily = PrototypeMono),
+                        color = colors.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "LiteRT-LM · 8K/4K Context · ${if (unlockModelRam) "Warm RAM" else "Auto-Trim Safe"}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
                 }
                 val ink = if (loaded) colors.secondary else colors.onSurfaceVariant
                 Surface(
@@ -185,22 +195,26 @@ internal fun ModelTabContent(
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("App Memory (PSS / Device RAM)", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                    Text(
-                        "$memory MiB / ${String.format(Locale.ROOT, "%.1f", totalRamMiB / 1024f)} GiB",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = PrototypeMono,
-                        fontWeight = FontWeight.SemiBold,
+            if (totalRamMiB > 0L) {
+                val fraction = (memory.toFloat() / totalRamMiB.toFloat()).coerceIn(0.02f, 1f)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("App Memory (PSS / Device RAM)", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                        Text(
+                            "$memory MiB / ${String.format(Locale.ROOT, "%.1f", totalRamMiB / 1024f)} GiB",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = PrototypeMono,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.primary,
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        modifier = Modifier.fillMaxWidth().height(7.dp).clip(CircleShape),
+                        color = if (loaded) colors.secondary else colors.primary,
+                        trackColor = colors.surfaceVariant,
                     )
                 }
-                LinearProgressIndicator(
-                    progress = { (memory.toFloat() / totalRamMiB.toFloat()).coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth().height(7.dp).clip(CircleShape),
-                    color = colors.primary,
-                    trackColor = colors.surfaceVariant,
-                )
             }
 
             Row(
