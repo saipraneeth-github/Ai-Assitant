@@ -118,6 +118,7 @@ import com.example.myassistant.data.SavedChatSession
 import com.example.myassistant.skills.PatternSuggestion
 import com.example.myassistant.skills.ToolPermission
 import java.time.Instant
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -290,6 +291,12 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                     bluetoothDevice = if (btDismissed) null else connectedBt,
                     onEnterCommute = { showCommuteMode = true },
                     onDismissBluetooth = viewModel::dismissBluetoothBanner,
+                    userDisplayName = userDisplayName,
+                    pendingReminderCount = reminders.size,
+                    onOpenIrRemote = {
+                        irSweepCategory = null
+                        showIrRemote = true
+                    },
                     onText = viewModel::onText,
                     onApproval = viewModel::onApproval,
                 )
@@ -480,61 +487,29 @@ private fun AssistantTopBar(
                         onClick = onNewChat,
                         shape = CircleShape,
                         color = colors.primaryContainer,
+                        modifier = Modifier.size(34.dp).semantics { contentDescription = "New chat" },
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            AssistantGlyph(AssistantIcon.PLUS, Modifier.size(13.dp), colors.onPrimaryContainer)
-                            Text(
-                                text = "New",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.onPrimaryContainer,
-                            )
+                        Box(contentAlignment = Alignment.Center) {
+                            AssistantGlyph(AssistantIcon.PLUS, Modifier.size(16.dp), colors.onPrimaryContainer)
                         }
                     }
-                }
-                Surface(
-                    onClick = onOpenCommuteMode,
-                    shape = CircleShape,
-                    color = colors.surfaceVariant,
-                    border = BorderStroke(1.dp, colors.outlineVariant),
-                ) {
-                    Text(
-                        text = "Drive",
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onSurface,
-                    )
                 }
                 Surface(
                     onClick = onOpenIrRemote,
                     shape = CircleShape,
                     color = colors.surfaceVariant,
                     border = BorderStroke(1.dp, colors.outlineVariant),
+                    modifier = Modifier.size(34.dp).semantics { contentDescription = "IR Remote Lab" },
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        AssistantGlyph(AssistantIcon.REMOTE, Modifier.size(14.dp), colors.primary)
-                        Text(
-                            text = "IR",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.onSurface,
-                        )
+                    Box(contentAlignment = Alignment.Center) {
+                        AssistantGlyph(AssistantIcon.REMOTE, Modifier.size(16.dp), colors.primary)
                     }
                 }
                 Surface(
                     onClick = onOpenInterpreter,
                     shape = CircleShape,
-                    color = colors.surfaceVariant,
-                    border = BorderStroke(1.dp, colors.outlineVariant),
+                    color = colors.primaryContainer.copy(alpha = 0.7f),
+                    border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f)),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -543,10 +518,10 @@ private fun AssistantTopBar(
                     ) {
                         AssistantGlyph(AssistantIcon.TRANSLATE, Modifier.size(14.dp), colors.primary)
                         Text(
-                            text = "Interpreter",
+                            text = "Translate",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
-                            color = colors.onSurface,
+                            color = colors.onPrimaryContainer,
                         )
                     }
                 }
@@ -577,6 +552,9 @@ private fun AssistantHomeContent(
     bluetoothDevice: String? = null,
     onEnterCommute: () -> Unit = {},
     onDismissBluetooth: () -> Unit = {},
+    userDisplayName: String = "",
+    pendingReminderCount: Int = 0,
+    onOpenIrRemote: () -> Unit = {},
     onText: (String) -> Unit,
     onApproval: (Long, Boolean) -> Unit,
 ) {
@@ -614,6 +592,63 @@ private fun AssistantHomeContent(
     val haloScale = if (state == AssistantState.LISTENING) 1.06f + smoothLevel * 0.34f else idlePulse
 
     Column(Modifier.fillMaxSize()) {
+        val hour = remember { LocalTime.now().hour }
+        val timeGreeting = when (hour) {
+            in 5..11 -> "Good morning"
+            in 12..16 -> "Good afternoon"
+            else -> "Good evening"
+        }
+        val personalGreeting = if (userDisplayName.isNotBlank()) "$timeGreeting, $userDisplayName" else timeGreeting
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            shape = RoundedCornerShape(16.dp),
+            color = colors.surfaceContainerHigh,
+            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.22f)),
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = personalGreeting,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = when (pendingReminderCount) {
+                            0 -> "All caught up · Offline AI ready"
+                            1 -> "1 reminder pending · Offline AI ready"
+                            else -> "$pendingReminderCount reminders pending · Offline AI ready"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Surface(
+                    onClick = { onText("daily briefing") },
+                    enabled = canStartCommand,
+                    shape = CircleShape,
+                    color = colors.primary,
+                ) {
+                    Text(
+                        text = "Briefing",
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onPrimary,
+                    )
+                }
+            }
+        }
         if (bluetoothDevice != null) {
             Surface(
                 modifier = Modifier
@@ -695,6 +730,41 @@ private fun AssistantHomeContent(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    if (canStartCommand && undoBanner == null) {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            contentPadding = PaddingValues(horizontal = 2.dp),
+                        ) {
+                            item {
+                                FilterChip(
+                                    selected = false,
+                                    onClick = onEnterCommute,
+                                    label = { Text("Commute", style = MaterialTheme.typography.labelMedium) },
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = false,
+                                    onClick = { onText("show my reminders") },
+                                    label = { Text("Reminders", style = MaterialTheme.typography.labelMedium) },
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = false,
+                                    onClick = { onText("good night") },
+                                    label = { Text("Goodnight", style = MaterialTheme.typography.labelMedium) },
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = false,
+                                    onClick = onOpenIrRemote,
+                                    label = { Text("IR Lab", style = MaterialTheme.typography.labelMedium) },
+                                )
+                            }
+                        }
+                    }
                     if (undoBanner != null && state == AssistantState.IDLE) {
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
