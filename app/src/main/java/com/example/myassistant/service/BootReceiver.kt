@@ -5,6 +5,8 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.example.myassistant.data.AppDatabase
+import com.example.myassistant.data.SettingsStore
+import kotlinx.coroutines.flow.first
 import com.example.myassistant.nlu.ReminderParser
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,6 +41,9 @@ class BootReceiver : BroadcastReceiver() {
                             reminder.triggerAt,
                             maxOf(reminder.triggerAt, now + 2_000),
                         )
+                    }
+                    if (runCatching { SettingsStore(context).dailyDigestEnabled.first() }.getOrDefault(false)) {
+                        DailyDigestScheduler.schedule(context)
                     }
                 }
             } finally {

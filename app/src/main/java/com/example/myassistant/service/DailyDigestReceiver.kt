@@ -1,0 +1,102 @@
+package com.example.myassistant.service
+
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.example.myassistant.MyAssistantApp
+import com.example.myassistant.R
+import com.example.myassistant.data.ReminderEntity
+import com.example.myassistant.ui.MainActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * Computes a lightweight on-device morning digest from Room reminders and notes (zero LLM load)
+ * and posts a private notification when the user has enabled Daily Digest in Settings.
+ */
+class DailyDigestReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != ACTION_DAILY_DIGEST) return
+        val pending = goAsync()
+        val app = context.applicationContext as MyAssistantApp
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        scope.launch {
+            try {
+                withTimeoutOrNull(6_000L) {
+                    val enabled = runCatching { app.container.settings.dailyDigestEnabled.first() }.getOrDefault(false)
+                    if (!enabled) return@withTimeoutOrNull
+                    val reminders = app.container.database.reminderDao().pending()
+                    val noteCount = app.container.database.noteDao().count()
+                    val userName = runCatching { app.container.settings.userDisplayName.first() }.getOrDefault("")
+                    val body = formatDigest(reminders, noteCount, userName) ?: return@withTimeoutOrNull
+                    postNotification(app, body)
+                }
+            } finally {
+                scope.cancel()
+                pending.finish()
+            }
+        }
+    }
+
+    private fun postNotification(context: Context, body: String) {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) return
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "Morning Daily Digest", NotificationManager.IMPORTANCE_DEFAULT),
+        )
+        val open = PendingIntent.getActivity(
+            context,
+            8911,
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_foreground)
+            .setContentTitle("Morning Briefing")
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setAutoCancel(true)
+            .setContentIntent(open)
+            .build()
+        runCatching { nm.notify(NOTIFICATION_ID, notification) }
+    }
+
+    companion object {
+        const val ACTION_DAILY_DIGEST = "com.example.myassistant.action.DAILY_DIGEST"
+        private const val CHANNEL_ID = "daily_digest"
+        private const val NOTIFICATION_ID = 8911
+
+        internal fun formatDigest(
+            pendingReminders: List<ReminderEntity>,
+            noteCount: Int,
+            userName: String = "",
+        ): String? {
+            if (pendingReminders.isEmpty() && noteCount == 0) return null
+            val greeting = userName.trim().takeIf { it.isNotEmpty() }?.let { "Good morning, $it. " } ?: "Good morning. "
+            val reminderSummary = when (pendingReminders.size) {
+                0 -> "No pending reminders."
+                1 -> "1 reminder pending: ${pendingReminders.first().text}."
+                else -> "${pendingReminders.size} reminders pending. Next: ${pendingReminders.first().text}."
+            }
+            val noteSummary = if (noteCount > 0) " $noteCount saved note${if (noteCount == 1) "" else "s"}." else ""
+            return greeting + reminderSummary + noteSummary
+        }
+    }
+}

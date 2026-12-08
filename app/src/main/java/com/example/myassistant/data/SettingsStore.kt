@@ -76,6 +76,7 @@ class SettingsStore(private val context: Context) {
 
     /** Keeps Voice Chat listening for follow-up turns after each spoken reply. Default true. */
     val continuousVoiceChat: Flow<Boolean> = safeData.map { it[CONTINUOUS_VOICE_CHAT] ?: true }
+    val dailyDigestEnabled: Flow<Boolean> = safeData.map { it[DAILY_DIGEST_ENABLED] ?: false }
 
     /** Preferred music app for playback/search when no player is named (T-071). Empty = chooser. */
     val preferredMusicApp: Flow<String> = safeData.map { it[PREFERRED_MUSIC_APP] ?: "" }
@@ -108,6 +109,7 @@ class SettingsStore(private val context: Context) {
     suspend fun setGeminiEnabled(enabled: Boolean) = edit { it[GEMINI_ENABLED] = enabled }
     suspend fun setUnlockModelRam(unlocked: Boolean) = edit { it[UNLOCK_MODEL_RAM] = unlocked }
     suspend fun setContinuousVoiceChat(enabled: Boolean) = edit { it[CONTINUOUS_VOICE_CHAT] = enabled }
+    suspend fun setDailyDigestEnabled(enabled: Boolean) = edit { it[DAILY_DIGEST_ENABLED] = enabled }
     suspend fun setPreferredMusicApp(app: String) = edit { it[PREFERRED_MUSIC_APP] = app.trim().take(60) }
     suspend fun setIdleTimeoutMs(ms: Long) = edit { it[IDLE_TIMEOUT_MS] = ms }
 
@@ -136,5 +138,6 @@ class SettingsStore(private val context: Context) {
         private val IDLE_TIMEOUT_MS = longPreferencesKey("llm_idle_timeout_ms")
         private val UNLOCK_MODEL_RAM = booleanPreferencesKey("unlock_model_ram")
         private val CONTINUOUS_VOICE_CHAT = booleanPreferencesKey("continuous_voice_chat")
+        private val DAILY_DIGEST_ENABLED = booleanPreferencesKey("daily_digest_enabled")
     }
 }

@@ -168,6 +168,8 @@ internal fun SettingsTabContent(
     onOpenMemory: () -> Unit = {},
     onOpenIrRemote: () -> Unit = {},
     onOpenDiagnostics: () -> Unit = {},
+    dailyDigestEnabled: Boolean = false,
+    onDailyDigestChange: (Boolean) -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
@@ -418,6 +420,12 @@ internal fun SettingsTabContent(
                 subtitle = "Check Default Assistant role, Bluetooth audio, IR blaster, and speech packs",
                 enabled = true,
                 onClick = onOpenDiagnostics,
+            )
+            SettingsNavigationRow(
+                title = if (dailyDigestEnabled) "Morning Daily Digest · ON (8:00 AM)" else "Morning Daily Digest · OFF",
+                subtitle = "Tap to toggle a local 8:00 AM briefing notification of pending reminders and notes",
+                enabled = true,
+                onClick = { onDailyDigestChange(!dailyDigestEnabled) },
             )
         }
 

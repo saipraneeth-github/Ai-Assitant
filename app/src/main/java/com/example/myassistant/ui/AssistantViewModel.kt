@@ -25,6 +25,7 @@ import com.example.myassistant.llm.ModelInfo
 import com.example.myassistant.llm.MultimodalGate
 import com.example.myassistant.skills.ToolPermission
 import com.example.myassistant.skills.ToolPolicyCatalog
+import com.example.myassistant.service.DailyDigestScheduler
 import com.example.myassistant.skills.ToolPolicyStore
 import com.example.myassistant.voice.BluetoothCommuteMonitor
 import java.time.Instant
@@ -117,6 +118,8 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
     val continuousVoiceChat: StateFlow<Boolean> = container.settings.continuousVoiceChat
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+    val dailyDigestEnabled: StateFlow<Boolean> = container.settings.dailyDigestEnabled
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
     val preferredMusicApp: StateFlow<String> = container.settings.preferredMusicApp
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
 
@@ -492,6 +495,13 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         _openCommuteModeEvent.value = false
     }
 
+    private val _openInterpreterEvent = MutableStateFlow(false)
+    val openInterpreterEvent: StateFlow<Boolean> = _openInterpreterEvent
+
+    fun consumeOpenInterpreterEvent() {
+        _openInterpreterEvent.value = false
+    }
+
     private val bluetoothMonitor = BluetoothCommuteMonitor(app)
     val connectedBluetoothAudio: StateFlow<String?> = bluetoothMonitor.connectedDevice
     private val _btBannerDismissed = MutableStateFlow(false)
@@ -557,6 +567,11 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             container.openCommuteModeEvents.collect {
                 _openCommuteModeEvent.value = true
+            }
+        }
+        viewModelScope.launch {
+            container.openInterpreterEvents.collect {
+                _openInterpreterEvent.value = true
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -642,6 +657,14 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setContinuousVoiceChat(enabled: Boolean) {
         viewModelScope.launch { container.settings.setContinuousVoiceChat(enabled) }
+    }
+
+    fun setDailyDigestEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.settings.setDailyDigestEnabled(enabled)
+            if (enabled) DailyDigestScheduler.schedule(getApplication())
+            else DailyDigestScheduler.cancel(getApplication())
+        }
     }
 
     internal fun setToolPolicy(name: String, policy: ToolPermission) {

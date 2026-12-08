@@ -172,6 +172,19 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     var showIrRemote by rememberSaveable { mutableStateOf(false) }
     var showCommuteMode by rememberSaveable { mutableStateOf(false) }
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
+    val openInterpreterEvent by viewModel.openInterpreterEvent.collectAsState()
+    LaunchedEffect(openInterpreterEvent) {
+        if (openInterpreterEvent) {
+            showVoiceSettings = false
+            showMemory = false
+            showIrRemote = false
+            showCommuteMode = false
+            showDiagnostics = false
+            showInterpreter = true
+            viewModel.consumeOpenInterpreterEvent()
+        }
+    }
+    val dailyDigestEnabled by viewModel.dailyDigestEnabled.collectAsState()
     val connectedBt by viewModel.connectedBluetoothAudio.collectAsState()
     val btDismissed by viewModel.btBannerDismissed.collectAsState()
     val openCommuteModeEvent by viewModel.openCommuteModeEvent.collectAsState()
@@ -327,6 +340,8 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                         showIrRemote = true
                     },
                     onOpenDiagnostics = { showDiagnostics = true },
+                    dailyDigestEnabled = dailyDigestEnabled,
+                    onDailyDigestChange = viewModel::setDailyDigestEnabled,
                 )
                 AssistantTab.MODEL -> ModelTabContent(
                     viewModel = viewModel,

@@ -161,6 +161,9 @@
         <receiver
             android:name=".service.ReminderReceiver"
             android:exported="false" />
+        <receiver
+            android:name=".service.DailyDigestReceiver"
+            android:exported="false" />
         <service
             android:name=".service.ReminderAnnouncementService"
             android:exported="false"

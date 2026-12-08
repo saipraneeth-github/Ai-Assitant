@@ -127,6 +127,13 @@ class AppContainer(application: Context) {
         _openCommuteModeEvents.tryEmit(Unit)
     }
 
+    private val _openInterpreterEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 2)
+    val openInterpreterEvents: SharedFlow<Unit> = _openInterpreterEvents.asSharedFlow()
+
+    internal fun requestOpenInterpreter() {
+        _openInterpreterEvents.tryEmit(Unit)
+    }
+
     val irHardware: com.example.myassistant.ir.IrHardware by lazy {
         com.example.myassistant.ir.AndroidIrTransmitter(appContext)
     }

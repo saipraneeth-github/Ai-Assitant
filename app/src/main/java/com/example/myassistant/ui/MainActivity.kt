@@ -35,6 +35,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         headsetTrigger = HeadsetTrigger(this) { viewModel.onTalk() }
+        AppShortcuts.publish(this)
         setContent {
             MyAssistantTheme {
                 AssistantScreen(viewModel)
@@ -51,6 +52,23 @@ class MainActivity : ComponentActivity() {
 
     private fun handleTrigger(intent: Intent?) {
         val action = intent?.action ?: return
+        when (action) {
+            ACTION_OPEN_INTERPRETER -> {
+                intent.action = null
+                (application as MyAssistantApp).container.requestOpenInterpreter()
+                return
+            }
+            ACTION_OPEN_COMMUTE -> {
+                intent.action = null
+                (application as MyAssistantApp).container.requestOpenCommuteMode()
+                return
+            }
+            ACTION_OPEN_IR -> {
+                intent.action = null
+                (application as MyAssistantApp).container.requestOpenIrRemote(null)
+                return
+            }
+        }
         val authorized = when (action) {
             ACTION_ASSIST_TRIGGER -> isAuthorizedInternalTrigger(this, intent)
             Intent.ACTION_ASSIST,
@@ -123,6 +141,9 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         const val ACTION_ASSIST_TRIGGER = "com.example.myassistant.action.ASSIST_TRIGGER"
+        const val ACTION_OPEN_INTERPRETER = "com.example.myassistant.action.OPEN_INTERPRETER"
+        const val ACTION_OPEN_COMMUTE = "com.example.myassistant.action.OPEN_COMMUTE"
+        const val ACTION_OPEN_IR = "com.example.myassistant.action.OPEN_IR"
         private const val EXTRA_TRIGGER_TOKEN = "com.example.myassistant.extra.TRIGGER_TOKEN"
         private const val TOKEN_FILE = "internal_trigger.token"
         private val tokenLock = Any()
