@@ -113,26 +113,35 @@ class AppContainer(application: Context) {
     val database: AppDatabase by lazy { AppDatabase.get(appContext) }
     internal var openDueReminder: ((com.example.myassistant.data.ReminderEntity) -> Boolean)? = null
 
-    private val _openIrRemoteEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    private val _openIrRemoteEvents = MutableSharedFlow<String>(replay = 1, extraBufferCapacity = 4)
     val openIrRemoteEvents: SharedFlow<String> = _openIrRemoteEvents.asSharedFlow()
 
     internal fun requestOpenIrRemote(sweepCategory: String?) {
         _openIrRemoteEvents.tryEmit(sweepCategory ?: "__OPEN__")
     }
 
-    private val _openCommuteModeEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 2)
+    private val _openCommuteModeEvents = MutableSharedFlow<Unit>(replay = 1, extraBufferCapacity = 2)
     val openCommuteModeEvents: SharedFlow<Unit> = _openCommuteModeEvents.asSharedFlow()
 
     internal fun requestOpenCommuteMode() {
         _openCommuteModeEvents.tryEmit(Unit)
     }
 
-    private val _openInterpreterEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 2)
+    private val _openInterpreterEvents = MutableSharedFlow<Unit>(replay = 1, extraBufferCapacity = 2)
     val openInterpreterEvents: SharedFlow<Unit> = _openInterpreterEvents.asSharedFlow()
 
     internal fun requestOpenInterpreter() {
         _openInterpreterEvents.tryEmit(Unit)
     }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    internal fun clearOpenIrRemoteEvent() = _openIrRemoteEvents.resetReplayCache()
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    internal fun clearOpenCommuteModeEvent() = _openCommuteModeEvents.resetReplayCache()
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    internal fun clearOpenInterpreterEvent() = _openInterpreterEvents.resetReplayCache()
 
     val irHardware: com.example.myassistant.ir.IrHardware by lazy {
         com.example.myassistant.ir.AndroidIrTransmitter(appContext)

@@ -5,11 +5,11 @@ data class SmsCommand(val name: String, val body: String?, val send: Boolean = f
 
 /** Pure parser for SMS phrases (no Android types). */
 object SmsParser {
-    private const val DIRECT = """send\s+(?:an?\s+)?(?:sms|message|text(?:\s+message)?)\s+to"""
+    private const val DIRECT = """send\s+(?:an?\s+)?(?:sms|message|msg|text(?:\s+message)?)\s+to"""
     private const val POLITE = """(?:(?:please|could you|can you|would you)\s+)*"""
-    private val verb = Regex("""^$POLITE(?:text|message|sms|$DIRECT)\b""", RegexOption.IGNORE_CASE)
+    private val verb = Regex("""^$POLITE(?:text|message|msg|sms|$DIRECT)\b""", RegexOption.IGNORE_CASE)
     private val pattern = Regex(
-        """^$POLITE($DIRECT|(?:text|message|sms)(?:\s+to)?)\s+(.+?)(?:(?:\s+(?:saying|that says)\s+|:\s*)(.+))?$""",
+        """^$POLITE($DIRECT|(?:text|message|msg|sms)(?:\s+to)?)\s+(.+?)(?:(?:\s+(?:saying|that says)\s+|:\s*)(.+))?$""",
         RegexOption.IGNORE_CASE,
     )
 

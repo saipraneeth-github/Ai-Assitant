@@ -9,6 +9,7 @@ import com.example.myassistant.core.SkillContext
 import com.example.myassistant.core.Utterance
 import com.example.myassistant.data.ActionLogEntity
 import com.example.myassistant.data.AppDatabase
+import com.example.myassistant.service.ReminderReceiver
 import com.example.myassistant.service.ReminderScheduler
 
 /**
@@ -37,6 +38,7 @@ internal class UndoSkill(
                 }
                 if (deleted > 0 && log.targetTable == ActionLogEntity.TABLE_REMINDERS) {
                     cancelReminder(ctx.appContext, rowId)
+                    ReminderReceiver.clearAlert(ctx.appContext, rowId)
                 }
                 database.actionLogDao().markUndone(log.id)
                 database.actionLogDao().insert(

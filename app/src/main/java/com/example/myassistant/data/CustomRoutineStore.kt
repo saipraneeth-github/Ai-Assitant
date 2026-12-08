@@ -64,7 +64,7 @@ class CustomRoutineStore(filesDir: File) {
     private fun readAllLocked(): List<CustomRoutine> {
         if (!file.isFile || file.length() == 0L) return emptyList()
         return runCatching {
-            val array = JSONArray(file.readText(Charsets.UTF_8))
+            val array = JSONArray(LocalFileCrypto.decryptFromBytes(Files.readAllBytes(file.toPath())))
             buildList {
                 for (i in 0 until array.length()) {
                     val obj = array.optJSONObject(i) ?: continue
@@ -93,7 +93,7 @@ class CustomRoutineStore(filesDir: File) {
         }
         val tmp = File(file.parentFile, "${file.name}.tmp").toPath()
         try {
-            Files.write(tmp, array.toString().toByteArray(Charsets.UTF_8))
+            Files.write(tmp, LocalFileCrypto.encryptToBytes(array.toString()))
             LocalFileCrypto.atomicMoveWithFallback(tmp, file.toPath())
         } finally {
             Files.deleteIfExists(tmp)

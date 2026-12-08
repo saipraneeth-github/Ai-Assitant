@@ -6,7 +6,7 @@ data class WeatherQuery(val city: String?, val tomorrow: Boolean)
 /** Pure parser for weather phrases (no Android types). */
 object WeatherParser {
     private val weatherHead = Regex("""^(?:(?:what|how)(?:'s| is) the )?(?:weather|forecast)\b""")
-    private val rainHead = Regex("""^will it rain\b""")
+    private val rainHead = Regex("""^(?:will it|is it going to) rain\b""", RegexOption.IGNORE_CASE)
     private val cityPart = Regex("""\b(?:in|for)\s+(.+)$""")
     private val dayWords = Regex("""\b(?:today|tomorrow)\b""")
 

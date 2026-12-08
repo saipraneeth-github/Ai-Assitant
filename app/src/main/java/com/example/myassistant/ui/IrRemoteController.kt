@@ -104,9 +104,14 @@ internal class IrRemoteController(
                         it.category.equals(step.profileQuery, ignoreCase = true) ||
                         it.brand.equals(step.profileQuery, ignoreCase = true)
                 }
+                val normTarget = step.buttonName.lowercase().replace(Regex("[^a-z0-9]"), "")
                 val signal = profile?.signals?.firstOrNull {
                     it.name.equals(step.buttonName, ignoreCase = true)
-                } ?: profile?.signals?.firstOrNull()
+                } ?: profile?.signals?.firstOrNull {
+                    it.name.lowercase().replace(Regex("[^a-z0-9]"), "") == normTarget
+                } ?: profile?.signals?.firstOrNull {
+                    normTarget.isNotEmpty() && it.name.lowercase().replace(Regex("[^a-z0-9]"), "").contains(normTarget)
+                }
                 if (signal != null && irHardware.transmit(signal).isSuccess) {
                     sent++
                 }

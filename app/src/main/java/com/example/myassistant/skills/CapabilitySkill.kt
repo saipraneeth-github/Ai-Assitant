@@ -6,6 +6,8 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.provider.ContactsContract.CommonDataKinds.Phone
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.core.content.ContextCompat
 import com.example.myassistant.core.AnswerOrigin
 import com.example.myassistant.core.AssistantResponse
@@ -139,8 +141,8 @@ class CapabilitySkill(private val contactResolver: ContactResolver) : Skill {
         return AssistantResponse(reply, origin = AnswerOrigin.LOCAL)
     }
 
-    private fun listContactsSummary(context: Context): AssistantResponse {
-        val count = countContacts(context)
+    private suspend fun listContactsSummary(context: Context): AssistantResponse {
+        val count = withContext(Dispatchers.IO) { countContacts(context) }
         return AssistantResponse(
             "You have $count saved contacts with phone numbers. Say \"find contact\" followed by a name to look someone up.",
             origin = AnswerOrigin.LOCAL,

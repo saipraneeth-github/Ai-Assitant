@@ -34,6 +34,15 @@ class PersonalKnowledgeIndex(
         val tokens: List<String>,
     )
 
+    @Volatile
+    private var cachedDocs: List<Document> = emptyList()
+    @Volatile
+    private var cachedAtMs: Long = 0L
+
+    fun invalidate() {
+        cachedAtMs = 0L
+    }
+
     suspend fun search(
         query: String,
         limit: Int = 5,
@@ -43,28 +52,36 @@ class PersonalKnowledgeIndex(
         val queryTokens = tokenize(query)
         if (queryTokens.isEmpty()) return@withContext emptyList()
 
-        val docs = buildList {
-            runCatching { loadNotes() }.getOrDefault(emptyList()).forEach { note ->
-                val clean = note.text.trim()
-                if (clean.isNotEmpty()) add(Document("note", clean, note.createdAt, tokenize(clean)))
-            }
-            runCatching { loadReminders() }.getOrDefault(emptyList()).forEach { reminder ->
-                val clean = reminder.text.trim()
-                if (clean.isNotEmpty()) add(Document("reminder", clean, reminder.triggerAt, tokenize(clean)))
-            }
-            runCatching { loadMemories() }.getOrDefault(emptyList()).forEach { entry ->
-                val clean = entry.trim()
-                if (clean.isNotEmpty()) add(Document("memory", clean, 0L, tokenize(clean)))
-            }
-            runCatching { loadChats() }.getOrDefault(emptyList()).take(25).forEach { session ->
-                // Combine user + assistant turns from past chats so saved conversations are searchable.
-                val messages = session.messages.takeLast(12)
-                for (msg in messages) {
-                    val clean = msg.text.trim()
-                    if (clean.length < 12) continue
-                    val snippet = if (clean.length <= 260) clean else clean.take(257).trimEnd() + "…"
-                    add(Document("chat", snippet, msg.timestampMs, tokenize(snippet)))
+        val now = System.currentTimeMillis()
+        val docs = if (now - cachedAtMs < CACHE_TTL_MS && cachedDocs.isNotEmpty()) {
+            cachedDocs
+        } else {
+            buildList {
+                runCatching { loadNotes() }.getOrDefault(emptyList()).forEach { note ->
+                    val clean = note.text.trim()
+                    if (clean.isNotEmpty()) add(Document("note", clean, note.createdAt, tokenize(clean)))
                 }
+                runCatching { loadReminders() }.getOrDefault(emptyList()).forEach { reminder ->
+                    val clean = reminder.text.trim()
+                    if (clean.isNotEmpty()) add(Document("reminder", clean, reminder.triggerAt, tokenize(clean)))
+                }
+                runCatching { loadMemories() }.getOrDefault(emptyList()).forEach { entry ->
+                    val clean = entry.trim()
+                    if (clean.isNotEmpty()) add(Document("memory", clean, 0L, tokenize(clean)))
+                }
+                runCatching { loadChats() }.getOrDefault(emptyList()).take(25).forEach { session ->
+                    // Combine user + assistant turns from past chats so saved conversations are searchable.
+                    val messages = session.messages.takeLast(12)
+                    for (msg in messages) {
+                        val clean = msg.text.trim()
+                        if (clean.length < 12) continue
+                        val snippet = if (clean.length <= 260) clean else clean.take(257).trimEnd() + "…"
+                        add(Document("chat", snippet, msg.timestampMs, tokenize(snippet)))
+                    }
+                }
+            }.also { loaded ->
+                cachedDocs = loaded
+                cachedAtMs = now
             }
         }
         if (docs.isEmpty()) return@withContext emptyList()
@@ -77,8 +94,12 @@ class PersonalKnowledgeIndex(
         query: String,
         limit: Int = 4,
         maxTotalChars: Int = 900,
-    ): List<String> = search(query, limit = limit, maxTotalChars = maxTotalChars, minScore = 1.0)
-        .map { "[${it.source}] ${it.text.replace(Regex("\\s+"), " ").take(220)}" }
+    ): List<String> {
+        // Fast-skip trivial greetings/small-talk so Gemma starts streaming with zero disk overhead.
+        if (tokenize(query).size < 2 && query.trim().length < 12) return emptyList()
+        return search(query, limit = limit, maxTotalChars = maxTotalChars, minScore = 1.0)
+            .map { "[${it.source}] ${it.text.replace(Regex("\\s+"), " ").take(220)}" }
+    }
 
     private fun rank(
         queryTokens: List<String>,
@@ -149,6 +170,7 @@ class PersonalKnowledgeIndex(
     }
 
     internal companion object {
+        private const val CACHE_TTL_MS = 15_000L
         private val stopWords = setOf(
             "a", "an", "the", "my", "me", "i", "about", "for", "in", "on", "at", "to", "of",
             "did", "say", "what", "search", "notes", "note", "find", "ask", "do", "does", "is",

@@ -112,6 +112,8 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     val homeCity: StateFlow<String> = container.settings.homeCity
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
+    val savedPlaces: StateFlow<Map<String, String>> = container.placesStore.places
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
     val idleTimeoutMs: StateFlow<Long> = container.settings.idleTimeoutMs
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SettingsStore.DEFAULT_IDLE_TIMEOUT_MS)
     val unlockModelRam: StateFlow<Boolean> = container.settings.unlockModelRam
@@ -216,7 +218,10 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     val irSweepState: StateFlow<IrSweepUiState> get() = irController.irSweepState
     val openIrRemoteEvent: StateFlow<String?> get() = irController.openIrRemoteEvent
 
-    fun consumeOpenIrRemoteEvent() = irController.consumeOpenIrRemoteEvent()
+    fun consumeOpenIrRemoteEvent() {
+        irController.consumeOpenIrRemoteEvent()
+        container.clearOpenIrRemoteEvent()
+    }
     fun clearIrStatus() = irController.clearIrStatus()
     fun notifyIrStatus(message: String) = irController.notifyIrStatus(message)
     fun refreshIrRemotes() = irController.refreshIrRemotes()
@@ -493,6 +498,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     fun consumeOpenCommuteModeEvent() {
         _openCommuteModeEvent.value = false
+        container.clearOpenCommuteModeEvent()
     }
 
     private val _openInterpreterEvent = MutableStateFlow(false)
@@ -500,6 +506,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     fun consumeOpenInterpreterEvent() {
         _openInterpreterEvent.value = false
+        container.clearOpenInterpreterEvent()
     }
 
     private val bluetoothMonitor = BluetoothCommuteMonitor(app)
@@ -546,10 +553,11 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun maybeShowUndoBanner(display: String) {
         val lower = display.lowercase()
-        val reversible = lower.startsWith("saved") ||
+        // Only show Undo banner for actions actually backed by action_log (Notes & Reminders),
+        // never for list items ("added ..."), which would otherwise undo an unrelated note/reminder.
+        val reversible = lower.startsWith("saved note") ||
             lower.startsWith("reminder set") ||
             lower.startsWith("i'll remind you") ||
-            lower.startsWith("added ") ||
             lower.startsWith("noted")
         if (!reversible) return
         undoBannerJob?.cancel()
@@ -564,6 +572,11 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     init {
         refreshModelStatus()
         bluetoothMonitor.start()
+        viewModelScope.launch {
+            bluetoothMonitor.connectedDevice.collect { device ->
+                if (device == null) _btBannerDismissed.value = false
+            }
+        }
         viewModelScope.launch {
             container.openCommuteModeEvents.collect {
                 _openCommuteModeEvent.value = true
@@ -641,6 +654,13 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setHomeCity(city: String) {
         viewModelScope.launch { container.settings.setHomeCity(city.trim()) }
+    }
+
+    fun savePlace(label: String, address: String) {
+        viewModelScope.launch {
+            if (address.isBlank()) container.placesStore.remove(label)
+            else container.placesStore.save(label, address.trim())
+        }
     }
 
     fun setSpeechRate(rate: Float) {

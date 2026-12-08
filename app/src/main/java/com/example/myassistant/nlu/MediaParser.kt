@@ -16,9 +16,10 @@ object MediaParser {
     private val pause = Regex("""pause(?:\s+(?:the\s+|this\s+|my\s+)?(?:music|playback|song|track|audio|player))?""", RegexOption.IGNORE_CASE)
     private val stop = Regex("""s?top(?:\s+(?:the\s+|this\s+|my\s+)?(?:music|playback|song|track|audio|player|playing))""", RegexOption.IGNORE_CASE)
     private val resume = Regex("""(?:resume(?:\s+(?:the\s+)?(?:music|playback|song|track))?|continue(?:\s+(?:the\s+)?(?:music|song|playback))?)""", RegexOption.IGNORE_CASE)
-    private val anyMusic = Regex("""(?:(?:some|the|any) )?music""", RegexOption.IGNORE_CASE)
+    private val anyMusic = Regex("""(?:(?:some|the|any|a)\s+)?(?:music|songs?|tracks?|something)""", RegexOption.IGNORE_CASE)
     private val politePrefix = Regex("""^(?:(?:please|could you|can you|would you) )+""", RegexOption.IGNORE_CASE)
-    private val play = Regex("""play(?: (.+))?""", RegexOption.IGNORE_CASE)
+    // Scope "start" / "turn on" to explicit media phrases so "turn on flashlight" and "start my commute" still reach Device/Routine skills.
+    private val play = Regex("""(?:(?:play|put on|start playing)(?: (.+))?|(?:start|turn on) ((?:(?:some|the|any|a)\s+)?(?:music|songs?|tracks?|audio|playlist|radio|something)(?: .+)?))""", RegexOption.IGNORE_CASE)
     private val namedApp = Regex("""(.+?) (?:in app (.+)|(?:on|in) (Spotify|YouTube Music|Apple Music|Amazon Music|Deezer|Tidal))""", RegexOption.IGNORE_CASE)
     private val openAndPlay = Regex("""(?:open|launch) (?:the app )?(.+?) (?:and (?:then )?|then )play(?: (.+))?""", RegexOption.IGNORE_CASE)
     private val songPrefix = Regex("""^(?:the )?(?:song|track)(?: called| named)? (?=\S)""", RegexOption.IGNORE_CASE)
@@ -43,7 +44,8 @@ object MediaParser {
             stop.matches(command) -> MediaCommand(MediaAction.STOP)
             resume.matches(command) -> MediaCommand(MediaAction.RESUME)
             else -> {
-                val query = play.matchEntire(command)?.groupValues?.get(1) ?: return null
+                val playMatch = play.matchEntire(command) ?: return null
+                val query = playMatch.groupValues[1].ifEmpty { playMatch.groupValues[2] }
                 val target = namedApp.matchEntire(query)
                 val content = (target?.groupValues?.get(1) ?: query).replaceFirst(songPrefix, "")
                 val app = target?.let { it.groupValues[2].ifEmpty { it.groupValues[3] } }.orEmpty()

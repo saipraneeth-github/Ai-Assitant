@@ -170,6 +170,9 @@ internal fun SettingsTabContent(
     onOpenDiagnostics: () -> Unit = {},
     dailyDigestEnabled: Boolean = false,
     onDailyDigestChange: (Boolean) -> Unit = {},
+    homeAddress: String = "",
+    workAddress: String = "",
+    onSavePlace: (String, String) -> Unit = { _, _ -> },
 ) {
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
@@ -427,6 +430,42 @@ internal fun SettingsTabContent(
                 enabled = true,
                 onClick = { onDailyDigestChange(!dailyDigestEnabled) },
             )
+        }
+
+        PrototypeCard {
+            var homeDraft by remember(homeAddress) { mutableStateOf(homeAddress) }
+            var workDraft by remember(workAddress) { mutableStateOf(workAddress) }
+            Text("Saved Places (Commute & Navigation)", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Used when you say \"drive home\", \"start my commute\", or tap Drive Home / Drive Work.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+            OutlinedTextField(
+                value = homeDraft,
+                onValueChange = { homeDraft = it.take(180) },
+                label = { Text("Home address") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+            )
+            OutlinedTextField(
+                value = workDraft,
+                onValueChange = { workDraft = it.take(180) },
+                label = { Text("Work / Office address") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+            )
+            Button(
+                onClick = {
+                    onSavePlace("home", homeDraft)
+                    onSavePlace("work", workDraft)
+                },
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Text("Save Places")
+            }
         }
 
         PrototypeCard {

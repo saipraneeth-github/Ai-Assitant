@@ -186,6 +186,7 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
         }
     }
     val dailyDigestEnabled by viewModel.dailyDigestEnabled.collectAsState()
+    val savedPlaces by viewModel.savedPlaces.collectAsState()
     val connectedBt by viewModel.connectedBluetoothAudio.collectAsState()
     val btDismissed by viewModel.btBannerDismissed.collectAsState()
     val openCommuteModeEvent by viewModel.openCommuteModeEvent.collectAsState()
@@ -258,7 +259,6 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                     irSweepCategory = null
                     showIrRemote = true
                 },
-                onOpenCommuteMode = { showCommuteMode = true },
             )
         },
         bottomBar = { PrototypeNavigation(activeTab) { activeTab = it } },
@@ -349,6 +349,9 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                     onOpenDiagnostics = { showDiagnostics = true },
                     dailyDigestEnabled = dailyDigestEnabled,
                     onDailyDigestChange = viewModel::setDailyDigestEnabled,
+                    homeAddress = savedPlaces["home"].orEmpty(),
+                    workAddress = savedPlaces["work"].orEmpty(),
+                    onSavePlace = viewModel::savePlace,
                 )
                 AssistantTab.MODEL -> ModelTabContent(
                     viewModel = viewModel,
@@ -425,7 +428,6 @@ private fun AssistantTopBar(
     onCycleLookups: () -> Unit = {},
     onOpenInterpreter: () -> Unit = {},
     onOpenIrRemote: () -> Unit = {},
-    onOpenCommuteMode: () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val brandBrush = remember {
@@ -592,60 +594,62 @@ private fun AssistantHomeContent(
     val haloScale = if (state == AssistantState.LISTENING) 1.06f + smoothLevel * 0.34f else idlePulse
 
     Column(Modifier.fillMaxSize()) {
-        val hour = remember { LocalTime.now().hour }
-        val timeGreeting = when (hour) {
-            in 5..11 -> "Good morning"
-            in 12..16 -> "Good afternoon"
-            else -> "Good evening"
-        }
-        val personalGreeting = if (userDisplayName.isNotBlank()) "$timeGreeting, $userDisplayName" else timeGreeting
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            shape = RoundedCornerShape(16.dp),
-            color = colors.surfaceContainerHigh,
-            border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.22f)),
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+        if (transcript.isEmpty()) {
+            val hour = remember(transcript.size) { LocalTime.now().hour }
+            val timeGreeting = when (hour) {
+                in 5..11 -> "Good morning"
+                in 12..16 -> "Good afternoon"
+                else -> "Good evening"
+            }
+            val personalGreeting = if (userDisplayName.isNotBlank()) "$timeGreeting, $userDisplayName" else timeGreeting
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(16.dp),
+                color = colors.surfaceContainerHigh,
+                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.22f)),
             ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = personalGreeting,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = when (pendingReminderCount) {
-                            0 -> "All caught up · Offline AI ready"
-                            1 -> "1 reminder pending · Offline AI ready"
-                            else -> "$pendingReminderCount reminders pending · Offline AI ready"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Surface(
-                    onClick = { onText("daily briefing") },
-                    enabled = canStartCommand,
-                    shape = CircleShape,
-                    color = colors.primary,
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text(
-                        text = "Briefing",
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onPrimary,
-                    )
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = personalGreeting,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = when (pendingReminderCount) {
+                                0 -> "All caught up · Offline AI ready"
+                                1 -> "1 reminder pending · Offline AI ready"
+                                else -> "$pendingReminderCount reminders pending · Offline AI ready"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Surface(
+                        onClick = { onText("daily briefing") },
+                        enabled = canStartCommand,
+                        shape = CircleShape,
+                        color = colors.primary,
+                    ) {
+                        Text(
+                            text = "Briefing",
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onPrimary,
+                        )
+                    }
                 }
             }
         }

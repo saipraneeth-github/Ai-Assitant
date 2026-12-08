@@ -82,7 +82,7 @@ class MediaSkill(
     private fun activePlayers(context: Context): List<MediaController> {
         val manager = context.getSystemService(MediaSessionManager::class.java) ?: return emptyList()
         return manager.getActiveSessions(ComponentName(context, NotificationAccessService::class.java))
-            .filter { it.packageName != context.packageName && it.playbackState != null }
+            .filter { it.packageName != context.packageName }
     }
 
     private fun currentPlayer(context: Context, requested: String = ""): MediaController? {

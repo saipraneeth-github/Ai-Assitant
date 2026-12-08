@@ -5,7 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import com.example.myassistant.data.AppDatabase
-import com.example.myassistant.data.SettingsStore
+import com.example.myassistant.MyAssistantApp
 import kotlinx.coroutines.flow.first
 import com.example.myassistant.nlu.ReminderParser
 import kotlinx.coroutines.CoroutineScope
@@ -42,7 +42,8 @@ class BootReceiver : BroadcastReceiver() {
                             maxOf(reminder.triggerAt, now + 2_000),
                         )
                     }
-                    if (runCatching { SettingsStore(context).dailyDigestEnabled.first() }.getOrDefault(false)) {
+                    val app = context.applicationContext as? MyAssistantApp
+                    if (runCatching { app?.container?.settings?.dailyDigestEnabled?.first() == true }.getOrDefault(false)) {
                         DailyDigestScheduler.schedule(context)
                     }
                 }
