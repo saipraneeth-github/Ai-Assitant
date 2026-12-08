@@ -12,6 +12,7 @@ import com.example.myassistant.core.VoiceState
 import com.example.myassistant.core.VoiceStateMachine
 import com.example.myassistant.data.AppDatabase
 import com.example.myassistant.data.ChatHistoryStore
+import com.example.myassistant.data.CustomRoutineStore
 import com.example.myassistant.data.PersonalKnowledgeIndex
 import com.example.myassistant.data.PersonalMemoryStore
 import com.example.myassistant.data.PlacesStore
@@ -370,6 +371,7 @@ class AppContainer(application: Context) {
     }
 
     val placesStore: PlacesStore by lazy { PlacesStore(appContext) }
+    val customRoutineStore: CustomRoutineStore by lazy { CustomRoutineStore(appContext.filesDir) }
     private val navigationSkill by lazy { NavigationSkill { label -> placesStore.lookup(label) } }
     private val mediaSkill by lazy { MediaSkill { settings.preferredMusicApp.first() } }
     private val guardedNavigation by lazy { guarded(navigationSkill) }
@@ -391,6 +393,14 @@ class AppContainer(application: Context) {
             preferredMusicApp = { settings.preferredMusicApp.first() },
             irSkill = irSkill,
             onOpenCommuteMode = ::requestOpenCommuteMode,
+            customRoutineStore = customRoutineStore,
+            executeRoutedStep = { ctx, step ->
+                val utterance = com.example.myassistant.core.Utterance(step)
+                val target = skills.firstOrNull { it.id != "routine" && it.match(utterance) != null }
+                val match = target?.match(utterance)
+                if (target != null && match != null) target.run(ctx, utterance, match).display
+                else "Skipped: $step"
+            },
         )
     }
 

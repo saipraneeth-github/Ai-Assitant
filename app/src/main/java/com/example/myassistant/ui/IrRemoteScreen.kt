@@ -62,6 +62,8 @@ import androidx.compose.ui.unit.sp
 import com.example.myassistant.ir.FlipperIrFormat
 import com.example.myassistant.ir.IrDatabase
 import com.example.myassistant.ir.IrRemoteProfile
+import com.example.myassistant.ir.IrMacroStep
+import com.example.myassistant.ir.IrMacro
 import com.example.myassistant.ir.IrSignal
 
 private enum class IrLabTab(val label: String) {
@@ -83,6 +85,7 @@ internal fun IrRemoteScreen(
     val irSupported = viewModel.irSupported
     val carrierRanges = viewModel.irCarrierRanges
     val savedRemotes by viewModel.irSavedRemotes.collectAsState()
+    val irMacros by viewModel.irMacros.collectAsState()
     val statusMessage by viewModel.irStatusMessage.collectAsState()
     val sweepState by viewModel.irSweepState.collectAsState()
 
@@ -260,6 +263,10 @@ internal fun IrRemoteScreen(
                 )
 
                 IrLabTab.SAVED -> SavedRemotesTab(
+                    macros = irMacros,
+                    onRunMacro = viewModel::runIrMacro,
+                    onSaveMacro = viewModel::saveIrMacro,
+                    onDeleteMacro = viewModel::deleteIrMacro,
                     savedRemotes = savedRemotes,
                     onOpen = {
                         selectedProfileId = it.id
@@ -632,6 +639,10 @@ private fun FlipperImportTab(
 
 @Composable
 private fun SavedRemotesTab(
+    macros: List<IrMacro>,
+    onRunMacro: (IrMacro) -> Unit,
+    onSaveMacro: (String, List<IrMacroStep>) -> Unit,
+    onDeleteMacro: (String) -> Unit,
     savedRemotes: List<IrRemoteProfile>,
     onOpen: (IrRemoteProfile) -> Unit,
     onCopyFlipper: (IrRemoteProfile) -> Unit,
@@ -639,6 +650,76 @@ private fun SavedRemotesTab(
     onNotify: (String) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    var macroName by remember { mutableStateOf("") }
+    var step1Target by remember { mutableStateOf("TV") }
+    var step1Button by remember { mutableStateOf("Power") }
+    var step2Target by remember { mutableStateOf("AC") }
+    var step2Button by remember { mutableStateOf("Power") }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surface,
+        border = BorderStroke(1.dp, colors.outlineVariant),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("IR Macros (Multi-Step)", style = MaterialTheme.typography.titleSmall)
+            if (macros.isNotEmpty()) {
+                macros.forEach { macro ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(macro.name, style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                macro.steps.joinToString(" -> ") { "${it.profileQuery}:${it.buttonName}" },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Button(onClick = { onRunMacro(macro) }, shape = RoundedCornerShape(10.dp)) { Text("Run") }
+                            TextButton(onClick = { onDeleteMacro(macro.id) }) { Text("Del", color = colors.error) }
+                        }
+                    }
+                }
+                HorizontalDivider(color = colors.outlineVariant)
+            }
+            OutlinedTextField(
+                value = macroName,
+                onValueChange = { macroName = it.take(48) },
+                label = { Text("New macro name (e.g. Room Off)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+            )
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(value = step1Target, onValueChange = { step1Target = it.take(24) }, label = { Text("Step 1 Target") }, singleLine = true, modifier = Modifier.weight(1f))
+                OutlinedTextField(value = step1Button, onValueChange = { step1Button = it.take(24) }, label = { Text("Button") }, singleLine = true, modifier = Modifier.weight(1f))
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                OutlinedTextField(value = step2Target, onValueChange = { step2Target = it.take(24) }, label = { Text("Step 2 Target") }, singleLine = true, modifier = Modifier.weight(1f))
+                OutlinedTextField(value = step2Button, onValueChange = { step2Button = it.take(24) }, label = { Text("Button") }, singleLine = true, modifier = Modifier.weight(1f))
+            }
+            Button(
+                onClick = {
+                    val steps = listOf(
+                        IrMacroStep(step1Target.trim(), step1Button.trim(), 350L),
+                        IrMacroStep(step2Target.trim(), step2Button.trim(), 350L),
+                    ).filter { it.profileQuery.isNotEmpty() && it.buttonName.isNotEmpty() }
+                    if (macroName.isNotBlank() && steps.isNotEmpty()) {
+                        onSaveMacro(macroName, steps)
+                        macroName = ""
+                    }
+                },
+                enabled = macroName.isNotBlank(),
+                shape = RoundedCornerShape(10.dp),
+            ) {
+                Text("Save Macro")
+            }
+        }
+    }
     if (savedRemotes.isEmpty()) {
         Surface(
             modifier = Modifier.fillMaxWidth(),

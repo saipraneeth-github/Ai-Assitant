@@ -27,7 +27,7 @@ private val commandForms = mapOf(
     "personal_search" to "search my notes for TOPIC",
     "reminder" to "remind me to TASK at TIME",
     "reminder_status" to "show my reminders / show my reminders for today / what reminders do I have tomorrow",
-    "routine" to "focus mode for DURATION / start my commute / commute home / driving mode / movie mode / start my day / good night / save my home address as ADDRESS",
+    "routine" to "focus mode for DURATION / start my commute / commute home / driving mode / movie mode / start my day / good night / create routine NAME to STEP and STEP / run routine NAME / list my routines / save my home address as ADDRESS",
     "sms" to "text NAME saying BODY",
     "time_date" to "what time is it / what is today's date",
     "timer" to "set a timer for DURATION",

@@ -202,6 +202,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     private val irController = IrRemoteController(
         irHardware = container.irHardware,
         irRemoteStore = container.irRemoteStore,
+        irMacroStore = container.irMacroStore,
         scope = viewModelScope,
         openEvents = container.openIrRemoteEvents,
     )
@@ -233,6 +234,10 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         onSaved: (com.example.myassistant.ir.IrRemoteProfile) -> Unit,
     ) = irController.importFlipperIr(name, category, irText, onSaved)
     fun deleteIrRemote(id: String) = irController.deleteIrRemote(id)
+    val irMacros: StateFlow<List<com.example.myassistant.ir.IrMacro>> get() = irController.irMacros
+    fun saveIrMacro(name: String, steps: List<com.example.myassistant.ir.IrMacroStep>) = irController.saveIrMacro(name, steps)
+    fun runIrMacro(macro: com.example.myassistant.ir.IrMacro) = irController.runIrMacro(macro)
+    fun deleteIrMacro(id: String) = irController.deleteIrMacro(id)
 
     // --- Gate L multimodal feasibility probe (T-084, debug-only) ------------------------------
     private val _gateL = MutableStateFlow<GateLVerdict?>(null)

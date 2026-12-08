@@ -4,6 +4,9 @@ import com.example.myassistant.ir.IrDatabase
 import com.example.myassistant.ir.IrHardware
 import com.example.myassistant.ir.IrRemoteProfile
 import com.example.myassistant.ir.IrRemoteStore
+import com.example.myassistant.ir.IrMacroStore
+import com.example.myassistant.ir.IrMacroStep
+import com.example.myassistant.ir.IrMacro
 import com.example.myassistant.ir.IrSignal
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -20,6 +23,7 @@ import kotlinx.coroutines.launch
 internal class IrRemoteController(
     private val irHardware: IrHardware,
     private val irRemoteStore: IrRemoteStore,
+    private val irMacroStore: IrMacroStore,
     private val scope: CoroutineScope,
     openEvents: SharedFlow<String>,
 ) {
@@ -28,6 +32,9 @@ internal class IrRemoteController(
 
     private val _irSavedRemotes = MutableStateFlow<List<IrRemoteProfile>>(emptyList())
     val irSavedRemotes: StateFlow<List<IrRemoteProfile>> = _irSavedRemotes
+
+    private val _irMacros = MutableStateFlow<List<IrMacro>>(emptyList())
+    val irMacros: StateFlow<List<IrMacro>> = _irMacros
 
     private val _irStatusMessage = MutableStateFlow<String?>(null)
     val irStatusMessage: StateFlow<String?> = _irStatusMessage
@@ -63,6 +70,49 @@ internal class IrRemoteController(
     fun refreshIrRemotes() {
         scope.launch {
             _irSavedRemotes.value = irRemoteStore.list()
+            _irMacros.value = irMacroStore.list()
+        }
+    }
+
+    fun saveIrMacro(name: String, steps: List<IrMacroStep>) {
+        if (name.isBlank() || steps.isEmpty()) return
+        scope.launch {
+            val saved = irMacroStore.save(IrMacro(id = "", name = name.trim(), steps = steps))
+            _irMacros.value = irMacroStore.list()
+            _irStatusMessage.value = "Saved IR macro \"${saved.name}\" (${saved.steps.size} steps)."
+        }
+    }
+
+    fun deleteIrMacro(id: String) {
+        scope.launch {
+            irMacroStore.delete(id)
+            _irMacros.value = irMacroStore.list()
+        }
+    }
+
+    fun runIrMacro(macro: IrMacro) {
+        if (!irHardware.isSupported) {
+            _irStatusMessage.value = "No IR blaster hardware detected on this device."
+            return
+        }
+        scope.launch {
+            val allProfiles = irRemoteStore.list() + IrDatabase.builtInProfiles
+            var sent = 0
+            for ((idx, step) in macro.steps.withIndex()) {
+                val profile = allProfiles.firstOrNull {
+                    it.name.equals(step.profileQuery, ignoreCase = true) ||
+                        it.category.equals(step.profileQuery, ignoreCase = true) ||
+                        it.brand.equals(step.profileQuery, ignoreCase = true)
+                }
+                val signal = profile?.signals?.firstOrNull {
+                    it.name.equals(step.buttonName, ignoreCase = true)
+                } ?: profile?.signals?.firstOrNull()
+                if (signal != null && irHardware.transmit(signal).isSuccess) {
+                    sent++
+                }
+                if (idx < macro.steps.lastIndex) delay(step.delayAfterMs.coerceIn(150L, 2_000L))
+            }
+            _irStatusMessage.value = "Macro \"${macro.name}\": sent $sent/${macro.steps.size} IR signals."
         }
     }
 

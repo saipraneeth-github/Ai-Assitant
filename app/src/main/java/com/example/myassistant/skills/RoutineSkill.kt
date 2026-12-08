@@ -7,6 +7,7 @@ import com.example.myassistant.core.Skill
 import com.example.myassistant.core.SkillContext
 import com.example.myassistant.core.Utterance
 import com.example.myassistant.core.YesNo
+import com.example.myassistant.data.CustomRoutineStore
 import com.example.myassistant.data.ReminderDao
 
 /**
@@ -30,6 +31,8 @@ internal class RoutineSkill(
     private val preferredMusicApp: suspend () -> String = { "" },
     private val irSkill: Skill? = null,
     private val onOpenCommuteMode: () -> Unit = {},
+    private val customRoutineStore: CustomRoutineStore? = null,
+    private val executeRoutedStep: (suspend (SkillContext, String) -> String)? = null,
 ) : Skill {
     override val id = "routine"
 
@@ -59,6 +62,18 @@ internal class RoutineSkill(
         if (moviePattern.matches(text)) {
             return Match(1.0f, mapOf("kind" to "movie"))
         }
+        if (listRoutinesPattern.matches(text)) {
+            return Match(1.0f, mapOf("kind" to "list_custom"))
+        }
+        createRoutinePattern.matchEntire(utterance.raw.trim())?.let { m ->
+            return Match(1.0f, mapOf("kind" to "create_custom", "name" to m.groupValues[1].trim(), "steps" to m.groupValues[2].trim()))
+        }
+        deleteRoutinePattern.matchEntire(text)?.let { m ->
+            return Match(1.0f, mapOf("kind" to "delete_custom", "name" to m.groupValues[1].trim()))
+        }
+        runCustomPattern.matchEntire(text)?.let { m ->
+            return Match(1.0f, mapOf("kind" to "run_custom", "name" to m.groupValues[1].trim()))
+        }
         // Save-place phrases match the raw text so the address keeps its original casing.
         val raw = utterance.raw.trim()
         saveHomeWork.matchEntire(raw)?.let { m ->
@@ -84,9 +99,67 @@ internal class RoutineSkill(
             "driving" -> runDrivingMode(ctx, match.slots["destination"].orEmpty())
             "morning" -> runMorning(ctx)
             "movie" -> runMovieMode(ctx)
+            "list_custom" -> listCustomRoutines()
+            "create_custom" -> createCustomRoutine(match.slots.getValue("name"), match.slots.getValue("steps"))
+            "delete_custom" -> deleteCustomRoutine(match.slots.getValue("name"))
+            "run_custom" -> runCustomRoutine(ctx, match.slots.getValue("name"))
             "save_place" -> savePlaceCommand(match.slots.getValue("label"), match.slots.getValue("address"))
             else -> runBedtime(ctx)
         }
+    }
+
+    private suspend fun listCustomRoutines(): AssistantResponse {
+        val store = customRoutineStore ?: return AssistantResponse("Custom routines aren't configured.")
+        val all = store.list()
+        if (all.isEmpty()) {
+            return AssistantResponse("You don't have any custom routines yet. Say \"create routine study mode to mute and set a timer for 45 minutes\".")
+        }
+        val lines = all.map { "${it.name}: ${it.steps.joinToString(" -> ")}" }
+        return AssistantResponse(
+            spoken = "You have ${all.size} custom routine${if (all.size == 1) "" else "s"}: ${all.joinToString(", ") { it.name }}.",
+            display = "Custom routines",
+            keyPoints = lines,
+        )
+    }
+
+    private suspend fun createCustomRoutine(name: String, rawSteps: String): AssistantResponse {
+        val store = customRoutineStore ?: return AssistantResponse("Custom routines aren't configured.")
+        val steps = rawSteps.split(Regex("""\s+(?:and then|then|and)\s+|\s*,\s*""", RegexOption.IGNORE_CASE))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.lowercase().startsWith("run routine") }
+        if (name.isBlank() || steps.isEmpty()) {
+            return AssistantResponse("Give a routine name and at least one step, like \"create routine study mode to mute and set a timer for 30 minutes\".")
+        }
+        val saved = store.save(name, steps)
+        return AssistantResponse(
+            spoken = "Saved routine ${saved.name} with ${saved.steps.size} step${if (saved.steps.size == 1) "" else "s"}. Say run routine ${saved.name} anytime.",
+            display = "Saved routine · ${saved.name}",
+            keyPoints = saved.steps,
+        )
+    }
+
+    private suspend fun deleteCustomRoutine(name: String): AssistantResponse {
+        val store = customRoutineStore ?: return AssistantResponse("Custom routines aren't configured.")
+        return if (store.delete(name)) AssistantResponse("Deleted routine $name.")
+        else AssistantResponse("I couldn't find a custom routine named $name.")
+    }
+
+    private suspend fun runCustomRoutine(ctx: SkillContext, name: String): AssistantResponse {
+        val store = customRoutineStore ?: return AssistantResponse("Custom routines aren't configured.")
+        val routine = store.find(name)
+            ?: return AssistantResponse("I couldn't find a custom routine named $name.")
+        val executor = executeRoutedStep
+            ?: return AssistantResponse("Custom routine execution isn't wired on this device.")
+        val results = mutableListOf<String>()
+        for (step in routine.steps) {
+            if (runCustomPattern.matches(step.lowercase())) continue
+            results += executor(ctx, step)
+        }
+        return AssistantResponse(
+            spoken = "Ran ${routine.name}. ${results.joinToString(" ")}",
+            display = "Routine · ${routine.name}",
+            keyPoints = results,
+        )
     }
 
     private suspend fun savePlaceCommand(label: String, address: String): AssistantResponse {
@@ -275,6 +348,10 @@ internal class RoutineSkill(
         val drivingModePattern = Regex("""^(?:start\s+)?(?:driving|car)\s+mode(?:\s+(?:to|for)\s+(.+))?$""")
         val morningPattern = Regex("""^(?:start\s+my\s+day|morning\s+routine)$""")
         val moviePattern = Regex("""^(?:(?:start|turn on|enable|activate)\s+)?(?:movie|cinema)\s*(?:mode|night)$""")
+        val listRoutinesPattern = Regex("""^(?:list|show)(?: my)?(?: custom)? routines$""")
+        val createRoutinePattern = Regex("""^(?:create|save|add)\s+(?:a\s+)?routine\s+(.+?)\s+(?:to|that|:)\s+(.+)$""", RegexOption.IGNORE_CASE)
+        val deleteRoutinePattern = Regex("""^(?:delete|remove)\s+(?:my\s+)?routine\s+(.+)$""")
+        val runCustomPattern = Regex("""^(?:run|start|execute)\s+routine\s+(.+)$""")
         val saveHomeWork = Regex("""^(?:save|set) (?:my )?(home|work) address (?:as|to) (.+)$""", RegexOption.IGNORE_CASE)
         val saveReverse = Regex("""^save (.+?) as (?:my )?(home|work)$""", RegexOption.IGNORE_CASE)
         val saveCustom = Regex("""^save place ([a-z0-9 -]+) as (.+)$""", RegexOption.IGNORE_CASE)
