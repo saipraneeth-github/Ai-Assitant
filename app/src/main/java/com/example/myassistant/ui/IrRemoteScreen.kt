@@ -78,6 +78,7 @@ private enum class IrLabTab(val label: String) {
 internal fun IrRemoteScreen(
     viewModel: AssistantViewModel,
     initialSweepCategory: String? = null,
+    embedded: Boolean = false,
     onClose: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -107,72 +108,61 @@ internal fun IrRemoteScreen(
     DisposableEffect(Unit) {
         onDispose { viewModel.stopIrSweep() }
     }
-    BackHandler {
-        viewModel.stopIrSweep()
-        onClose()
+    if (!embedded) {
+        BackHandler {
+            viewModel.stopIrSweep()
+            onClose()
+        }
     }
 
     val allProfiles = remember(savedRemotes) { savedRemotes + IrDatabase.builtInProfiles }
     val selectedProfile = remember(allProfiles, selectedProfileId) {
         allProfiles.firstOrNull { it.id == selectedProfileId } ?: allProfiles.first()
     }
+    val carrierLabel = remember(irSupported, carrierRanges) {
+        if (irSupported) {
+            val khz = carrierRanges.joinToString(", ") { "${it.first / 1000}–${it.last / 1000} kHz" }
+                .ifEmpty { "36–40 kHz" }
+            "IR ACTIVE · $khz"
+        } else {
+            "NO HARDWARE IR · .IR LAB"
+        }
+    }
 
-    Scaffold(
-        containerColor = colors.background,
-        topBar = {
-            Surface(color = colors.background) {
-                Column(Modifier.statusBarsPadding()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .semantics { contentDescription = "Back to assistant" }
-                                .clickable(role = Role.Button) {
-                                    viewModel.stopIrSweep()
-                                    onClose()
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            AssistantGlyph(AssistantIcon.BACK, Modifier.size(20.dp), colors.onBackground)
-                        }
-                        Column(Modifier.weight(1f)) {
-                            Text("IR Blaster Lab", style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
-                            Text(
-                                text = if (irSupported) {
-                                    val khz = carrierRanges.joinToString(", ") { "${it.first / 1000}–${it.last / 1000} kHz" }
-                                        .ifEmpty { "36–40 kHz" }
-                                    "IR emitter active ($khz)"
-                                } else {
-                                    "No hardware IR emitter detected · .ir lab ready"
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (irSupported) colors.secondary else colors.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    HorizontalDivider(color = colors.outlineVariant)
-                }
-            }
-        },
-    ) { padding ->
+    val body: @Composable (Modifier) -> Unit = { bodyModifier ->
         Column(
-            modifier = Modifier
+            modifier = bodyModifier
                 .fillMaxSize()
-                .padding(padding)
-                .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (embedded) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("IR Blaster Lab", style = MaterialTheme.typography.titleLarge, color = colors.onBackground)
+                    Surface(
+                        shape = CircleShape,
+                        color = if (irSupported) colors.secondaryContainer else colors.surfaceVariant,
+                        border = BorderStroke(
+                            1.dp,
+                            if (irSupported) colors.secondary.copy(alpha = 0.35f) else colors.outlineVariant,
+                        ),
+                    ) {
+                        Text(
+                            text = carrierLabel,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = PrototypeMono,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (irSupported) colors.onSecondaryContainer else colors.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -281,6 +271,55 @@ internal fun IrRemoteScreen(
                     onNotify = viewModel::notifyIrStatus,
                 )
             }
+        }
+    }
+
+    if (embedded) {
+        body(Modifier)
+    } else {
+        Scaffold(
+            containerColor = colors.background,
+            topBar = {
+                Surface(color = colors.background) {
+                    Column(Modifier.statusBarsPadding()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .semantics { contentDescription = "Back to assistant" }
+                                    .clickable(role = Role.Button) {
+                                        viewModel.stopIrSweep()
+                                        onClose()
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                AssistantGlyph(AssistantIcon.BACK, Modifier.size(20.dp), colors.onBackground)
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text("IR Blaster Lab", style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
+                                Text(
+                                    text = carrierLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontFamily = PrototypeMono,
+                                    color = if (irSupported) colors.secondary else colors.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = colors.outlineVariant)
+                    }
+                }
+            },
+        ) { padding ->
+            body(Modifier.padding(padding).navigationBarsPadding())
         }
     }
 }

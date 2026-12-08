@@ -115,6 +115,7 @@ import com.example.myassistant.core.AssistantState
 import com.example.myassistant.core.InternetLookups
 import com.example.myassistant.core.SpeechPreferences
 import com.example.myassistant.data.SavedChatSession
+import com.example.myassistant.service.VoiceForegroundService
 import com.example.myassistant.skills.PatternSuggestion
 import com.example.myassistant.skills.ToolPermission
 import java.time.Instant
@@ -126,9 +127,9 @@ import kotlinx.coroutines.delay
 
 private enum class AssistantTab(val label: String, val glyph: AssistantIcon) {
     HOME("Assistant", AssistantIcon.HOME),
-    HISTORY("History", AssistantIcon.HISTORY),
-    SETTINGS("Settings", AssistantIcon.SETTINGS),
-    MODEL("Model", AssistantIcon.MODEL),
+    MEMORY("Memory", AssistantIcon.HISTORY),
+    IR_LAB("IR Lab", AssistantIcon.REMOTE),
+    ENGINE("Engine", AssistantIcon.MODEL),
 }
 
 @Composable
@@ -144,6 +145,8 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     val activeSessionId by viewModel.activeSessionId.collectAsState()
     val reminders by viewModel.reminders.collectAsState()
     val history by viewModel.history.collectAsState()
+    val memoryEntries by viewModel.memoryEntries.collectAsState()
+    val memoryMessage by viewModel.memoryMessage.collectAsState()
     val toolPolicies by viewModel.toolPolicies.collectAsState()
     val speechPreferences by viewModel.speechPreferences.collectAsState(initial = SpeechPreferences())
     val approval by viewModel.approval.collectAsState()
@@ -157,6 +160,7 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     val unlockModelRam by viewModel.unlockModelRam.collectAsState()
     val continuousVoiceChat by viewModel.continuousVoiceChat.collectAsState()
     val preferredMusicApp by viewModel.preferredMusicApp.collectAsState()
+    val wakeStatus by VoiceForegroundService.wakeStatus.collectAsState()
 
     val requester = rememberPermissionRequester(
         permission = permission,
@@ -167,18 +171,18 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     requester.RationaleDialog()
 
     var activeTab by rememberSaveable { mutableStateOf(AssistantTab.HOME) }
+    var showSettings by rememberSaveable { mutableStateOf(false) }
     var showVoiceSettings by rememberSaveable { mutableStateOf(false) }
     var showInterpreter by rememberSaveable { mutableStateOf(false) }
     var showMemory by rememberSaveable { mutableStateOf(false) }
-    var showIrRemote by rememberSaveable { mutableStateOf(false) }
     var showCommuteMode by rememberSaveable { mutableStateOf(false) }
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
     val openInterpreterEvent by viewModel.openInterpreterEvent.collectAsState()
     LaunchedEffect(openInterpreterEvent) {
         if (openInterpreterEvent) {
+            showSettings = false
             showVoiceSettings = false
             showMemory = false
-            showIrRemote = false
             showCommuteMode = false
             showDiagnostics = false
             showInterpreter = true
@@ -192,10 +196,10 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     val openCommuteModeEvent by viewModel.openCommuteModeEvent.collectAsState()
     LaunchedEffect(openCommuteModeEvent) {
         if (openCommuteModeEvent) {
+            showSettings = false
             showVoiceSettings = false
             showInterpreter = false
             showMemory = false
-            showIrRemote = false
             showDiagnostics = false
             showCommuteMode = true
             viewModel.consumeOpenCommuteModeEvent()
@@ -206,12 +210,13 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     LaunchedEffect(openIrEvent) {
         val req = openIrEvent ?: return@LaunchedEffect
         irSweepCategory = req.takeUnless { it == "__OPEN__" }
+        showSettings = false
         showVoiceSettings = false
         showInterpreter = false
         showMemory = false
         showCommuteMode = false
         showDiagnostics = false
-        showIrRemote = true
+        activeTab = AssistantTab.IR_LAB
         viewModel.consumeOpenIrRemoteEvent()
     }
     if (showVoiceSettings) {
@@ -226,13 +231,6 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
         MemoryScreen(viewModel) { showMemory = false }
         return
     }
-    if (showIrRemote) {
-        IrRemoteScreen(viewModel, initialSweepCategory = irSweepCategory) {
-            showIrRemote = false
-            irSweepCategory = null
-        }
-        return
-    }
     if (showCommuteMode) {
         CommuteModeScreen(viewModel) { showCommuteMode = false }
         return
@@ -241,8 +239,50 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
         DiagnosticsScreen(viewModel) { showDiagnostics = false }
         return
     }
+    if (showSettings) {
+        SettingsOverlayScreen(onBack = { showSettings = false }) {
+            SettingsTabContent(
+                assistantName = assistantName,
+                onSaveAssistantName = viewModel::setAssistantName,
+                userDisplayName = userDisplayName,
+                onSaveUserDisplayName = viewModel::setUserDisplayName,
+                internetLookups = internetLookups,
+                onInternetLookupsChange = viewModel::setInternetLookups,
+                homeCity = homeCity,
+                idleTimeoutMs = idleTimeoutMs,
+                unlockModelRam = unlockModelRam,
+                onUnlockModelRamChange = viewModel::setUnlockModelRam,
+                continuousVoiceChat = continuousVoiceChat,
+                onContinuousVoiceChatChange = viewModel::setContinuousVoiceChat,
+                speechRate = speechPreferences.rate,
+                onSpeechRateChange = viewModel::setSpeechRate,
+                onSaveHomeCity = viewModel::setHomeCity,
+                voiceSettingsEnabled = state == AssistantState.IDLE && approval == null && permission == null,
+                onVoiceSettings = { showVoiceSettings = true },
+                onIdleTimeoutChange = viewModel::setIdleTimeoutMs,
+                toolPolicies = toolPolicies,
+                onToolPolicyChange = viewModel::setToolPolicy,
+                preferredMusicApp = preferredMusicApp,
+                onPreferredMusicAppChange = viewModel::setPreferredMusicApp,
+                onOpenMemory = { showMemory = true },
+                onOpenIrRemote = {
+                    showSettings = false
+                    irSweepCategory = null
+                    activeTab = AssistantTab.IR_LAB
+                },
+                onOpenDiagnostics = { showDiagnostics = true },
+                dailyDigestEnabled = dailyDigestEnabled,
+                onDailyDigestChange = viewModel::setDailyDigestEnabled,
+                homeAddress = savedPlaces["home"].orEmpty(),
+                workAddress = savedPlaces["work"].orEmpty(),
+                onSavePlace = viewModel::savePlace,
+            )
+        }
+        return
+    }
 
     val anyModelInstalled = modelStatus.any { it.installed }
+    val wakeArmed = wakeStatus == VoiceForegroundService.WakeStatus.Enabled
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -251,14 +291,12 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                 assistantName = assistantName,
                 internetLookups = internetLookups,
                 modelInstalled = anyModelInstalled,
+                wakeArmed = wakeArmed,
                 showNewChat = activeTab == AssistantTab.HOME && transcript.isNotEmpty(),
                 onNewChat = viewModel::startNewChat,
                 onCycleLookups = viewModel::cycleInternetLookups,
                 onOpenInterpreter = { showInterpreter = true },
-                onOpenIrRemote = {
-                    irSweepCategory = null
-                    showIrRemote = true
-                },
+                onOpenSettings = { showSettings = true },
             )
         },
         bottomBar = { PrototypeNavigation(activeTab) { activeTab = it } },
@@ -295,16 +333,25 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                     pendingReminderCount = reminders.size,
                     onOpenIrRemote = {
                         irSweepCategory = null
-                        showIrRemote = true
+                        activeTab = AssistantTab.IR_LAB
                     },
                     onText = viewModel::onText,
                     onApproval = viewModel::onApproval,
                 )
-                AssistantTab.HISTORY -> HistoryTabContent(
+                AssistantTab.MEMORY -> HistoryTabContent(
                     chatSessions = chatSessions,
                     activeSessionId = activeSessionId,
                     reminders = reminders,
                     actionEntries = history,
+                    memoryEntries = memoryEntries,
+                    memoryMessage = memoryMessage,
+                    toolPolicies = toolPolicies,
+                    onRefreshMemory = viewModel::refreshMemory,
+                    onAddMemory = viewModel::addMemory,
+                    onDeleteMemory = viewModel::deleteMemory,
+                    onClearMemory = viewModel::clearMemory,
+                    onDismissMemoryMessage = viewModel::dismissMemoryMessage,
+                    onToolPolicyChange = viewModel::setToolPolicy,
                     onOpenSession = { id ->
                         viewModel.openChatSession(id)
                         activeTab = AssistantTab.HOME
@@ -318,48 +365,25 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                     onDeleteReminder = viewModel::deleteReminder,
                     onClearReminders = viewModel::clearAllReminders,
                 )
-                AssistantTab.SETTINGS -> SettingsTabContent(
-                    assistantName = assistantName,
-                    onSaveAssistantName = viewModel::setAssistantName,
-                    userDisplayName = userDisplayName,
-                    onSaveUserDisplayName = viewModel::setUserDisplayName,
-                    internetLookups = internetLookups,
-                    onInternetLookupsChange = viewModel::setInternetLookups,
-                    homeCity = homeCity,
-                    idleTimeoutMs = idleTimeoutMs,
-                    unlockModelRam = unlockModelRam,
-                    onUnlockModelRamChange = viewModel::setUnlockModelRam,
-                    continuousVoiceChat = continuousVoiceChat,
-                    onContinuousVoiceChatChange = viewModel::setContinuousVoiceChat,
-                    speechRate = speechPreferences.rate,
-                    onSpeechRateChange = viewModel::setSpeechRate,
-                    onSaveHomeCity = viewModel::setHomeCity,
-                    voiceSettingsEnabled = state == AssistantState.IDLE && approval == null && permission == null,
-                    onVoiceSettings = { showVoiceSettings = true },
-                    onIdleTimeoutChange = viewModel::setIdleTimeoutMs,
-                    toolPolicies = toolPolicies,
-                    onToolPolicyChange = viewModel::setToolPolicy,
-                    preferredMusicApp = preferredMusicApp,
-                    onPreferredMusicAppChange = viewModel::setPreferredMusicApp,
-                    onOpenMemory = { showMemory = true },
-                    onOpenIrRemote = {
+                AssistantTab.IR_LAB -> IrRemoteScreen(
+                    viewModel = viewModel,
+                    initialSweepCategory = irSweepCategory,
+                    embedded = true,
+                    onClose = {
+                        activeTab = AssistantTab.HOME
                         irSweepCategory = null
-                        showIrRemote = true
                     },
-                    onOpenDiagnostics = { showDiagnostics = true },
-                    dailyDigestEnabled = dailyDigestEnabled,
-                    onDailyDigestChange = viewModel::setDailyDigestEnabled,
-                    homeAddress = savedPlaces["home"].orEmpty(),
-                    workAddress = savedPlaces["work"].orEmpty(),
-                    onSavePlace = viewModel::savePlace,
                 )
-                AssistantTab.MODEL -> ModelTabContent(
+                AssistantTab.ENGINE -> ModelTabContent(
                     viewModel = viewModel,
                     state = state,
                     permissionActive = permission != null,
                     modelStatus = modelStatus,
                     unlockModelRam = unlockModelRam,
                     onUnlockModelRamChange = viewModel::setUnlockModelRam,
+                    onOpenSettings = { showSettings = true },
+                    onOpenVoiceSettings = { showVoiceSettings = true },
+                    onOpenDiagnostics = { showDiagnostics = true },
                 )
             }
         }
@@ -423,15 +447,16 @@ private fun AssistantTopBar(
     assistantName: String,
     internetLookups: InternetLookups,
     modelInstalled: Boolean,
+    wakeArmed: Boolean = false,
     showNewChat: Boolean,
     onNewChat: () -> Unit,
     onCycleLookups: () -> Unit = {},
     onOpenInterpreter: () -> Unit = {},
-    onOpenIrRemote: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
 ) {
     val colors = MaterialTheme.colorScheme
     val brandBrush = remember {
-        Brush.linearGradient(listOf(PrototypeBlue, Color(0xFF4F46E5)))
+        Brush.linearGradient(listOf(PrototypeBlue, Color(0xFF4F46E5), Color(0xFF10B981)))
     }
     Surface(color = colors.background) {
         Column(Modifier.statusBarsPadding()) {
@@ -445,44 +470,59 @@ private fun AssistantTopBar(
                 Box(
                     modifier = Modifier
                         .size(34.dp)
-                        .clip(RoundedCornerShape(11.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(brandBrush),
                     contentAlignment = Alignment.Center,
                 ) {
                     AssistantGlyph(AssistantIcon.HOME, Modifier.size(18.dp), Color.White)
                 }
                 Column(Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = assistantName,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        val modeLabel = when (internetLookups) {
+                            InternetLookups.OFF -> "ON-DEVICE"
+                            InternetLookups.SEARCH_ONLY -> "SEARCH"
+                            InternetLookups.ASK_FIRST -> "ASK FIRST"
+                            InternetLookups.AUTO -> "AUTO AI"
+                        }
+                        Surface(
+                            onClick = onCycleLookups,
+                            shape = CircleShape,
+                            color = colors.secondaryContainer.copy(alpha = 0.7f),
+                            border = BorderStroke(1.dp, colors.secondary.copy(alpha = 0.35f)),
+                        ) {
+                            Text(
+                                text = modeLabel,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                                fontSize = 9.sp,
+                                fontFamily = PrototypeMono,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onSecondaryContainer,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    val statusText = buildString {
+                        if (wakeArmed) append("Hey Echo armed · ")
+                        append(if (modelInstalled) "Gemma Ready" else "Local Engine")
+                    }
                     Text(
-                        text = assistantName,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = colors.onBackground,
+                        text = statusText,
+                        color = colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    val badgeInk = if (modelInstalled) colors.secondary else colors.onSurfaceVariant
-                    val modeText = when (internetLookups) {
-                        InternetLookups.OFF -> "Offline only"
-                        InternetLookups.SEARCH_ONLY -> "Search only"
-                        InternetLookups.ASK_FIRST -> "Ask first"
-                        InternetLookups.AUTO -> "Auto AI"
-                    }
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable(role = Role.Button, onClick = onCycleLookups)
-                            .padding(end = 6.dp, top = 1.dp, bottom = 1.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        Box(Modifier.size(6.dp).background(badgeInk, CircleShape))
-                        Text(
-                            text = if (modelInstalled) "$modeText · Gemma Ready" else "$modeText · Local",
-                            color = badgeInk,
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
                 }
                 if (showNewChat) {
                     Surface(
@@ -494,17 +534,6 @@ private fun AssistantTopBar(
                         Box(contentAlignment = Alignment.Center) {
                             AssistantGlyph(AssistantIcon.PLUS, Modifier.size(16.dp), colors.onPrimaryContainer)
                         }
-                    }
-                }
-                Surface(
-                    onClick = onOpenIrRemote,
-                    shape = CircleShape,
-                    color = colors.surfaceVariant,
-                    border = BorderStroke(1.dp, colors.outlineVariant),
-                    modifier = Modifier.size(34.dp).semantics { contentDescription = "IR Remote Lab" },
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        AssistantGlyph(AssistantIcon.REMOTE, Modifier.size(16.dp), colors.primary)
                     }
                 }
                 Surface(
@@ -525,6 +554,17 @@ private fun AssistantTopBar(
                             fontWeight = FontWeight.SemiBold,
                             color = colors.onPrimaryContainer,
                         )
+                    }
+                }
+                Surface(
+                    onClick = onOpenSettings,
+                    shape = CircleShape,
+                    color = colors.surfaceVariant,
+                    border = BorderStroke(1.dp, colors.outlineVariant),
+                    modifier = Modifier.size(34.dp).semantics { contentDescription = "Settings and Control Center" },
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        AssistantGlyph(AssistantIcon.SETTINGS, Modifier.size(16.dp), colors.onSurfaceVariant)
                     }
                 }
             }

@@ -139,6 +139,62 @@ internal fun PrototypeCard(content: @Composable ColumnScope.() -> Unit) {
     }
 }
 
+@Composable
+internal fun SettingsOverlayScreen(
+    onBack: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    androidx.activity.compose.BackHandler { onBack() }
+    Scaffold(
+        containerColor = colors.background,
+        topBar = {
+            Surface(color = colors.background) {
+                Column(Modifier.statusBarsPadding()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .semantics { contentDescription = "Back to assistant" }
+                                .clickable(role = Role.Button, onClick = onBack),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            AssistantGlyph(AssistantIcon.BACK, Modifier.size(20.dp), colors.onBackground)
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text("Settings & Control Center", style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
+                            Text(
+                                "Identity, Saved Places, Voice, Daily Digest & Tool Policies",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    HorizontalDivider(color = colors.outlineVariant)
+                }
+            }
+        },
+    ) { padding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+                .navigationBarsPadding(),
+        ) {
+            content()
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Suppress("DEPRECATION") // The value-based Material slider keeps the editable and saved rates separate.
 @Composable

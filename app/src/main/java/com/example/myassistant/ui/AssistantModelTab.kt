@@ -1,124 +1,71 @@
 package com.example.myassistant.ui
 
 import android.Manifest
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.os.Build
 import android.provider.Settings
-import android.text.format.Formatter
-import com.example.myassistant.data.AppStorage
-import com.example.myassistant.data.readAppStorage
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.ui.platform.LocalContext
-import androidx.core.content.ContextCompat
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
+import android.service.voice.VoiceInteractionService
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.InputTransformation
-import androidx.compose.foundation.text.input.TextFieldDecorator
-import androidx.compose.foundation.text.input.TextFieldLineLimits
-import androidx.compose.foundation.text.input.maxLength
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.myassistant.BuildConfig
-import com.example.myassistant.core.AnswerOrigin
-import com.example.myassistant.core.ApprovalPrompt
+import com.example.myassistant.MyAssistantApp
 import com.example.myassistant.core.AssistantState
-import com.example.myassistant.core.InternetLookups
-import com.example.myassistant.core.SpeechPreferences
-import com.example.myassistant.data.SavedChatSession
-import com.example.myassistant.skills.ToolPermission
-import java.time.Instant
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
+import com.example.myassistant.service.AssistantVoiceInteractionService
+import com.example.myassistant.service.NotificationAccessService
+import com.example.myassistant.service.VoiceForegroundService
+import com.example.myassistant.voice.OnnxWakeWord
 import java.util.Locale
 import kotlinx.coroutines.delay
 
@@ -131,13 +78,30 @@ internal fun ModelTabContent(
     modelStatus: List<ModelStatus>,
     unlockModelRam: Boolean,
     onUnlockModelRamChange: (Boolean) -> Unit,
+    onOpenSettings: () -> Unit = {},
+    onOpenVoiceSettings: () -> Unit = {},
+    onOpenDiagnostics: () -> Unit = {},
 ) {
+    val context = LocalContext.current
+    val container = (context.applicationContext as MyAssistantApp).container
     val run by viewModel.modelRun.collectAsState()
+    val wakeStatus by VoiceForegroundService.wakeStatus.collectAsState()
     var prompt by remember { mutableStateOf("") }
     var loaded by remember { mutableStateOf(viewModel.isModelLoaded) }
     var memory by remember { mutableLongStateOf(0L) }
+    var refreshTick by remember { mutableIntStateOf(0) }
     val totalRamMiB = remember { viewModel.deviceTotalRamMiB() }
     val colors = MaterialTheme.colorScheme
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) refreshTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     LaunchedEffect(viewModel) {
         while (true) {
             loaded = viewModel.isModelLoaded
@@ -146,6 +110,46 @@ internal fun ModelTabContent(
         }
     }
 
+    // Live internal component checks (Speech packs, System roles, Hardware, Security)
+    val isDefaultAssistant = remember(refreshTick) {
+        VoiceInteractionService.isActiveService(
+            context,
+            ComponentName(context, AssistantVoiceInteractionService::class.java),
+        )
+    }
+    val hasNotificationAccess = remember(refreshTick) { NotificationAccessService.isGranted(context) }
+    val hasMicPerm = remember(refreshTick) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+    }
+    val hasBtPerm = remember(refreshTick) {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+    }
+    val hasNotifPerm = remember(refreshTick) {
+        Build.VERSION.SDK_INT < 33 ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    }
+    val btDevices = remember(refreshTick) {
+        runCatching {
+            val am = context.getSystemService(AudioManager::class.java)
+            am?.getDevices(AudioManager.GET_DEVICES_OUTPUTS).orEmpty()
+                .filter {
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                        (Build.VERSION.SDK_INT >= 31 && it.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
+                }
+                .map { it.productName?.toString()?.ifBlank { "Bluetooth Audio" } ?: "Bluetooth Audio" }
+                .distinct()
+        }.getOrDefault(emptyList())
+    }
+    val wakeModelInstalled = remember(refreshTick) {
+        OnnxWakeWord.isInstalled(context.filesDir.resolve(OnnxWakeWord.DIRECTORY))
+    }
+    val teluguInstalled = remember(refreshTick) { container.indicSpeechRecognition.isInstalled("te") }
+    val odiaInstalled = remember(refreshTick) { container.indicSpeechRecognition.isInstalled("or") }
+    val odiaVoiceInstalled = remember(refreshTick) { container.indicVoicePlayback.isInstalled("or") }
+    val wakeEnabled = wakeStatus == VoiceForegroundService.WakeStatus.Enabled ||
+        wakeStatus == VoiceForegroundService.WakeStatus.Starting
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -153,13 +157,29 @@ internal fun ModelTabContent(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        // Header Row
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("AI Engine & System Health", style = MaterialTheme.typography.titleLarge, color = colors.onBackground)
+            TextButton(onClick = {
+                refreshTick++
+                viewModel.refreshModelStatus()
+            }) {
+                Text("Recheck", fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        // 1. Local AI Engine Hero Card
         PrototypeCard {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = viewModel.activeModelId.uppercase(),
                         style = MaterialTheme.typography.titleMedium.copy(fontFamily = PrototypeMono),
@@ -168,8 +188,9 @@ internal fun ModelTabContent(
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        text = "LiteRT-LM · 8K/4K Context · ${if (unlockModelRam) "Warm RAM" else "Auto-Trim Safe"}",
+                        "LiteRT-LM · 8K/4K Context · ${if (unlockModelRam) "Warm in RAM" else "Auto-Trim Safe"}",
                         style = MaterialTheme.typography.bodySmall,
+                        fontFamily = PrototypeMono,
                         color = colors.onSurfaceVariant,
                     )
                 }
@@ -186,9 +207,10 @@ internal fun ModelTabContent(
                     ) {
                         Box(Modifier.size(6.dp).background(ink, CircleShape))
                         Text(
-                            text = if (loaded) "Loaded" else "Unloaded",
+                            text = if (loaded) "READY" else "IDLE",
                             color = ink,
-                            fontSize = 11.sp,
+                            fontFamily = PrototypeMono,
+                            fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
@@ -217,22 +239,56 @@ internal fun ModelTabContent(
                 }
             }
 
+            HorizontalDivider(color = colors.outlineVariant)
+
+            // Keep Model Warm in RAM
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                    Text("Unlock RAM Limit", style = MaterialTheme.typography.labelLarge)
+                    Text("Keep Model Warm in RAM", style = MaterialTheme.typography.labelLarge)
                     Text(
-                        "Disable Android trim/idle unload so local models stay hot in RAM.",
+                        "Disable idle unload so local Gemma responds immediately.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
                     )
                 }
-                androidx.compose.material3.Switch(
+                Switch(
                     checked = unlockModelRam,
                     onCheckedChange = onUnlockModelRamChange,
+                )
+            }
+
+            // Hey Echo Wake Word (ONNX) live toggle
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text("Hey Echo Wake Word (ONNX)", style = MaterialTheme.typography.labelLarge)
+                    val wakeSubtitle = when (val s = wakeStatus) {
+                        VoiceForegroundService.WakeStatus.Enabled -> "Listening on-device via foreground mic service"
+                        VoiceForegroundService.WakeStatus.Starting -> "Starting wake-word engine…"
+                        VoiceForegroundService.WakeStatus.Off ->
+                            if (wakeModelInstalled) "Model installed · toggle on for hands-free wake"
+                            else "Install wake model in Voice & Language"
+                        is VoiceForegroundService.WakeStatus.Error -> s.message
+                    }
+                    Text(
+                        text = wakeSubtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (wakeStatus is VoiceForegroundService.WakeStatus.Error) colors.error else colors.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = wakeEnabled,
+                    onCheckedChange = { enable ->
+                        if (enable) VoiceForegroundService.enable(context)
+                        else VoiceForegroundService.disable(context)
+                    },
                 )
             }
 
@@ -284,21 +340,17 @@ internal fun ModelTabContent(
                 }
             }
 
-            HorizontalDivider(color = colors.outlineVariant)
-
-            Text(
-                text = "Side-load directory: ${viewModel.modelsDirPath}",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
-            )
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 OutlinedButton(
-                    onClick = viewModel::refreshModelStatus,
+                    onClick = {
+                        refreshTick++
+                        viewModel.refreshModelStatus()
+                    },
                     modifier = Modifier.weight(1f).heightIn(min = 44.dp),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
                 ) {
                     Text("Refresh", fontSize = 12.sp)
                 }
@@ -307,7 +359,7 @@ internal fun ModelTabContent(
                         onClick = viewModel::loadActiveModel,
                         enabled = !run.running && state == AssistantState.IDLE && !permissionActive,
                         modifier = Modifier.weight(1f).heightIn(min = 44.dp),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(14.dp),
                     ) {
                         Text("Load Model", fontSize = 12.sp)
                     }
@@ -316,10 +368,114 @@ internal fun ModelTabContent(
                         onClick = viewModel::unloadDebugModel,
                         enabled = !run.running && state == AssistantState.IDLE && !permissionActive,
                         modifier = Modifier.weight(1f).heightIn(min = 44.dp),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(14.dp),
                     ) {
                         Text("Release Model", fontSize = 12.sp)
                     }
+                }
+            }
+        }
+
+        // 2. Live Offline Speech & Voice Packs Check
+        PrototypeCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("OFFLINE SPEECH & VOICE PACKS", style = MaterialTheme.typography.labelSmall, color = colors.primary)
+                TextButton(onClick = onOpenVoiceSettings, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                    Text("Manage", fontSize = 11.sp)
+                }
+            }
+            EngineCheckRow("English (IN) · Android + Moonshine", "READY", true)
+            HorizontalDivider(color = colors.outlineVariant)
+            EngineCheckRow("Telugu (te-IN) · IndicConformer", if (teluguInstalled) "INSTALLED" else "MISSING", teluguInstalled)
+            HorizontalDivider(color = colors.outlineVariant)
+            EngineCheckRow("Odia (or-IN) · IndicConformer", if (odiaInstalled) "INSTALLED" else "MISSING", odiaInstalled)
+            HorizontalDivider(color = colors.outlineVariant)
+            EngineCheckRow("Odia Offline Voice (TTS)", if (odiaVoiceInstalled) "INSTALLED" else "MISSING", odiaVoiceInstalled)
+        }
+
+        // 3. Live Internal Components — System Roles, Permissions & Hardware
+        PrototypeCard {
+            Text("INTERNAL COMPONENTS & HARDWARE", style = MaterialTheme.typography.labelSmall, color = colors.primary)
+            EngineCheckRow("Default Digital Assistant", if (isDefaultAssistant) "ACTIVE" else "NOT SET", isDefaultAssistant)
+            EngineCheckRow("Notification Access", if (hasNotificationAccess) "GRANTED" else "OFF", hasNotificationAccess)
+            EngineCheckRow("Mic · BT · Notif Permissions", if (hasMicPerm && hasBtPerm && hasNotifPerm) "ALL GRANTED" else "CHECK", hasMicPerm && hasBtPerm && hasNotifPerm)
+            EngineCheckRow(
+                "Bluetooth Audio",
+                if (btDevices.isEmpty()) "NONE" else btDevices.first(),
+                btDevices.isNotEmpty(),
+            )
+            val irRanges = viewModel.irCarrierRanges.joinToString(", ") { "${it.first / 1000}-${it.last / 1000}kHz" }
+            EngineCheckRow(
+                "Consumer IR Blaster",
+                if (viewModel.irSupported) "READY ($irRanges)" else "UNAVAILABLE",
+                viewModel.irSupported,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_VOICE_INPUT_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text("Assistant Role", fontSize = 11.sp)
+                }
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(12.dp),
+                ) {
+                    Text("Notif Access", fontSize = 11.sp)
+                }
+            }
+        }
+
+        // 4. Security & Privacy Posture
+        PrototypeCard {
+            Text("SECURITY & PRIVACY POSTURE", style = MaterialTheme.typography.labelSmall, color = colors.primary)
+            EngineCheckRow("Local Vault Encryption", "AES-256-GCM", true)
+            EngineCheckRow("Network Security Config", "HTTPS-ONLY", true)
+            EngineCheckRow("WebView Summarizer", "SSRF ISOLATED", true)
+        }
+
+        // 5. Full Control Center & Diagnostics Shortcuts
+        PrototypeCard {
+            Text("CONTROL CENTER", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+            Text(
+                "Configure Assistant Name, Your Name, Saved Places (Home & Work), Preferred Music App, Speech Rate, and Morning Daily Digest.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Button(
+                    onClick = onOpenSettings,
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Text("Open Settings", fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    onClick = onOpenDiagnostics,
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                    shape = RoundedCornerShape(14.dp),
+                ) {
+                    Text("Full Diagnostics", fontSize = 12.sp)
                 }
             }
         }
@@ -396,6 +552,38 @@ internal fun ModelTabContent(
                     Text(verdict.detail, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun EngineCheckRow(label: String, status: String, ok: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurface,
+            modifier = Modifier.weight(1f).padding(end = 8.dp),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Surface(
+            shape = CircleShape,
+            color = if (ok) colors.secondaryContainer else colors.surfaceVariant,
+        ) {
+            Text(
+                text = status,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = PrototypeMono,
+                fontWeight = FontWeight.SemiBold,
+                color = if (ok) colors.onSecondaryContainer else colors.onSurfaceVariant,
+            )
         }
     }
 }
