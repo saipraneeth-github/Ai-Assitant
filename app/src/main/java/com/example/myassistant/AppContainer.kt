@@ -391,7 +391,6 @@ class AppContainer(application: Context) {
     private val mediaSkill by lazy { MediaSkill { settings.preferredMusicApp.first() } }
     private val guardedNavigation by lazy { guarded(navigationSkill) }
     private val guardedMedia by lazy { guarded(mediaSkill) }
-    private val guardedWeb by lazy { guarded(webSkill) }
     private val irSkill by lazy {
         guarded(com.example.myassistant.skills.IrSkill(irHardware, irRemoteStore, irMacroStore) { sweepCat -> requestOpenIrRemote(sweepCat) })
     }
@@ -425,6 +424,7 @@ class AppContainer(application: Context) {
             guarded(com.example.myassistant.skills.GreetingSkill({ settings.userDisplayName.first() }, { settings.assistantName.first() })),
             irSkill,
             guarded(com.example.myassistant.skills.TimeDateSkill()),
+            guarded(com.example.myassistant.skills.QuickUtilitySkill()),
             guarded(
                 com.example.myassistant.skills.ReminderStatusSkill(database.reminderDao()) { id ->
                     com.example.myassistant.service.ReminderScheduler.cancel(appContext, id)
@@ -458,7 +458,6 @@ class AppContainer(application: Context) {
             guarded(CalculatorSkill(modelManager.llm, toolPolicyStore)),
             guarded(ClipboardSummarizeSkill(privatePipeline, isFocused = { clipboardFocused })),
             guarded(writeAssistSkill),
-            guardedWeb,
         ) + if (BuildConfig.DEBUG) listOf(guarded(EchoSkill())) else emptyList()
     }
 

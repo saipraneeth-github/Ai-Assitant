@@ -97,6 +97,12 @@ class AndroidSttEngine(
         active.set(job)
         onListenStart()
         try {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                Log.w(TAG, "listen blocked: RECORD_AUDIO not granted")
+                return@withMicrophone SttResult.Failure(SttFailure.NO_PERMISSION)
+            }
             VoiceForegroundService.ensureStarted(context)
             val requested = localeOverride ?: speechLocale()
             val shortEnglishReply = confirmation || replyHints != null
@@ -197,9 +203,11 @@ class AndroidSttEngine(
                 englishCommandSpeech(onRmsChanged)?.let { return@withMicrophone it }
             }
             priorLocalFailure ?: primary
-        } catch (_: SecurityException) {
+        } catch (e: SecurityException) {
+            Log.e(TAG, "listen permission denied", e)
             SttResult.Failure(SttFailure.NO_PERMISSION)
-        } catch (_: IllegalStateException) {
+        } catch (e: IllegalStateException) {
+            Log.e(TAG, "listen unavailable: ${e.message}", e)
             SttResult.Failure(SttFailure.UNAVAILABLE)
         } finally {
             activeSession.set(null)
@@ -284,12 +292,13 @@ class AndroidSttEngine(
 
         val id = ++nextSegment
         val rec = try {
-            VoiceForegroundService.newOfflineRecognizer(context)
-        } catch (_: SecurityException) {
+            VoiceForegroundService.newOfflineRecognizer(context, allowOnlineFallback = true)
+        } catch (e: SecurityException) {
+            Log.e(TAG, "segment=$id permission denied", e)
             finish(RecognitionEvent.Error(SttFailure.NO_PERMISSION))
             return@callbackFlow
         } catch (e: RuntimeException) {
-            Log.w(TAG, "segment=$id recognizer creation failed (${e.javaClass.simpleName})")
+            Log.e(TAG, "segment=$id recognizer creation failed: ${e.message}", e)
             finish(RecognitionEvent.Error(SttFailure.OTHER, retryable = true))
             return@callbackFlow
         }
@@ -361,10 +370,11 @@ class AndroidSttEngine(
         try {
             rec.setRecognitionListener(listener)
             rec.startListening(recognitionIntent(confirmation, locale, interpreter, replyHints))
-        } catch (_: SecurityException) {
+        } catch (e: SecurityException) {
+            Log.e(TAG, "segment=$id startListening permission denied", e)
             finish(RecognitionEvent.Error(SttFailure.NO_PERMISSION))
         } catch (e: RuntimeException) {
-            Log.w(TAG, "segment=$id start failed (${e.javaClass.simpleName})")
+            Log.e(TAG, "segment=$id startListening failed: ${e.message}", e)
             finish(RecognitionEvent.Error(SttFailure.OTHER, retryable = true))
         }
         awaitClose {
@@ -382,7 +392,9 @@ class AndroidSttEngine(
         Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale.toLanguageTag())
-            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            if (SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            }
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, if (confirmation) 2 else 3)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             if (!confirmation && replyHints == null) {

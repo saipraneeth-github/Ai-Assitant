@@ -8,8 +8,15 @@ import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
+import android.app.NotificationManager
 import android.media.AudioManager
+import android.os.BatteryManager
 import android.os.Build
+import android.os.Environment
+import android.os.StatFs
+import android.provider.MediaStore
+import android.provider.Settings
+import android.text.format.Formatter
 import com.example.myassistant.core.AnswerOrigin
 import com.example.myassistant.core.AssistantResponse
 import com.example.myassistant.core.Confirm
@@ -53,6 +60,19 @@ class DeviceSkill(private val llm: LlmEngine? = null) : Skill {
             DeviceAction.VOLUME_MUTE -> adjustVolume(context, AudioManager.ADJUST_MUTE, "Media volume muted.")
             DeviceAction.VOLUME_UNMUTE -> adjustVolume(context, AudioManager.ADJUST_UNMUTE, "Media volume unmuted.")
             DeviceAction.VOLUME_MAX -> maxVolume(context)
+            DeviceAction.BATTERY_STATUS -> batteryStatus(context)
+            DeviceAction.STORAGE_STATUS -> storageStatus(context)
+            DeviceAction.RINGER_SILENT -> setRingerMode(context, AudioManager.RINGER_MODE_SILENT, "Phone set to silent.")
+            DeviceAction.RINGER_VIBRATE -> setRingerMode(context, AudioManager.RINGER_MODE_VIBRATE, "Phone set to vibrate.")
+            DeviceAction.RINGER_NORMAL -> setRingerMode(context, AudioManager.RINGER_MODE_NORMAL, "Ringer set to normal.")
+            DeviceAction.DND_ON -> setDnd(context, enable = true)
+            DeviceAction.DND_OFF -> setDnd(context, enable = false)
+            DeviceAction.BRIGHTNESS_MAX -> setBrightness(context, 255, "Brightness set to maximum.")
+            DeviceAction.BRIGHTNESS_LOW -> setBrightness(context, 38, "Screen dimmed.")
+            DeviceAction.SETTINGS_WIFI -> openSystemSettings(context, Settings.ACTION_WIFI_SETTINGS, "Opening Wi-Fi settings.")
+            DeviceAction.SETTINGS_BLUETOOTH -> openSystemSettings(context, Settings.ACTION_BLUETOOTH_SETTINGS, "Opening Bluetooth settings.")
+            DeviceAction.SETTINGS_HOTSPOT -> openSystemSettings(context, Settings.ACTION_WIRELESS_SETTINGS, "Opening hotspot and network settings.")
+            DeviceAction.OPEN_CAMERA -> openCamera(context)
             DeviceAction.OPEN_APP -> openApp(context, match.slots.getValue("appName"))
         }
     }
@@ -87,6 +107,91 @@ class DeviceSkill(private val llm: LlmEngine? = null) : Skill {
             ?: return AssistantResponse(Spoken.failed("change the media volume"))
         audio.setStreamVolume(AudioManager.STREAM_MUSIC, audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC), 0)
         return AssistantResponse("Volume at maximum.")
+    }
+
+    private fun batteryStatus(context: Context): AssistantResponse {
+        val bm = context.getSystemService(BatteryManager::class.java)
+            ?: return AssistantResponse("Battery information is unavailable.")
+        val level = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        val charging = bm.isCharging
+        val suffix = if (charging) " and charging" else ""
+        return AssistantResponse("Battery is at $level%$suffix.", origin = AnswerOrigin.LOCAL)
+    }
+
+    private fun storageStatus(context: Context): AssistantResponse {
+        val stat = StatFs(Environment.getDataDirectory().path)
+        val free = Formatter.formatFileSize(context, stat.availableBytes)
+        val total = Formatter.formatFileSize(context, stat.totalBytes)
+        return AssistantResponse("$free free out of $total total storage.", origin = AnswerOrigin.LOCAL)
+    }
+
+    private fun setRingerMode(context: Context, mode: Int, success: String): AssistantResponse {
+        val audio = context.getSystemService(AudioManager::class.java)
+            ?: return AssistantResponse(Spoken.failed("change the ringer mode"))
+        return try {
+            audio.ringerMode = mode
+            AssistantResponse(success, origin = AnswerOrigin.LOCAL)
+        } catch (_: SecurityException) {
+            openSystemSettings(context, Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS, "Grant Do Not Disturb access to change ringer mode.")
+        }
+    }
+
+    private fun setDnd(context: Context, enable: Boolean): AssistantResponse {
+        val nm = context.getSystemService(NotificationManager::class.java)
+            ?: return AssistantResponse("Do Not Disturb control is unavailable.")
+        if (!nm.isNotificationPolicyAccessGranted) {
+            return openSystemSettings(
+                context,
+                Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS,
+                "Grant Do Not Disturb access in Settings first.",
+            )
+        }
+        return try {
+            nm.setInterruptionFilter(
+                if (enable) NotificationManager.INTERRUPTION_FILTER_PRIORITY
+                else NotificationManager.INTERRUPTION_FILTER_ALL,
+            )
+            AssistantResponse(if (enable) "Do Not Disturb turned on." else "Do Not Disturb turned off.", origin = AnswerOrigin.LOCAL)
+        } catch (_: SecurityException) {
+            AssistantResponse(Spoken.failed("change Do Not Disturb"))
+        }
+    }
+
+    private fun setBrightness(context: Context, value: Int, success: String): AssistantResponse {
+        if (!Settings.System.canWrite(context)) {
+            return openSystemSettings(
+                context,
+                Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                "Allow Modify System Settings to adjust screen brightness.",
+            )
+        }
+        return try {
+            Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL)
+            Settings.System.putInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, value.coerceIn(10, 255))
+            AssistantResponse(success, origin = AnswerOrigin.LOCAL)
+        } catch (_: Exception) {
+            AssistantResponse(Spoken.failed("change screen brightness"))
+        }
+    }
+
+    private fun openSystemSettings(context: Context, action: String, message: String): AssistantResponse {
+        return try {
+            val intent = Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            AssistantResponse(message, origin = AnswerOrigin.LOCAL)
+        } catch (_: ActivityNotFoundException) {
+            AssistantResponse(Spoken.failed("open settings"))
+        }
+    }
+
+    private fun openCamera(context: Context): AssistantResponse {
+        return try {
+            val intent = Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            AssistantResponse("Opening camera.", origin = AnswerOrigin.LOCAL)
+        } catch (_: ActivityNotFoundException) {
+            AssistantResponse("I couldn't open the camera.")
+        }
     }
 
     private data class InstalledApp(

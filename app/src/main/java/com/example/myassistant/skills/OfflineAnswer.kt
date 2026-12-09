@@ -1,5 +1,6 @@
 package com.example.myassistant.skills
 
+import android.util.Log
 import com.example.myassistant.core.AnswerOrigin
 import com.example.myassistant.core.AssistantResponse
 import com.example.myassistant.core.LlmEngine
@@ -65,7 +66,6 @@ internal class OfflineAnswer(
         if (question.raw.length > 1_200) return AssistantResponse("Try a shorter question.")
         val hasHistory = recent.isNotEmpty()
         val need = KnowledgeNeed.detect(question.text, hasHistory = hasHistory)
-        if (need == KnowledgeNeed.LIVE && lookupsEnabled()) return lookup(ctx, question)
 
         val name = runCatching { assistantName().trim() }.getOrDefault("").ifEmpty { "MyAssistant" }
         val memories = runCatching { personalMemories() }.getOrDefault(emptyList()).takeLast(12)
@@ -74,14 +74,19 @@ internal class OfflineAnswer(
         val personalContext = runCatching { retrievePersonalContext(question.raw) }.getOrDefault(emptyList())
         val nowStamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("EEEE, MMM d, yyyy HH:mm"))
 
+        // STAGE 2: Always consult the AI model first (no pre-AI web bypass).
         val prompt = buildDialoguePrompt(name, nowStamp, city, memories, reminders, personalContext, question.raw)
+        Log.i(TAG, "ai_stage=invoke modelLoaded=${llm.isLoaded} queryLen=${question.raw.length}")
         val result = try {
             if (!llm.isLoaded) {
                 val loaded = withTimeoutOrNull(45_000L) {
                     llm.load()
                     true
                 }
-                if (loaded != true) return AssistantResponse("The local model took too long to load. Try again.")
+                if (loaded != true) {
+                    Log.w(TAG, "ai_stage=load_timeout -> stage=3_web_fallback")
+                    return fallbackToWeb(ctx, question, "The local model took too long to load. Try again.")
+                }
             }
             withTimeoutOrNull(45_000) {
                 val buffer = StringBuilder()
@@ -97,26 +102,36 @@ internal class OfflineAnswer(
                 }
                 buffer.toString().trim()
             }
-        } catch (_: LlmException) {
-            return AssistantResponse("The local model is unavailable right now. You can still use device commands.")
+        } catch (e: LlmException) {
+            Log.w(TAG, "ai_stage=llm_exception msg=${e.message} -> stage=3_web_fallback")
+            return fallbackToWeb(ctx, question, "The local model is unavailable right now. You can still use device commands.")
         } finally {
             onStreamUpdate("")
         }
 
-        if (result == null) return AssistantResponse("The local model took too long. Try a shorter question.")
-
-        if (result.isBlank() || result.equals("NEED_WEB", ignoreCase = true) ||
-            result.startsWith("SEARCH:", ignoreCase = true)
-        ) {
-            return if (lookupsEnabled()) lookup(ctx, question)
-            else AssistantResponse("I couldn't answer that offline. Web lookups are turned off.")
+        if (result == null) {
+            Log.w(TAG, "ai_stage=gen_timeout -> stage=3_web_fallback")
+            return fallbackToWeb(ctx, question, "The local model took too long. Try a shorter question.")
         }
 
         val cleaned = cleanOutput(result)
+        val aiCannotAnswer = result.isBlank() ||
+            result.equals("NEED_WEB", ignoreCase = true) ||
+            result.startsWith("SEARCH:", ignoreCase = true) ||
+            (!capabilityQuestion.containsMatchIn(question.text) && capabilityBoilerplate.containsMatchIn(cleaned)) ||
+            (hedged.containsMatchIn(cleaned) && cleaned.length < 180)
+
+        // STAGE 3: Delegate to Web Search ONLY when the AI reports it lacks data or cannot answer.
+        if (aiCannotAnswer) {
+            Log.i(TAG, "ai_stage=unable_to_answer -> stage=3_web_fallback")
+            return fallbackToWeb(ctx, question, "I couldn't answer that offline. Web lookups are turned off.")
+        }
+
         val query = if ((need == KnowledgeNeed.CHECK || hedged.containsMatchIn(cleaned)) && lookupsEnabled()) {
             WebQueryParser.lookupText(question.raw).takeIf { it.length in 1..400 }
         } else null
 
+        Log.i(TAG, "ai_stage=answered_locally chars=${cleaned.length}")
         val spoken = if (question.text.contains("in detail")) cleaned.take(1_800) else brief(cleaned).take(1_800)
         if (cleaned.isNotBlank()) {
             currentCoroutineContext().ensureActive()
@@ -125,6 +140,12 @@ internal class OfflineAnswer(
         }
         return AssistantResponse(spoken, display = cleaned, lookupSuggestion = query, origin = AnswerOrigin.GEMMA)
     }
+
+    private suspend fun fallbackToWeb(
+        ctx: SkillContext,
+        question: Utterance,
+        offlineMessage: String,
+    ): AssistantResponse = if (lookupsEnabled()) lookup(ctx, question) else AssistantResponse(offlineMessage)
 
     private fun buildDialoguePrompt(
         name: String,
@@ -140,8 +161,8 @@ internal class OfflineAnswer(
         appendLine("1. Answer directly and decisively in 2-3 crisp spoken-friendly sentences (unless asked 'in detail'). NEVER stall or ask follow-up permission/clarifying questions like 'Would you like me to review it?' or 'Shall I check?'.")
         appendLine("2. Never repeat your greeting or self-introduction unless the user explicitly asks who you are.")
         appendLine("3. Use User memory, Upcoming reminders, and Conversation History below to resolve references ('it', 'that', 'the car', 'commute', 'home', 'work').")
-        appendLine("4. If asked what you can help with daily or while driving, name real local capabilities: hands-free calls/WhatsApp/SMS drafts, commute & driving mode, saved home/work navigation, reminders, calendar, shopping lists, daily briefings, and custom phrase shortcuts.")
-        appendLine("5. If the question needs live web data (news, current prices, traffic, weather, fuel rates, or recent events), reply with ONLY one line: NEED_WEB")
+        appendLine("4. Only describe your local capabilities if the user explicitly asks what you can do. Otherwise NEVER list your features or ask 'What task should I handle?'.")
+        appendLine("5. If you lack the data, or the question needs recent/current facts (2025/2026), live prices, news, or anything you cannot answer with certainty, reply with ONLY one line: NEED_WEB")
         appendLine("6. Output clean plain text only—no Markdown stars (**), no JSON, no internal metadata.")
         appendLine("Context: Today is $nowStamp." + if (city.isNotEmpty()) " User's city: $city." else "")
         if (memories.isNotEmpty()) {
@@ -181,7 +202,16 @@ internal class OfflineAnswer(
     }
 
     private companion object {
+        const val TAG = "OfflineAnswer"
         const val MAX_CONTEXT_TURNS = 14
+        val capabilityQuestion = Regex(
+            """\b(?:what can you do|what do you do|your capabilities|how can you help|what features|what tasks? can you)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+        val capabilityBoilerplate = Regex(
+            """\b(?:i can (?:check your calendar|set reminders|manage your (?:commute|shopping list)|handle calls)|what task should i handle|which task should i handle|what would you like to do next)\b""",
+            RegexOption.IGNORE_CASE,
+        )
         val hedged = Regex(
             """^\s*(?:i['’]m not (?:sure|certain)|i (?:am not (?:sure|certain)|don['’]t know)|as of my (?:last )?(?:knowledge|training))\b""",
             RegexOption.IGNORE_CASE,

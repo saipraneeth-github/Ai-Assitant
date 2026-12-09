@@ -159,7 +159,8 @@ class AudioCaptureManager(private val context: Context) {
                     "AudioRecord failed to initialize (state=${recorder.state})"
                 }
                 if (requestAudioFocus) {
-                    focusRequest = checkNotNull(requestVoiceAudioFocus(audioManager, focusLost)) { "Microphone audio focus denied" }
+                    focusRequest = requestVoiceAudioFocus(audioManager, focusLost)
+                        ?: throw IllegalStateException("Audio focus denied by system (mode=${audioManager.mode})")
                 }
                 val sessionId = recorder.audioSessionId
                 agc = attachAgc(sessionId)

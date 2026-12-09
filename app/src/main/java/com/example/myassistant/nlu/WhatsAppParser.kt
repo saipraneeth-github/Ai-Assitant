@@ -19,7 +19,7 @@ internal object WhatsAppParser {
     )
     private val send = listOf(
         """^(?:send\s+(?:a\s+)?$APP(?:\s+(?:message|text|msg))?|(?:message|text)\s+(?:on\s+)?$APP|$APP\s+(?:message|text|msg))(?:\s+(?:to\s+)?(.+))?$""",
-        """^(?:send\s+(?:a\s+)?(?:message|text|msg)\s+to\s+|(?:message|text)\s+)(.+?)\s+(?:on|in|via)\s+$APP(.*)$""",
+        """^(?:send\s+(?:a\s+)?(?:message|text|msg)\s+to\s+|drop\s+(?:a\s+)?(?:message|text|msg)\s+to\s+|(?:message|text|ping)\s+)(.+?)\s+(?:on|in|via)\s+$APP(.*)$""",
         """^send\s+(.+?)\s+(?:a\s+)?$APP\s+(?:message|text|msg)(.*)$""",
         """^$APP\s+(?:to\s+)?(.+)$""",
     ).map { Regex(it, RegexOption.IGNORE_CASE) }

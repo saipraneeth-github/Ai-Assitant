@@ -332,10 +332,16 @@ class VoiceForegroundService : Service() {
                 }
             }
 
-        internal fun newOfflineRecognizer(context: Context): android.speech.SpeechRecognizer? =
-            if (android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
+        internal fun newOfflineRecognizer(
+            context: Context,
+            allowOnlineFallback: Boolean = false,
+        ): android.speech.SpeechRecognizer? = when {
+            android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(context) ->
                 android.speech.SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-            } else null
+            allowOnlineFallback && android.speech.SpeechRecognizer.isRecognitionAvailable(context) ->
+                android.speech.SpeechRecognizer.createSpeechRecognizer(context)
+            else -> null
+        }
 
     }
 }

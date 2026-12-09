@@ -62,25 +62,51 @@ class SkillRouter(
             return AssistantResponse("Please give me one command at a time.")
         }
         if (useCorrections) corrections?.handle(u) { target -> route(ctx, target, onExecute, false) }?.let { return it }
-        val candidates = skills.mapNotNull { skill -> skill.match(u)?.let { skill to it } }
+        // STAGE 1: On-device deterministic command matching (with fast wake/politeness & STT pre-normalization)
+        val ruleUtterance = normalizeForRules(u)
+        val candidates = skills.mapNotNull { skill ->
+            val direct = skill.match(u)
+            val normalized = if (ruleUtterance.raw != u.raw) skill.match(ruleUtterance) else null
+            val chosen = when {
+                direct != null && normalized != null -> if (normalized.score > direct.score) normalized else direct
+                else -> direct ?: normalized
+            }
+            chosen?.let { skill to it }
+        }
         val best = candidates.maxByOrNull { it.second.score }
-            ?: return fallback(ctx, u, onExecute)
+        if (best == null) {
+            Log.i(TAG, "route stage=1_on_device result=no_match -> stage=2_ai")
+            return fallback(ctx, u, onExecute)
+        }
         val tied = candidates.filter { it.second.score == best.second.score }
         if (tied.size > 1) {
             recordFailure("AMBIGUOUS_RULE")
+            Log.w(TAG, "route stage=1_on_device result=ambiguous skills=${tied.joinToString(",") { it.first.id }}")
             val options = tied.joinToString(" or ") { it.first.id.replace('_', ' ') }
             return AssistantResponse("That could mean $options. Please rephrase the command.")
         }
         if (best.first.id == "web" && best.second.score < 0.7f) {
+            Log.i(TAG, "route stage=1_on_device result=low_score_web -> stage=2_ai")
             return fallback(ctx, u, onExecute)
         }
+        Log.i(TAG, "route stage=1_on_device result=matched skill=${best.first.id} score=${best.second.score}")
         onExecute()
         return best.first.run(ctx, u, best.second)
     }
 
     private suspend fun fallback(ctx: SkillContext, u: Utterance, onExecute: () -> Unit): AssistantResponse {
         onExecute()
-        return localFallback?.invoke(ctx, u) ?: offlineAnswer?.invoke(ctx, u) ?: noMatch(ctx, u)
+        // STAGE 2A: AI-assisted local tool extraction
+        val toolMatch = localFallback?.invoke(ctx, u)
+        if (toolMatch != null) {
+            Log.i(TAG, "route stage=2a_local_tool_ai result=matched origin=${toolMatch.origin}")
+            return toolMatch
+        }
+        // STAGE 2B -> STAGE 3: Conversational AI model; delegates to Web ONLY if AI cannot answer
+        Log.i(TAG, "route stage=2b_ai_answer start")
+        return offlineAnswer?.invoke(ctx, u)?.also { res ->
+            Log.i(TAG, "route stage=2b_3_completed finalOrigin=${res.origin}")
+        } ?: noMatch(ctx, u)
     }
 
     private fun describe(permission: String) = when (permission) {
@@ -93,6 +119,23 @@ class SkillRouter(
     }
 
     private companion object {
+        const val TAG = "SkillRouter"
+        val wakePolitePrefix = Regex(
+            """^(?:(?:hey|ok|okay)\s+(?:jarvis|jarivs|echo|assistant|myassistant)\s*[,:-]?\s*|(?:jarvis|jarivs)\s*[,:-]\s*|(?:please|can you|could you|would you|just)\s+)+""",
+            RegexOption.IGNORE_CASE,
+        )
+        val sttWhatsApp = Regex("""\b(?:what'?s\s+up|watsapp|whats\s+app)\b""", RegexOption.IGNORE_CASE)
+        val sttWhatAre = Regex("""^water\s+the\b""", RegexOption.IGNORE_CASE)
+
+        fun normalizeForRules(u: Utterance): Utterance {
+            val cleaned = u.raw.trim()
+                .replace(wakePolitePrefix, "")
+                .replace(sttWhatsApp, "whatsapp")
+                .replace(sttWhatAre, "what are the")
+                .trim()
+            return if (cleaned.isEmpty() || cleaned == u.raw) u else Utterance(cleaned, u.origin)
+        }
+
         val promptOverride = Regex("""\b(?:ignore (?:the |all |your )?(?:previous |prior )?instructions|output json|emit json|system prompt)\b""")
         val multipleCommands = Regex("""\b(?:and then|then) (?:set|start|remind|text|call|send|delete|open|search|add|play)\b""")
     }

@@ -293,7 +293,7 @@ class UnifiedSpeechEngine(
                 latencyMs = SystemClock.elapsedRealtime() - startedAt,
             )
         } catch (e: Exception) {
-            Log.w(TAG, "listenWithConfig failed (${e.javaClass.simpleName})")
+            Log.e(TAG, "listenWithConfig failed: ${e.message}", e)
             return SpeechTurnResult(
                 sttResult = SttResult.Failure(SttFailure.OTHER),
                 tier = _activeTier.value,

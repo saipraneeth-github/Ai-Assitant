@@ -94,12 +94,13 @@ class EmergencyAndroidSttFallback(
         }
 
         val rec = try {
-            VoiceForegroundService.newOfflineRecognizer(context)
-        } catch (_: SecurityException) {
+            VoiceForegroundService.newOfflineRecognizer(context, allowOnlineFallback = true)
+        } catch (e: SecurityException) {
+            Log.e(TAG, "tier3 permission denied", e)
             finish(RecognitionEvent.Error(SttFailure.NO_PERMISSION))
             return@callbackFlow
         } catch (e: RuntimeException) {
-            Log.w(TAG, "emergency recognizer creation failed (${e.javaClass.simpleName})")
+            Log.e(TAG, "tier3 recognizer creation failed: ${e.message}", e)
             finish(RecognitionEvent.Error(SttFailure.OTHER, retryable = true))
             return@callbackFlow
         }
@@ -163,10 +164,11 @@ class EmergencyAndroidSttFallback(
         try {
             rec.setRecognitionListener(listener)
             rec.startListening(buildIntent(confirmation, locale, keyterms))
-        } catch (_: SecurityException) {
+        } catch (e: SecurityException) {
+            Log.e(TAG, "tier3 startListening permission denied", e)
             finish(RecognitionEvent.Error(SttFailure.NO_PERMISSION))
         } catch (e: RuntimeException) {
-            Log.w(TAG, "tier3=start_failed (${e.javaClass.simpleName})")
+            Log.e(TAG, "tier3 startListening failed: ${e.message}", e)
             finish(RecognitionEvent.Error(SttFailure.OTHER, retryable = true))
         }
 
@@ -180,7 +182,9 @@ class EmergencyAndroidSttFallback(
         Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale.toLanguageTag())
-            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            if (SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+            }
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, if (confirmation) 2 else 3)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, !confirmation)
             if (Build.VERSION.SDK_INT >= 33) {

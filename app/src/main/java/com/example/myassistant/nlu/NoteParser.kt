@@ -7,9 +7,9 @@ data class NoteCommand(val op: Op, val text: String = "") {
 
 /** Pure parser for note phrases (no Android types). See docs/SPEC_INTENTS.md. */
 object NoteParser {
-    private val readPattern = Regex("""^(read|show|list)\s+(my\s+)?notes?$""")
+    private val readPattern = Regex("""^(?:(read|show|list)\s+(my\s+)?notes?|what\s+was\s+my\s+last\s+note)$""")
     private val deleteLastPattern = Regex("""^delete\s+(my\s+)?last\s+note$""")
-    private val addPattern = Regex("""^(note|take a note|make a note|write a note)\s+(.+)$""")
+    private val addPattern = Regex("""^(note|take a note|make a note|write a note|save a note|jot down|write down)\s+(.+)$""")
 
     fun parse(text: String): NoteCommand? {
         val t = text.trim()

@@ -652,12 +652,29 @@ private fun AssistantHomeContent(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (transcript.isNotEmpty() && canStartCommand && undoBanner == null) {
-                        TextButton(onClick = { showShortcuts = !showShortcuts }) {
-                            Text(if (showShortcuts) "Hide shortcuts" else "Shortcuts")
+                    if (canStartCommand && undoBanner == null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Quick actions · On-device",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                            if (transcript.isNotEmpty()) {
+                                TextButton(
+                                    onClick = { showShortcuts = !showShortcuts },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                ) {
+                                    Text(
+                                        text = if (showShortcuts) "Hide" else "Show all",
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
+                            }
                         }
-                    }
-                    if ((transcript.isEmpty() || showShortcuts) && canStartCommand && undoBanner == null) {
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             contentPadding = PaddingValues(horizontal = 2.dp),
@@ -679,16 +696,53 @@ private fun AssistantHomeContent(
                             item {
                                 FilterChip(
                                     selected = false,
-                                    onClick = { onText("good night") },
-                                    label = { Text("Goodnight", style = MaterialTheme.typography.labelMedium) },
+                                    onClick = { onText("battery level") },
+                                    label = { Text("Battery", style = MaterialTheme.typography.labelMedium) },
                                 )
                             }
                             item {
                                 FilterChip(
                                     selected = false,
-                                    onClick = onOpenIrRemote,
-                                    label = { Text("IR Lab", style = MaterialTheme.typography.labelMedium) },
+                                    onClick = { onText("turn on do not disturb") },
+                                    label = { Text("DND", style = MaterialTheme.typography.labelMedium) },
                                 )
+                            }
+                            if (transcript.isEmpty() || showShortcuts) {
+                                item {
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { onText("start stopwatch") },
+                                        label = { Text("Stopwatch", style = MaterialTheme.typography.labelMedium) },
+                                    )
+                                }
+                                item {
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { onText("where did i park") },
+                                        label = { Text("Parked?", style = MaterialTheme.typography.labelMedium) },
+                                    )
+                                }
+                                item {
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { onText("silent mode") },
+                                        label = { Text("Silent", style = MaterialTheme.typography.labelMedium) },
+                                    )
+                                }
+                                item {
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { onText("good night") },
+                                        label = { Text("Goodnight", style = MaterialTheme.typography.labelMedium) },
+                                    )
+                                }
+                                item {
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = onOpenIrRemote,
+                                        label = { Text("IR Lab", style = MaterialTheme.typography.labelMedium) },
+                                    )
+                                }
                             }
                         }
                     }

@@ -32,7 +32,9 @@ class OfflineAnswerTest {
             override fun unload() = Unit
             override fun generateStream(prompt: String, maxTokens: Int): Flow<String> {
                 if (prompt.startsWith("Classify the direct user")) return flowOf("""{"intent":"none"}""")
-                prompts += JSONObject(prompt.substringAfterLast('\n'))
+                val payload = JSONObject(prompt.substringAfterLast('\n'))
+                if (payload.getString("current") == "What is the current exchange rate?") return flowOf("NEED_WEB")
+                prompts += payload
                 return flowOf("Local answer ${prompts.size}.")
             }
         }
@@ -156,7 +158,7 @@ class OfflineAnswerTest {
 
     @Test
     fun time_sensitive_and_uncertain_questions_require_confirmation() = runTest {
-        for ((input, usesModel) in listOf("What is the current exchange rate?" to false, "What is this obscure term?" to true)) {
+        for ((input, usesModel) in listOf("What is the current exchange rate?" to true, "What is this obscure term?" to true)) {
             val model = FakeLlmEngine(listOf("NEED_WEB"))
             var lookups = 0
             val local = OfflineAnswer(model, lookup = { _, _ ->
@@ -228,8 +230,58 @@ class OfflineAnswerTest {
         val hedged = FakeLlmEngine(listOf("I'm not sure about this."))
         val off = OfflineAnswer(hedged, lookupsEnabled = { false }, lookup = { _, _ -> error("Unexpected lookup") })
         assertNull(off.answer(stubContext, question).lookupSuggestion)
-        val on = OfflineAnswer(hedged, lookup = { _, _ -> error("Unexpected lookup") })
-        assertEquals("why the bridge has that name", on.answer(stubContext, Utterance("Tell me about why the bridge has that name")).lookupSuggestion)
+        var fallbackCalls = 0
+        val on = OfflineAnswer(hedged, lookup = { _, _ ->
+            fallbackCalls++
+            AssistantResponse("Web fallback answer.")
+        })
+        assertEquals("Web fallback answer.", on.answer(stubContext, Utterance("Tell me about why the bridge has that name")).spoken)
+        assertEquals(1, fallbackCalls)
+    }
+
+    @Test
+    fun strict_routing_order_runs_on_device_then_ai_then_web_only_on_ai_fallback() = runTest {
+        val responses = ArrayDeque(
+            listOf(
+                "Photosynthesis converts sunlight into chemical energy.",
+                "I can check your calendar, set reminders, or manage your shopping list right now. What task should I handle for you?",
+            ),
+        )
+        var loads = 0
+        val model = object : LlmEngine {
+            override var isLoaded = false
+            override suspend fun load() {
+                if (!isLoaded) {
+                    isLoaded = true
+                    loads++
+                }
+            }
+            override fun unload() { isLoaded = false }
+            override fun generateStream(prompt: String, maxTokens: Int): Flow<String> = flowOf(responses.removeFirst())
+        }
+        var webCalls = 0
+        val local = OfflineAnswer(model, lookup = { _, _ ->
+            webCalls++
+            AssistantResponse("Web search result.")
+        })
+        val router = SkillRouter(listOf(CalculatorSkill()), offlineAnswer = local::answer)
+
+        // Stage 1: On-device match (never invokes AI or Web)
+        val calcReply = router.handle(stubContext, Utterance("What is 2 + 2?"))
+        assertTrue(calcReply.spoken.endsWith(" is 4."))
+        assertEquals(0, loads)
+        assertEquals(0, webCalls)
+
+        // Stage 2: AI answers directly (never invokes Web)
+        val aiReply = router.handle(stubContext, Utterance("Explain photosynthesis"))
+        assertEquals("Photosynthesis converts sunlight into chemical energy.", aiReply.spoken)
+        assertEquals(1, loads)
+        assertEquals(0, webCalls)
+
+        // Stage 3: AI outputs capability boilerplate -> falls back to Web
+        val webReply = router.handle(stubContext, Utterance("What are the most purchased items in 2025?"))
+        assertEquals("Web search result.", webReply.spoken)
+        assertEquals(1, webCalls)
     }
 
     private class WebMatch : Skill {

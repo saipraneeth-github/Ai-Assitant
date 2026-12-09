@@ -72,18 +72,48 @@ internal class WebSkill(
             return AssistantResponse("Try a shorter search query.")
         }
         unavailable(query)?.let { return it }
-        val provider = if (wikiOnly) wikipedia else providers().firstOrNull()
-        if (provider == null) return offerBrowser(ctx, query)
+        val available = if (wikiOnly) listOfNotNull(wikipedia) else providers()
+        val provider = available.firstOrNull() ?: return offerBrowser(ctx, query)
+        val confirm = requireConfirmation()
 
         val execute: suspend () -> AssistantResponse = {
-            if (!provider.allowed()) {
-                AssistantResponse("That search provider is disabled. Try again.")
+            if (confirm) {
+                if (!provider.allowed()) {
+                    AssistantResponse("That search provider is disabled. Try again.")
+                } else {
+                    val result = provider.search(query)
+                    if (result != null) {
+                        cache.put(query, result)
+                        if (!wikiOnly) privateSynthesis?.invoke(query, result) ?: toResponse(result)
+                        else toResponse(result)
+                    } else if (wikiOnly) {
+                        AssistantResponse("Wikipedia didn't return a readable result. Try the topic's full name.")
+                    } else {
+                        AssistantResponse(
+                            spoken = "I couldn't get results from ${provider.name}. Open Google Search in your browser?",
+                            display = browserDisclosure(query),
+                            pending = browserConfirmation(ctx, query),
+                        )
+                    }
+                }
             } else {
-                val result = provider.search(query)
-                if (result != null) {
-                    cache.put(query, result)
-                    if (!wikiOnly) privateSynthesis?.invoke(query, result) ?: toResponse(result)
-                    else toResponse(result)
+                var matchedResult: SearchResult? = null
+                var anyAllowed = false
+                for (candidate in available) {
+                    if (!candidate.allowed()) continue
+                    anyAllowed = true
+                    val result = candidate.search(query)
+                    if (result != null) {
+                        matchedResult = result
+                        break
+                    }
+                }
+                if (matchedResult != null) {
+                    cache.put(query, matchedResult)
+                    if (!wikiOnly) privateSynthesis?.invoke(query, matchedResult) ?: toResponse(matchedResult)
+                    else toResponse(matchedResult)
+                } else if (!anyAllowed) {
+                    AssistantResponse("That search provider is disabled. Try again.")
                 } else if (wikiOnly) {
                     AssistantResponse("Wikipedia didn't return a readable result. Try the topic's full name.")
                 } else {
@@ -96,7 +126,7 @@ internal class WebSkill(
             }
         }
 
-        return if (requireConfirmation()) approve(provider.name, query, execute) else execute()
+        return if (confirm) approve(provider.name, query, execute) else execute()
     }
 
     private suspend fun offerPage(raw: String): AssistantResponse {
