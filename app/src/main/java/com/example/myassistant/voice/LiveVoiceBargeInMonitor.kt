@@ -46,10 +46,10 @@ class BargeInDetector(
     }
 
     companion object {
-        const val DEFAULT_SPEECH_PROB_THRESHOLD = 0.72f
-        const val DEFAULT_MIN_RMS = 0.14f
-        const val DEFAULT_CONSECUTIVE_FRAMES = 5
-        const val DEFAULT_WARMUP_FRAMES = 10
+        const val DEFAULT_SPEECH_PROB_THRESHOLD = 0.78f
+        const val DEFAULT_MIN_RMS = 0.22f
+        const val DEFAULT_CONSECUTIVE_FRAMES = 6
+        const val DEFAULT_WARMUP_FRAMES = 14
 
         /** Stricter profile when hardware AcousticEchoCanceler is unavailable. */
         fun withoutAec(): BargeInDetector = BargeInDetector(

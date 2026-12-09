@@ -170,11 +170,12 @@ internal fun moonshineTokenLimit(samples: Int, maximum: Int): Int =
  */
 internal fun normalizeMoonshineWaveform(samples: FloatArray): FloatArray? {
     val peak = samples.maxOfOrNull { abs(it) } ?: return null
-    if (peak == 0f) return null
+    if (peak < 0.012f) return null
     var sumSq = 0.0
     for (s in samples) sumSq += (s * s).toDouble()
     val rms = kotlin.math.sqrt(sumSq / samples.size).toFloat()
-    val gain = maxOf(0.25f / peak, if (rms > 1e-4f) 0.06f / rms else 1f).coerceIn(1f, 8f)
+    if (rms < 0.0035f) return null
+    val gain = maxOf(0.22f / peak, 0.055f / rms).coerceIn(1f, 4.5f)
     val waveform = FloatArray(maxOf(samples.size, 8_000))
     for (i in samples.indices) {
         waveform[i] = (samples[i] * gain).coerceIn(-0.98f, 0.98f)

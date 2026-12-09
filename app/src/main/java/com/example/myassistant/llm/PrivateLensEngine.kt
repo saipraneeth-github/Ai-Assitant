@@ -79,8 +79,9 @@ class PrivateLensEngine(
             val prepared = prepareImageForVision(imageFile)
                 ?: return@withContext LensResult.Error("Couldn't decode that image.")
             try {
-                // Keep only one LiteRT-LM native engine resident in RAM at a time.
-                if (modelManager.llm.isLoaded) modelManager.llm.unload()
+                // Await full native teardown of the text engine before opening the vision engine
+                // so LiteRT-LM never collides on native cacheDir locks or RAM (prevents INTERNAL error).
+                modelManager.unloadAndAwait()
                 runVisionInference(
                     modelFile = modelFile,
                     imageFile = prepared,
@@ -155,49 +156,66 @@ class PrivateLensEngine(
         prompt: String,
         sourceTitle: String,
         mode: LensMode,
-    ): LensResult {
-        var engine: Engine? = null
-        return try {
-            Engine.setNativeMinLogSeverity(LogSeverity.ERROR)
-            val config = EngineConfig(
-                modelPath = modelFile.absolutePath,
-                backend = Backend.CPU(),
-                maxNumTokens = 512,
-                cacheDir = cacheDir.absolutePath,
-                visionBackend = Backend.CPU(),
-            )
-            val created = Engine(config)
-            created.initialize()
-            engine = created
-            val reply = withTimeoutOrNull(VISION_TIMEOUT_MS) {
-                created.createConversation(ConversationConfig()).use { conversation ->
-                    conversation.sendMessage(
-                        Contents.of(
-                            Content.ImageFile(imageFile.absolutePath),
-                            Content.Text(prompt),
-                        ),
-                    ).toString().trim()
-                }
-            }
-            when {
-                reply == null -> LensResult.Error("On-device vision timed out. Try a simpler question or smaller image.")
-                reply.isBlank() -> LensResult.Error("The local model returned an empty vision response.")
-                else -> LensResult.Ok(
-                    answer = reply,
-                    extractedContext = reply,
-                    mode = mode,
-                    sourceTitle = sourceTitle,
+    ): LensResult = LiteRtLlmEngine.withNativeLifecycleLock {
+        val rtCacheDir = File(cacheDir, LENS_RT_CACHE_DIR).apply { mkdirs() }
+        val attempts = listOf(
+            Backend.CPU() to 2048,
+            Backend.GPU() to 2048,
+            Backend.CPU() to 1024,
+        )
+        var lastError: Throwable? = null
+        for ((visionBackend, maxTokens) in attempts) {
+            var engine: Engine? = null
+            try {
+                Engine.setNativeMinLogSeverity(LogSeverity.ERROR)
+                val config = EngineConfig(
+                    modelPath = modelFile.absolutePath,
+                    backend = Backend.CPU(),
+                    maxNumTokens = maxTokens,
+                    cacheDir = rtCacheDir.absolutePath,
+                    visionBackend = visionBackend,
                 )
+                val created = Engine(config)
+                created.initialize()
+                engine = created
+                val reply = withTimeoutOrNull(VISION_TIMEOUT_MS) {
+                    created.createConversation(ConversationConfig(automaticToolCalling = false)).use { conversation ->
+                        conversation.sendMessage(
+                            Contents.of(
+                                Content.ImageFile(imageFile.absolutePath),
+                                Content.Text(prompt),
+                            ),
+                        ).toString().trim()
+                    }
+                }
+                return@withNativeLifecycleLock when {
+                    reply == null -> LensResult.Error("On-device vision timed out. Try a simpler question or smaller image.")
+                    reply.isBlank() -> LensResult.Error("The local model returned an empty vision response.")
+                    else -> LensResult.Ok(
+                        answer = reply,
+                        extractedContext = reply,
+                        mode = mode,
+                        sourceTitle = sourceTitle,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: OutOfMemoryError) {
+                return@withNativeLifecycleLock LensResult.Error(
+                    "Not enough free RAM for on-device vision right now. Close background apps and try again.",
+                )
+            } catch (e: Throwable) {
+                lastError = e
+                Log.w(TAG, "Vision attempt failed (backend=$visionBackend, tokens=$maxTokens): ${e.message}")
+                if (GateL.classifyError(e.message) == GateLOutcome.REJECTED_UNSUPPORTED) {
+                    return@withNativeLifecycleLock classifyLensFailure(e.message)
+                }
+            } finally {
+                runCatching { engine?.close() }
+                Engine.setNativeMinLogSeverity(LogSeverity.INFINITY)
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: OutOfMemoryError) {
-            LensResult.Error("Not enough free RAM for on-device vision right now. Close background apps and try again.")
-        } catch (e: Throwable) {
-            classifyLensFailure(e.message)
-        } finally {
-            runCatching { engine?.close() }
         }
+        classifyLensFailure(lastError?.message)
     }
 
     private fun prepareImageForVision(source: File): File? {
@@ -214,14 +232,21 @@ class PrivateLensEngine(
             } else {
                 decoded
             }
+            // Flatten onto an opaque white RGB canvas and save as JPEG so 3-channel vision
+            // preprocessors never reject 4-channel RGBA PNGs with an INTERNAL error.
+            val rgbBitmap = Bitmap.createBitmap(finalBitmap.width, finalBitmap.height, Bitmap.Config.ARGB_8888)
             val dir = File(cacheDir, LENS_CACHE_DIR).apply { mkdirs() }
-            val outFile = File(dir, "lens_${System.currentTimeMillis()}.png")
+            val outFile = File(dir, "lens_${System.currentTimeMillis()}.jpg")
             try {
+                val canvas = Canvas(rgbBitmap)
+                canvas.drawColor(Color.WHITE)
+                canvas.drawBitmap(finalBitmap, 0f, 0f, null)
                 FileOutputStream(outFile).use { out ->
-                    finalBitmap.compress(Bitmap.CompressFormat.PNG, 92, out)
+                    rgbBitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
                 }
             } finally {
                 finalBitmap.recycle()
+                rgbBitmap.recycle()
             }
             outFile
         } catch (e: Exception) {
@@ -242,9 +267,9 @@ class PrivateLensEngine(
                             Canvas(bitmap).drawColor(Color.WHITE)
                             page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                             val dir = File(cacheDir, LENS_CACHE_DIR).apply { mkdirs() }
-                            val outFile = File(dir, "pdf_page0_${System.currentTimeMillis()}.png")
+                            val outFile = File(dir, "pdf_page0_${System.currentTimeMillis()}.jpg")
                             FileOutputStream(outFile).use { out ->
-                                bitmap.compress(Bitmap.CompressFormat.PNG, 92, out)
+                                bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
                             }
                             outFile
                         } finally {
@@ -262,7 +287,8 @@ class PrivateLensEngine(
     companion object {
         private const val TAG = "PrivateLensEngine"
         private const val LENS_CACHE_DIR = "private_lens"
-        private const val MAX_VISION_EDGE_PX = 768
+        private const val LENS_RT_CACHE_DIR = "private_lens_rt"
+        private const val MAX_VISION_EDGE_PX = 512
         private const val VISION_TIMEOUT_MS = 45_000L
 
         const val DEFAULT_IMAGE_PROMPT =

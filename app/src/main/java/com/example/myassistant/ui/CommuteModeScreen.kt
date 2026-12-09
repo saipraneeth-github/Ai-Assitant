@@ -51,6 +51,7 @@ internal fun CommuteModeScreen(
     val liveTranscript by viewModel.liveTranscript.collectAsState()
     val transcript by viewModel.transcript.collectAsState()
     val voiceLevel by viewModel.voiceLevel.collectAsState()
+    val streamingResponse by viewModel.streamingResponse.collectAsState()
     val approval by viewModel.approval.collectAsState()
     val colors = MaterialTheme.colorScheme
 
@@ -81,28 +82,44 @@ internal fun CommuteModeScreen(
             Column {
                 Text("Commute", style = MaterialTheme.typography.headlineSmall, color = Color.White)
                 Text(
-                    text = when (state) {
-                        AssistantState.IDLE -> "Tap the mic or use your headset"
-                        AssistantState.LISTENING -> "Listening…"
-                        AssistantState.THINKING -> "Thinking…"
-                        AssistantState.SPEAKING -> "Speaking…"
+                    text = when {
+                        state == AssistantState.LISTENING && liveTranscript.isNotBlank() -> "Listening… tap orb to send"
+                        state == AssistantState.LISTENING -> "Listening…"
+                        state == AssistantState.THINKING -> "Processing your task…"
+                        state == AssistantState.SPEAKING -> "Speaking… tap orb to interrupt"
+                        else -> "Tap the mic or use your headset"
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (active) PrototypeEmerald else Color(0xFF94A3B8),
                 )
             }
-            Surface(
-                onClick = onExit,
-                shape = CircleShape,
-                color = Color(0xFF1E293B),
-                border = BorderStroke(1.dp, Color(0xFF334155)),
-            ) {
-                Text(
-                    text = "Exit",
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                    color = Color.White,
-                    fontWeight = FontWeight.SemiBold,
-                )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    onClick = viewModel::startLiveVoice,
+                    shape = CircleShape,
+                    color = PrototypeBlue.copy(alpha = 0.22f),
+                    border = BorderStroke(1.dp, PrototypeBlue.copy(alpha = 0.65f)),
+                ) {
+                    Text(
+                        text = "Live",
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Surface(
+                    onClick = onExit,
+                    shape = CircleShape,
+                    color = Color(0xFF1E293B),
+                    border = BorderStroke(1.dp, Color(0xFF334155)),
+                ) {
+                    Text(
+                        text = "Exit",
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
         }
 
@@ -112,10 +129,13 @@ internal fun CommuteModeScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
+            val latestHeard = transcript.lastOrNull { it.kind == TranscriptEntry.Kind.HEARD }?.text.orEmpty()
             val latestEntry = transcript.lastOrNull { it.kind == TranscriptEntry.Kind.RESPONDED }
             val latestReply = latestEntry?.text.orEmpty()
             val displayLine = when {
                 liveTranscript.isNotBlank() -> liveTranscript
+                state == AssistantState.THINKING && streamingResponse.isNotBlank() -> streamingResponse
+                state == AssistantState.THINKING && latestHeard.isNotBlank() -> "“$latestHeard”"
                 approval != null -> approval?.preview.orEmpty()
                 latestReply.isNotBlank() -> latestReply
                 else -> "Tap the mic to navigate, read notifications, call, or play music."
@@ -181,18 +201,36 @@ internal fun CommuteModeScreen(
                             .background(PrototypeEmerald.copy(alpha = 0.25f), CircleShape),
                     )
                 }
+                val canSubmitSpeech = state == AssistantState.LISTENING && liveTranscript.isNotBlank()
                 Surface(
-                    onClick = viewModel::onTalk,
+                    onClick = {
+                        if (canSubmitSpeech) viewModel.onFinishSpeaking()
+                        else viewModel.onTalk()
+                    },
                     shape = CircleShape,
-                    color = if (active) colors.error else PrototypeBlue,
+                    color = when {
+                        canSubmitSpeech -> PrototypeEmerald
+                        active -> colors.error
+                        else -> PrototypeBlue
+                    },
                     shadowElevation = 8.dp,
                     modifier = Modifier
                         .size(96.dp)
-                        .semantics { contentDescription = if (active) "Stop listening" else "Tap to talk" },
+                        .semantics {
+                            contentDescription = when {
+                                canSubmitSpeech -> "Send spoken task"
+                                active -> "Stop listening"
+                                else -> "Tap to talk"
+                            }
+                        },
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         AssistantGlyph(
-                            icon = if (active) AssistantIcon.STOP else AssistantIcon.MIC,
+                            icon = when {
+                                canSubmitSpeech -> AssistantIcon.SEND
+                                active -> AssistantIcon.STOP
+                                else -> AssistantIcon.MIC
+                            },
                             modifier = Modifier.size(38.dp),
                             color = Color.White,
                         )

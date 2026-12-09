@@ -432,7 +432,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
             _gateLRunning.value = true
             try {
                 val manager = container.modelManager
-                if (manager.llm.isLoaded) manager.llm.unload()
+                manager.unloadAndAwait()
                 val outcome = MultimodalGate.probe(
                     manager.modelFile(manager.active),
                     getApplication<Application>().cacheDir,

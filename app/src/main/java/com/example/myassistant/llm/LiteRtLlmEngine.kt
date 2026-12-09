@@ -96,19 +96,29 @@ class LiteRtLlmEngine(
     override fun unload() {
         val target = engine ?: return
         cleanupScope.launch(Dispatchers.IO) {
-            mutex.withLock {
-                // Wait for any cancelled stream's conversation to drain so teardown isn't dropped.
-                runCatching { draining?.await() }
-                // Serialize native teardown against any subsequent engine initialization across instances.
-                nativeLifecycleLock.withLock release@{
-                    if (engine !== target) return@release
-                    try {
-                        target.close()
-                    } catch (_: Exception) {
-                        // Android still owns process teardown if native release fails.
-                    } finally {
-                        engine = null
-                    }
+            unloadTarget(target)
+        }
+    }
+
+    /** Suspends until any active conversation drains and the native Engine is fully closed. */
+    internal suspend fun unloadAndAwait() = withContext(Dispatchers.IO) {
+        val target = engine ?: return@withContext
+        unloadTarget(target)
+    }
+
+    private suspend fun unloadTarget(target: Engine) {
+        mutex.withLock {
+            // Wait for any cancelled stream's conversation to drain so teardown isn't dropped.
+            runCatching { draining?.await() }
+            // Serialize native teardown against any subsequent engine initialization across instances.
+            nativeLifecycleLock.withLock release@{
+                if (engine !== target) return@release
+                try {
+                    target.close()
+                } catch (_: Exception) {
+                    // Android still owns process teardown if native release fails.
+                } finally {
+                    engine = null
                 }
             }
         }
@@ -211,13 +221,16 @@ class LiteRtLlmEngine(
         return LlmException(if (contextLimit) "prompt too long" else "The model couldn't finish the response.")
     }
 
-    private companion object {
-        const val DEFAULT_CONTEXT_TOKENS = 4096
-        const val EXTENDED_CONTEXT_TOKENS = 8192
-        const val MAX_PROMPT_LENGTH = 32_768
-        /** Prevents native initialization and close from running at the same time. */
-        val nativeLifecycleLock = Mutex()
+    companion object {
+        private const val DEFAULT_CONTEXT_TOKENS = 4096
+        private const val EXTENDED_CONTEXT_TOKENS = 8192
+        private const val MAX_PROMPT_LENGTH = 32_768
+        /** Prevents native initialization and close from running at the same time across text & vision engines. */
+        private val nativeLifecycleLock = Mutex()
         @OptIn(ExperimentalCoroutinesApi::class)
-        val worker = Dispatchers.IO.limitedParallelism(1)
+        private val worker = Dispatchers.IO.limitedParallelism(1)
+
+        internal suspend fun <T> withNativeLifecycleLock(block: suspend () -> T): T =
+            nativeLifecycleLock.withLock { block() }
     }
 }

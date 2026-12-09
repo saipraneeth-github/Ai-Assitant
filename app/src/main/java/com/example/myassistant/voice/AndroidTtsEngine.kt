@@ -84,6 +84,20 @@ class AndroidTtsEngine(
         speakWith(text, Configuration(preferences.locale(), preferences.voiceId, preferences.rate, allowDefaultLocale = true))
     }
 
+    override suspend fun speakForLive(text: String) {
+        val preferences = speechPreferences().normalized()
+        speakWith(
+            text,
+            Configuration(
+                preferences.locale(),
+                preferences.voiceId,
+                preferences.rate,
+                allowDefaultLocale = true,
+                audioUsage = AudioAttributes.USAGE_VOICE_COMMUNICATION,
+            ),
+        )
+    }
+
     /** Interpreter playback (T-079): speaks in an explicit locale with any usable installed voice. */
     suspend fun speakIn(text: String, locale: Locale): Boolean {
         val preferences = speechPreferences().normalized()

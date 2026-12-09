@@ -61,7 +61,7 @@ class OfflineAsrEngine(
     private val whisperBackend = SherpaWhisperAsr(filesDir.resolve("asr/sherpa-onnx-whisper-tiny"))
 
     private val backends: List<OfflineAsrBackend>
-        get() = extraBackends + listOf(indicBackend, qwenBackend, moonshineBackend, whisperBaseBackend, whisperBackend)
+        get() = extraBackends + listOf(indicBackend, qwenBackend, whisperBaseBackend, whisperBackend, moonshineBackend)
 
     fun hasModelFor(languageCode: String): Boolean =
         backends.any { it.supports(languageCode) }
@@ -80,14 +80,22 @@ class OfflineAsrEngine(
         skipMoonshine: Boolean,
     ): String? =
         withContext(Dispatchers.IO) {
-            if (samples16k.size < MIN_SAMPLES) return@withContext null
+            if (!hasSufficientSpeechEnergy(samples16k)) {
+                Log.i(TAG, "offline_asr skipped: insufficient speech energy samples=${samples16k.size}")
+                return@withContext null
+            }
+            val durationMs = samples16k.size * 1000L / 16_000L
             inferenceLock.withLock {
-                var commandModelText: String? = null
-                for (target in backends) {
+                val ordered = if (request.confirmation && !skipMoonshine) {
+                    extraBackends + listOf(indicBackend, moonshineBackend, qwenBackend, whisperBaseBackend, whisperBackend)
+                } else {
+                    backends
+                }
+                for (target in ordered) {
                     if (skipMoonshine && target === moonshineBackend) continue
                     if (!target.supports(request.languageCode)) continue
                     currentCoroutineContext().ensureActive()
-                    val text = try {
+                    val raw = try {
                         Log.i(TAG, "offline_asr start backend=${target.name} samples=${samples16k.size}")
                         target.transcribe(samples16k, request)?.trim()
                     } catch (e: CancellationException) {
@@ -99,32 +107,105 @@ class OfflineAsrEngine(
                         Log.w(TAG, "offline_asr native runtime unavailable backend=${target.name}")
                         null
                     }
-                    Log.i(TAG, "offline_asr done backend=${target.name} usable=${!text.isNullOrEmpty()}")
-                    if (text.isNullOrEmpty()) continue
-                    if (target === moonshineBackend &&
-                        (whisperBaseBackend.supports(request.languageCode) || whisperBackend.supports(request.languageCode))) {
-                        val words = Utterance(text).text
-                        val tokenCount = if (words.isEmpty()) 0 else words.split(' ').size
-                        val directCommand = request.mode == AsrMode.CODEMIX &&
-                            (CallParser.parse(words) != null || DeviceParser.parse(words) != null ||
-                                MediaParser.parse(words) != null)
-                        val shortYesNo = tokenCount in 1..4 &&
-                            (com.example.myassistant.core.YesNo.isYes(words) || com.example.myassistant.core.YesNo.isNo(words))
-                        val shortClip = samples16k.size <= 38_400 && tokenCount in 1..3
-                        if (!directCommand && !request.confirmation && !shortYesNo && !shortClip) {
-                            commandModelText = text
-                            continue
-                        }
-                    }
-                    return@withLock text
+                    val cleaned = sanitizeTranscript(raw, request.languageCode, durationMs, request.confirmation)
+                    Log.i(TAG, "offline_asr done backend=${target.name} usable=${!cleaned.isNullOrEmpty()}")
+                    if (!cleaned.isNullOrEmpty()) return@withLock cleaned
                 }
-                commandModelText
+                null
             }
         }
 
     companion object {
         private const val TAG = "OfflineAsrEngine"
         private const val MIN_SAMPLES = 1_600 // 100ms at 16 kHz
+        private const val MIN_PEAK_AMPLITUDE = 450
+        private const val MIN_RMS_SPEECH = 0.0035f
+
+        private val BRACKET_TAG_REGEX = Regex("""\([^)]{1,48}\)|\[[^\]]{1,48}\]|<[^>]{1,48}>|[♪♫]+""")
+        private val PHANTOM_HALLUCINATIONS = setOf(
+            "thank you", "thanks", "thank you very much", "thanks for watching",
+            "thank you for watching", "thank you for listening", "please subscribe",
+            "subscribe", "like and subscribe", "you", "bye", "bye bye", "goodbye",
+            "okay", "ok", "so", "hmm", "hm", "uh", "um", "oh", "ah", "mb", "the",
+            "i'm sorry", "im sorry", "silence", "blank audio", "inaudible",
+            "subtitles by", "subtitle by", "amara org", "mbc", "mbc news",
+        )
+
+        /** Rejects silent or near-floor PCM buffers before Whisper/Moonshine can hallucinate on them. */
+        internal fun hasSufficientSpeechEnergy(samples16k: ShortArray): Boolean {
+            if (samples16k.size < MIN_SAMPLES) return false
+            var sumSq = 0.0
+            var peak = 0
+            for (s in samples16k) {
+                val abs = kotlin.math.abs(s.toInt())
+                if (abs > peak) peak = abs
+                val n = s / 32768.0
+                sumSq += n * n
+            }
+            if (peak < MIN_PEAK_AMPLITUDE) return false
+            val rms = kotlin.math.sqrt(sumSq / samples16k.size).toFloat()
+            return rms >= MIN_RMS_SPEECH
+        }
+
+        /**
+         * Strips non-speech tags and rejects classic Whisper/Moonshine offline hallucinations:
+         * phantom sign-offs on short clips, 3x+ n-gram repetition loops, and non-Latin gibberish
+         * when English was requested.
+         */
+        internal fun sanitizeTranscript(
+            raw: String?,
+            languageCode: String,
+            durationMs: Long,
+            confirmation: Boolean = false,
+        ): String? {
+            if (raw.isNullOrBlank()) return null
+            val cleaned = raw
+                .replace(BRACKET_TAG_REGEX, " ")
+                .replace(Regex("""\s+"""), " ")
+                .trim()
+            if (cleaned.isEmpty()) return null
+            val normalized = Utterance(cleaned).text
+            if (normalized.isEmpty()) return null
+
+            // Allow short yes/no confirmations through without hallucination filtering.
+            if (confirmation) return cleaned
+
+            if (normalized in PHANTOM_HALLUCINATIONS && durationMs < 2_500L) return null
+            if (normalized.startsWith("subtitles by ") || normalized.startsWith("subtitle by ") ||
+                normalized.contains("amara.org")
+            ) return null
+
+            // Reject 3x+ consecutive n-gram repetition loops (e.g. "you you you", "the end the end the end").
+            val words = normalized.split(' ').filter { it.isNotEmpty() }
+            if (hasRepetitionLoop(words)) return null
+
+            // Reject non-Latin script hallucinations when English was explicitly requested.
+            val lang = languageCode.trim().lowercase().substringBefore('-').substringBefore('_')
+            if (lang == "en") {
+                val letters = cleaned.filter { it.isLetter() }
+                if (letters.isNotEmpty()) {
+                    val latin = letters.count { it.code in 0x0041..0x024F }
+                    if (latin.toFloat() / letters.length < 0.5f) return null
+                }
+            }
+            return cleaned
+        }
+
+        private fun hasRepetitionLoop(words: List<String>): Boolean {
+            if (words.size < 3) return false
+            for (n in 1..3) {
+                if (words.size < n * 3) continue
+                var i = 0
+                while (i + n * 3 <= words.size) {
+                    val a = words.subList(i, i + n)
+                    val b = words.subList(i + n, i + n * 2)
+                    val c = words.subList(i + n * 2, i + n * 3)
+                    if (a == b && b == c) return true
+                    i++
+                }
+            }
+            return false
+        }
     }
 }
 
@@ -312,6 +393,6 @@ internal class MoonshineOnnxBackend(private val candidateDirs: List<File>) : Off
         private val REQUIRED_FILES = listOf(ENCODER, DECODER, TOKENIZER)
         private const val START_TOKEN = 1
         private const val END_TOKEN = 2
-        private const val MAX_TOKENS = 48
+        private const val MAX_TOKENS = 96
     }
 }

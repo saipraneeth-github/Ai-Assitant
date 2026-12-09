@@ -495,7 +495,7 @@ class Orchestrator(
             return
         }
         coroutineScope {
-            val ttsJob = launch { tts.speak(text) }
+            val ttsJob = launch { tts.speakForLive(text) }
             val monitorJob = launch {
                 val interrupted = monitor { level -> _voiceLevel.value = level }
                 if (interrupted && ttsJob.isActive) {

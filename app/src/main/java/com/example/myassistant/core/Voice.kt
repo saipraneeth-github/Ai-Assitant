@@ -33,6 +33,8 @@ interface SttEngine {
 interface TtsEngine {
     /** Suspends until speech finishes (or fails). Must not throw. */
     suspend fun speak(text: String)
+    /** Speaks using VOICE_COMMUNICATION audio usage when available so hardware AEC cancels speaker echo. */
+    suspend fun speakForLive(text: String) = speak(text)
     fun stop()
 }
 

@@ -193,7 +193,7 @@ class UnifiedSpeechEngine(
                     mode = AsrMode.CODEMIX,
                     languageCode = tag,
                     preferOffline = true,
-                    silenceDurationMs = if (confirmation) 800 else 1_200,
+                    silenceDurationMs = if (confirmation) 800 else 1_400,
                     startTimeoutMs = if (confirmation) 6_000 else 9_000,
                     maxUtteranceMs = if (confirmation) 7_000 else 25_000,
                     confirmation = confirmation,
@@ -366,8 +366,9 @@ class UnifiedSpeechEngine(
         val scorer = withContext(Dispatchers.IO) { vadFactory() }
         val vad = VadSegmenter(
             scorer = scorer,
-            speechThreshold = if (scorer.isSileroOnnx) 0.28f else 0.50f,
+            speechThreshold = if (scorer.isSileroOnnx) 0.45f else 0.52f,
             silenceDurationMs = request.silenceDurationMs,
+            minSpeechDurationMs = if (request.confirmation) 96 else 160,
             startTimeoutMs = request.startTimeoutMs,
             maxUtteranceMs = request.maxUtteranceMs,
         )

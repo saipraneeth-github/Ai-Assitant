@@ -124,10 +124,15 @@ class AndroidSttEngine(
                 }
                 if (indic is SttResult.Failure && priorLocalFailure == null) priorLocalFailure = indic
             }
-            // When offline (or in Offline-only mode), prefer on-device Silero VAD + Whisper/Moonshine
-            // directly instead of stalling on unavailable/silent platform on-device recognizers.
+            // Only bypass Android's on-device SpeechRecognizer up front when the device has NO
+            // platform on-device recognizer. When Android on-device recognition IS available,
+            // EXTRA_PREFER_OFFLINE=true runs 100% offline with live partials and far better
+            // full-sentence accuracy than Moonshine/Whisper-tiny; offlineSpeech remains the fallback.
             val indicLocaleRun = !shortEnglishReply && !wakeCommand && locale.language in setOf("te", "or")
-            if (localeOverride == null && replyHints == null && !wakeCommand && !indicLocaleRun && preferLocalModel()) {
+            val androidOnDeviceReady = SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+            if (localeOverride == null && replyHints == null && !wakeCommand && !indicLocaleRun &&
+                preferLocalModel() && !androidOnDeviceReady
+            ) {
                 offlineSpeech?.invoke(locale, confirmation, onPartial, onRmsChanged)?.let { local ->
                     if (local is SttResult.Text ||
                         (local is SttResult.Failure && local.reason in setOf(SttFailure.NO_MATCH, SttFailure.TIMEOUT, SttFailure.NO_PERMISSION))
@@ -157,7 +162,7 @@ class AndroidSttEngine(
             }
             if (!primary.needsRegionalFallback()) {
                 if (!wakeCommand && primary is SttResult.Failure &&
-                    primary.reason in setOf(SttFailure.BUSY, SttFailure.UNAVAILABLE)
+                    primary.reason in setOf(SttFailure.BUSY, SttFailure.UNAVAILABLE, SttFailure.OTHER)
                 ) {
                     offlineSpeech?.invoke(locale, confirmation, onPartial, onRmsChanged)?.let { return@withMicrophone it }
                     if (canTryEnglishCommand) {

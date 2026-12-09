@@ -128,6 +128,23 @@ class ModelManager(
     }
 
     /**
+     * Unloads the active engine (when idle) and awaits full native teardown so another
+     * LiteRT-LM instance (such as Private Lens vision) can initialize safely without cache/RAM collision.
+     */
+    suspend fun unloadAndAwait() {
+        val target = synchronized(lock) {
+            if (busy != 0) return
+            idleJob?.cancel()
+            engine
+        }
+        if (target is LiteRtLlmEngine) {
+            target.unloadAndAwait()
+        } else {
+            target.unload()
+        }
+    }
+
+    /**
      * Selects a different model, unloading the previous one. One model in RAM.
      * Throws [IllegalStateException] while a generation is running — never unload mid-generation.
      */
