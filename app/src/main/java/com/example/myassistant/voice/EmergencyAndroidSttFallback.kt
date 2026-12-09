@@ -15,6 +15,7 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.myassistant.core.SttFailure
 import com.example.myassistant.core.SttResult
+import com.example.myassistant.service.VoiceForegroundService
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
@@ -25,16 +26,13 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.withContext
 
 /**
- * Tier-3 Emergency Fallback ONLY: single-instance Android [SpeechRecognizer] used ONLY when
- * Tier 1 (Sarvam Saaras V4) is unavailable/offline AND Tier 2 (Offline ONNX ASR) has no model
- * installed for the requested language.
+ * Uses Android's on-device [SpeechRecognizer] when local PCM decoding cannot produce a result.
  *
  * Caller MUST invoke this inside [AudioCaptureManager.withExclusiveAudioRelease] so [AudioRecord]
  * is 100% stopped and released before Android's recognizer touches the microphone.
  */
 class EmergencyAndroidSttFallback(
     private val context: Context,
-    private val isOnline: () -> Boolean = { false },
 ) {
 
     private val activeSession = AtomicReference<SpeechSession?>()
@@ -49,11 +47,11 @@ class EmergencyAndroidSttFallback(
         keyterms: List<String>,
         onPartial: (String) -> Unit,
         onRmsChanged: (Float) -> Unit,
-        allowOnline: Boolean = true,
+        stitchDictation: Boolean = false,
     ): SttResult = withContext(Dispatchers.Main.immediate) {
-        val stitchSpeech = !confirmation && allowOnline && isOnline()
+        val stitchSpeech = !confirmation && stitchDictation
         val session = SpeechSession(stitch = stitchSpeech) { confirm ->
-            recognize(confirm, locale, keyterms, allowOnline = false, allowNetworkFallback = allowOnline)
+            recognize(confirm, locale, keyterms)
         }
         activeSession.set(session)
         try {
@@ -61,19 +59,10 @@ class EmergencyAndroidSttFallback(
             if (primary is SttResult.Failure &&
                 (primary.reason == SttFailure.UNAVAILABLE || primary.reason == SttFailure.NETWORK)
             ) {
-                if (allowOnline && isOnline() && SpeechRecognizer.isRecognitionAvailable(context)) {
-                    val onlineSession = SpeechSession(stitch = !confirmation) { confirm ->
-                        recognize(confirm, locale, keyterms, allowOnline = true, allowNetworkFallback = true)
-                    }
-                    onPartial("")
-                    activeSession.set(onlineSession)
-                    val onlineRes = onlineSession.listen(confirmation, onPartial, onRmsChanged)
-                    if (onlineRes is SttResult.Text) return@withContext onlineRes
-                }
                 val enFallback = offlineEnglishFallback(locale)
                 if (enFallback != null) {
                     val retrySession = SpeechSession(stitch = stitchSpeech) { confirm ->
-                        recognize(confirm, enFallback, keyterms, allowOnline = false, allowNetworkFallback = allowOnline)
+                        recognize(confirm, enFallback, keyterms)
                     }
                     onPartial("")
                     activeSession.set(retrySession)
@@ -91,8 +80,6 @@ class EmergencyAndroidSttFallback(
         confirmation: Boolean,
         locale: Locale,
         keyterms: List<String>,
-        allowOnline: Boolean,
-        allowNetworkFallback: Boolean = true,
     ) = callbackFlow {
         fun finish(event: RecognitionEvent) {
             trySend(event)
@@ -107,15 +94,7 @@ class EmergencyAndroidSttFallback(
         }
 
         val rec = try {
-            when {
-                allowOnline && SpeechRecognizer.isRecognitionAvailable(context) ->
-                    SpeechRecognizer.createSpeechRecognizer(context)
-                SpeechRecognizer.isOnDeviceRecognitionAvailable(context) ->
-                    SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
-                allowNetworkFallback && isOnline() && SpeechRecognizer.isRecognitionAvailable(context) ->
-                    SpeechRecognizer.createSpeechRecognizer(context)
-                else -> null
-            }
+            VoiceForegroundService.newOfflineRecognizer(context)
         } catch (_: SecurityException) {
             finish(RecognitionEvent.Error(SttFailure.NO_PERMISSION))
             return@callbackFlow
@@ -183,7 +162,7 @@ class EmergencyAndroidSttFallback(
 
         try {
             rec.setRecognitionListener(listener)
-            rec.startListening(buildIntent(confirmation, locale, keyterms, allowOnline))
+            rec.startListening(buildIntent(confirmation, locale, keyterms))
         } catch (_: SecurityException) {
             finish(RecognitionEvent.Error(SttFailure.NO_PERMISSION))
         } catch (e: RuntimeException) {
@@ -197,11 +176,11 @@ class EmergencyAndroidSttFallback(
         }
     }.buffer(64, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
-    private fun buildIntent(confirmation: Boolean, locale: Locale, keyterms: List<String>, allowOnline: Boolean = false) =
+    private fun buildIntent(confirmation: Boolean, locale: Locale, keyterms: List<String>) =
         Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale.toLanguageTag())
-            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, !allowOnline)
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, if (confirmation) 2 else 3)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, !confirmation)
             if (Build.VERSION.SDK_INT >= 33) {

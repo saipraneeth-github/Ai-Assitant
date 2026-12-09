@@ -119,24 +119,11 @@ internal fun DiagnosticsScreen(
     Scaffold(
         containerColor = colors.background,
         topBar = {
-            Surface(color = colors.background) {
-                Column(Modifier.statusBarsPadding()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        TextButton(onClick = onBack) { Text("Back") }
-                        Text("Voice & Hardware Diagnostics", style = MaterialTheme.typography.titleMedium)
-                        TextButton(onClick = {
-                            refreshTick++
-                            viewModel.refreshModelStatus()
-                        }) { Text("Refresh") }
-                    }
-                    HorizontalDivider(color = colors.outlineVariant)
-                }
+            AssistantHeader("Diagnostics", onBack) {
+                AssistantIconAction(AssistantIcon.REFRESH, "Refresh diagnostics", onClick = {
+                    refreshTick++
+                    viewModel.refreshModelStatus()
+                })
             }
         },
     ) { padding ->

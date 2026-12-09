@@ -1,5 +1,82 @@
 # PROGRESS (handoff log: newest entry on top)
 
+## 2026-12-09 · T-088d App-wide Android UI refresh
+
+- The main screens use a shared header, bottom navigation, and light and dark palettes.
+  Assistant shortcuts fold away once a conversation starts.
+- Memory keeps its section tabs in view. Settings separates General, Voice & AI, and Privacy.
+  Engine separates Models, Speech, Device, and the debug test tools.
+- IR Lab adds a searchable remote picker, pinned sweep actions, a simpler file import, and
+  on-demand menus for saved remotes and macros.
+- Voice, Saved Memory, Diagnostics, and Translate use the same header. Commute, shared
+  content, and reminder replies use the refreshed typography and controls.
+- Gradle packaged the debug APK, all 538 JVM tests passed, and lint reported zero errors.
+  Installed on the I2220 and checked all four main tabs, the Settings sections, the Assistant
+  composer, and all four IR Lab sections. Verified Back from Translate, Voice & language,
+  Saved memory, and Diagnostics. Larger font sizes and controls during an active sweep
+  remain follow-up device checks.
+
+## 2026-12-09 · T-088c Flipper Jr IR device discovery
+
+- IR Lab → Sweep tries Power or Volume Up from built-in, imported, and packaged profiles.
+  The app displays the transmitted protocol, carrier, pulse count, and duration for each candidate.
+- The offline catalog includes 18 model profiles across TVs, fans, air conditioners, AV receivers,
+  projectors, and set-top boxes. NOTICE records the two pinned sources and their licenses.
+- Optional camera auto-stop watches for a sustained brightness change inside the aiming box.
+  Camera permission is requested on demand. Frames stay in memory, and the preview closes when
+  the app leaves the foreground. Device responded supports manual confirmation.
+- The sweep holds the exact successful transmission and offers another button when available.
+  Approval opens the naming step. An alternate power code saves as a one-button remote when
+  the catalog has no matching full profile.
+- The debug APK built and installed on the I2220, which reports camera and consumer IR support.
+  All 538 JVM tests passed, and lint reported zero errors. T-088c tracks the camera and IR
+  checks against real appliances.
+
+## 2026-12-09 · T-088b Confirmation, speech privacy, and Maps alerts
+
+- Confirmations require a complete approval phrase. A different call or SMS request keeps
+  the pending action unapproved. Carrier SMS reads the recipient, number ending, and message.
+- Assistant, AI Chat, and the emergency recognizer use Android's on-device service when they
+  need Android recognition. Offline capture logs the outcome.
+- Active Google Maps delays can generate a private Android notification. A destination check
+  opens directions for the requested place. The Engine tab checks Android's on-device
+  service and the installed Moonshine pack independently.
+- Debug APK built, all 532 JVM tests passed, and lint reported zero errors. ADB reported no
+  connected phone. The handset checks for SMS readback, traffic notifications, and the
+  Engine status are in T-088b.
+
+## 2026-12-09 · Phases 1–9, M3 4-tab UI redesign, repo cleanup & doc sync
+
+- Completed Phases 1–9 and Material 3 redesign across the 4-tab navigation layout
+  (`Assistant`, `Memory`, `IR Lab`, `Engine`, plus top-bar `Translate` and `Settings` overlays,
+  `CommuteModeScreen`, and `DiagnosticsScreen`).
+- Key capabilities now in tree (`AppContainer.kt`):
+  - **Voice, BT & Assistant integration:** `AssistantVoiceInteractionService`,
+    `AssistantVoiceInteractionSessionService`, `VoiceForegroundService` (opt-in `OnnxWakeWord`,
+    OFF by default), `BluetoothCommuteMonitor`, `MediaButtonReceiver`, `ACTION_VOICE_COMMAND`,
+    `SEARCH_LONG_PRESS`, and 5s short-confirmation capture in `SpeechSession`.
+  - **IR Lab & Macros:** `IrTransmitter`, `FlipperIrFormat`, `IrRemoteStore`, `IrMacroStore`,
+    SAF import/export, `IrSkill`, and interactive `IrRemoteScreen`.
+  - **Second Brain, Routines & Digest:** `PersonalKnowledgeIndex`, `LocalDocumentReader`,
+    `CustomRoutineStore`, `DailyDigestScheduler` / `DailyDigestReceiver`, `AppShortcuts`,
+    `GreetingSkill` (`< 1 ms` offline greetings), and live Google Maps traffic monitoring via
+    `NotificationAccessService` + `NavigationSkill`.
+  - **At-rest encryption:** `LocalFileCrypto` (`AndroidKeyStore` AES-256-GCM `MYA1` format with
+    legacy UTF-8 auto-migration) for `PersonalMemoryStore`, `ChatHistoryStore`, and
+    `CustomRoutineStore`.
+- **Repository cleanup & doc update:** removed JVM crash/replay logs (`hs_err_pid*.log`,
+  `replay_pid*.log`), `.playwright-mcp/`, 31 already-applied patch/zip archives, dropped stale
+  tracked `artifacts/app-debug.apk` from git index, removed obsolete root snapshot/prompt/prototype
+  files (`bugs.md`, `master_prompt_pending_tasks.md`,
+  `myassistant_material_3_android_ui_design_prototype.html`), hardened `.gitignore`, cleaned the
+  UTF-8 BOM from `SpeechSession.kt`, and refreshed `README.md`, `AGENTS.md`,
+  `docs/ARCHITECTURE.md`, `docs/SPEC_INTENTS.md`, `docs/STORAGE_SECURITY.md`,
+  `docs/CAR_AND_HANDSFREE.md`, `docs/DAILY_COMMANDS.md`, `docs/RELIABILITY.md`, and
+  `docs/FUNCTIONALITY_MATRIX.md`.
+- **Verification:** `:app:testDebugUnitTest :app:assembleDebug` exited `0` (`532` JVM tests across
+  `71` suites, `0` failures, `0` errors, `0` skipped). Physical-car steering-wheel / lock-screen
+  triggers and long-duration wake-word battery impact remain **UNVERIFIED**.
+
 ## 2026-12-06 · T-088a Speech capture and offline recovery audit
 
 - Notification Stop cancels the turn holding the shared microphone lock. Android's

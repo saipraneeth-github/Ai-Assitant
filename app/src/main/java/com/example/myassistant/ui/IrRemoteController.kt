@@ -1,16 +1,25 @@
 package com.example.myassistant.ui
 
 import com.example.myassistant.ir.IrDatabase
+import com.example.myassistant.ir.IrDiscoveryProbe
 import com.example.myassistant.ir.IrHardware
+import com.example.myassistant.ir.IrOpticalResponse
+import com.example.myassistant.ir.IrOpticalSample
+import com.example.myassistant.ir.IrProbeButton
 import com.example.myassistant.ir.IrRemoteProfile
 import com.example.myassistant.ir.IrRemoteStore
 import com.example.myassistant.ir.IrMacroStore
 import com.example.myassistant.ir.IrMacroStep
 import com.example.myassistant.ir.IrMacro
 import com.example.myassistant.ir.IrSignal
+import com.example.myassistant.ir.discoveryProbes
+import java.io.IOException
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -26,6 +35,8 @@ internal class IrRemoteController(
     private val irMacroStore: IrMacroStore,
     private val scope: CoroutineScope,
     openEvents: SharedFlow<String>,
+    private val catalogProfiles: suspend () -> List<IrRemoteProfile>,
+    private val announceMatch: suspend (String) -> Unit,
 ) {
     val irSupported: Boolean get() = irHardware.isSupported
     val irCarrierRanges: List<IntRange> get() = irHardware.carrierRanges
@@ -46,6 +57,9 @@ internal class IrRemoteController(
     val openIrRemoteEvent: StateFlow<String?> = _openIrRemoteEvent
 
     private var irSweepJob: Job? = null
+    private var sweepRevision = 0
+    private var lastSentProbe: IrDiscoveryProbe? = null
+    private var matchedProbe: IrDiscoveryProbe? = null
 
     init {
         scope.launch {
@@ -135,135 +149,174 @@ internal class IrRemoteController(
         }
     }
 
-    fun startIrSweep(category: String, delayMs: Long) {
-        val candidates = IrDatabase.sweepCandidates(category)
-        if (candidates.isEmpty()) return
-        if (!irHardware.isSupported) {
-            _irStatusMessage.value = "No IR blaster hardware detected on this device."
-            return
-        }
-        irSweepJob?.cancel()
-        irSweepJob = scope.launch {
-            var transmitted = 0
-            for ((idx, candidate) in candidates.withIndex()) {
-                _irSweepState.value = _irSweepState.value.copy(
-                    running = true,
-                    index = idx,
-                    total = candidates.size,
-                    currentBrand = candidate.brand,
-                    currentSignalName = candidate.signal.name,
-                    currentProtocol = candidate.signal.protocol.wireName,
-                    lastMatchedProfileId = candidate.profileId,
-                )
-                irHardware.transmit(candidate.signal).fold(
-                    onSuccess = { wave ->
-                        transmitted++
-                        _irSweepState.value = _irSweepState.value.copy(
-                            lastTxInfo = "${wave.frequencyHz / 1000} kHz · ${wave.patternUs.size} pulses · TX #$transmitted",
-                        )
-                    },
-                    onFailure = { err ->
-                        val msg = err.message ?: "IR transmit error"
-                        _irSweepState.value = _irSweepState.value.copy(lastTxInfo = "Skipped (${candidate.brand}): $msg")
-                    },
-                )
-                delay(delayMs.coerceIn(250L, 2_000L))
-            }
-            _irSweepState.value = _irSweepState.value.copy(running = false)
-            _irStatusMessage.value = "Sweep completed ($transmitted/${candidates.size} codes blasted)."
-        }
-    }
+    fun startIrSweep(
+        category: String,
+        button: IrProbeButton,
+        delayMs: Long,
+        opticalSample: (() -> IrOpticalSample?)?,
+    ) = runSweep(category, button, delayMs, opticalSample, singleStep = false)
 
-    fun universalBlastIr(category: String) {
-        val candidates = IrDatabase.sweepCandidates(category)
-        if (candidates.isEmpty()) return
-        if (!irHardware.isSupported) {
-            _irStatusMessage.value = "No IR blaster hardware detected on this device."
-            return
-        }
-        irSweepJob?.cancel()
-        irSweepJob = scope.launch {
-            var transmitted = 0
-            for ((idx, candidate) in candidates.withIndex()) {
-                _irSweepState.value = _irSweepState.value.copy(
-                    running = true,
-                    index = idx,
-                    total = candidates.size,
-                    currentBrand = candidate.brand,
-                    currentSignalName = candidate.signal.name,
-                    currentProtocol = candidate.signal.protocol.wireName,
-                    lastMatchedProfileId = candidate.profileId,
-                )
-                irHardware.transmit(candidate.signal).onSuccess { wave ->
-                    transmitted++
-                    _irSweepState.value = _irSweepState.value.copy(
-                        lastTxInfo = "Rapid blast ${wave.frequencyHz / 1000} kHz · ${wave.patternUs.size} pulses",
-                    )
-                }
-                delay(140L)
-            }
-            _irSweepState.value = _irSweepState.value.copy(running = false)
-            _irStatusMessage.value = if (transmitted == 0 && candidates.isNotEmpty()) {
-                "Universal blast could not transmit any $category codes."
-            } else {
-                "Universal blast fired $transmitted/${candidates.size} $category codes."
-            }
-        }
-    }
+    fun stepIrSweep(category: String, button: IrProbeButton) =
+        runSweep(category, button, 0L, opticalSample = null, singleStep = true)
 
-    fun stepIrSweep(category: String) {
-        if (!irHardware.isSupported) {
+    private fun runSweep(
+        category: String,
+        button: IrProbeButton,
+        delayMs: Long,
+        opticalSample: (() -> IrOpticalSample?)?,
+        singleStep: Boolean,
+    ) {
+        if (irSweepJob?.isActive == true || _irSweepState.value.saving) return
+        if (!irSupported) {
             _irStatusMessage.value = "This phone has no IR blaster hardware."
             return
         }
-        val candidates = IrDatabase.sweepCandidates(category)
-        if (candidates.isEmpty()) return
-        val nextIndex = (_irSweepState.value.index + 1) % candidates.size
-        val candidate = candidates[nextIndex]
-        _irSweepState.value = IrSweepUiState(
-            running = false,
-            index = nextIndex,
-            total = candidates.size,
-            currentBrand = candidate.brand,
-            currentSignalName = candidate.signal.name,
-            currentProtocol = candidate.signal.protocol.wireName,
-            lastMatchedProfileId = candidate.profileId,
-        )
-        scope.launch {
-            irHardware.transmit(candidate.signal).fold(
-                onSuccess = { wave ->
-                    val info = "${wave.frequencyHz / 1000} kHz · ${wave.patternUs.size} pulses"
-                    _irSweepState.value = _irSweepState.value.copy(lastTxInfo = info)
-                    _irStatusMessage.value = "TX ${candidate.brand} · ${candidate.signal.name} ($info)"
-                },
-                onFailure = { err ->
-                    _irStatusMessage.value = err.message ?: "IR transmit failed."
-                },
-            )
+        val previousIndex = _irSweepState.value.index
+        resetIrSweep()
+        val revision = sweepRevision
+        _irSweepState.value = IrSweepUiState(running = true)
+        irSweepJob = scope.launch {
+            try {
+                val profiles = _irSavedRemotes.value + catalogProfiles() + IrDatabase.builtInProfiles
+                val probes = discoveryProbes(category, button, profiles)
+                if (probes.isEmpty()) {
+                    _irStatusMessage.value = "No ${button.label.lowercase()} codes in this category. Import a remote or try Power."
+                    return@launch
+                }
+                val first = (previousIndex + 1) % probes.size
+                val indices = if (singleStep) first..first else first until probes.size
+                var sent = 0
+                for (index in indices) {
+                    val probe = probes[index]
+                    lastSentProbe = null
+                    _irSweepState.value = IrSweepUiState(
+                        running = true,
+                        index = index,
+                        total = probes.size,
+                        currentBrand = probe.profile.name,
+                        currentSignalName = probe.signal.name,
+                        currentProtocol = probe.signal.protocol.wireName,
+                    )
+                    val baseline = if (opticalSample != null) {
+                        val sample = opticalSample()
+                        if (sample == null) {
+                            _irStatusMessage.value = "Camera signal unavailable. Restart with the preview visible or use manual detection."
+                            return@launch
+                        }
+                        IrOpticalResponse(sample)
+                    } else null
+                    val result = irHardware.transmit(probe.signal)
+                    currentCoroutineContext().ensureActive()
+                    val wave = result.getOrNull()
+                    if (wave == null) {
+                        _irSweepState.value = _irSweepState.value.copy(lastTxInfo = "IR transmission failed.")
+                        continue
+                    }
+
+                    sent++
+                    lastSentProbe = probe
+                    _irSweepState.value = _irSweepState.value.copy(
+                        canMarkResponse = true,
+                        lastTxInfo = "${wave.frequencyHz} Hz · ${wave.patternUs.size} pulses · ${wave.totalDurationUs / 1000} ms",
+                    )
+                    if (singleStep) return@launch
+                    if (baseline == null || opticalSample == null) {
+                        delay(delayMs.coerceIn(400L, 5_000L))
+                        continue
+                    }
+
+                    val samples = delayMs.coerceIn(1_200L, 5_000L) / 100L
+                    repeat(samples.toInt()) {
+                        delay(100L)
+                        val sample = opticalSample()
+                        if (sample == null) {
+                            _irStatusMessage.value = "Camera signal lost. The sweep stopped."
+                            return@launch
+                        }
+                        if (baseline.observe(sample)) {
+                            holdMatch(probe, optical = true)
+                            return@launch
+                        }
+                    }
+                }
+                _irStatusMessage.value = if (sent == 0) {
+                    "The phone could not send any candidates."
+                } else {
+                    "Sweep finished. Sent $sent/${probes.size} codes."
+                }
+            } finally {
+                if (sweepRevision == revision) _irSweepState.value = _irSweepState.value.copy(running = false)
+            }
         }
     }
 
+    fun markIrResponse() {
+        val probe = lastSentProbe ?: return
+        if (matchedProbe != null) return
+        stopIrSweep()
+        holdMatch(probe, optical = false)
+    }
+
+    private fun holdMatch(probe: IrDiscoveryProbe, optical: Boolean) {
+        matchedProbe = probe
+        val prompt = if (optical) "The device appears to have responded. Do you want to add it?"
+            else "This code matched. Do you want to add the device?"
+        _irSweepState.value = _irSweepState.value.copy(
+            running = false,
+            canMarkResponse = false,
+            matchPrompt = prompt,
+            verificationButton = probe.verificationButton?.name,
+        )
+        scope.launch { announceMatch(prompt) }
+    }
+
+    fun testIrMatch() {
+        val probe = matchedProbe ?: return
+        val signal = probe.verificationButton ?: probe.signal
+        transmitIrSignal(probe.profile.name, signal)
+    }
+
     fun stopIrSweep() {
+        sweepRevision++
         irSweepJob?.cancel()
-        irSweepJob = null
         _irSweepState.value = _irSweepState.value.copy(running = false)
     }
 
+    fun dismissIrMatch() {
+        if (_irSweepState.value.saving) return
+        lastSentProbe = null
+        matchedProbe = null
+        _irSweepState.value = _irSweepState.value.copy(matchPrompt = null, verificationButton = null)
+    }
+
     fun resetIrSweep() {
-        irSweepJob?.cancel()
-        irSweepJob = null
+        stopIrSweep()
+        lastSentProbe = null
+        matchedProbe = null
         _irSweepState.value = IrSweepUiState()
     }
 
     fun saveMatchedSweep(name: String, onSaved: (IrRemoteProfile) -> Unit) {
-        val profileId = _irSweepState.value.lastMatchedProfileId ?: return
-        val base = IrDatabase.profileById(profileId) ?: return
-        val cleanName = name.trim().ifEmpty { base.name }
+        val match = matchedProbe ?: return
+        if (_irSweepState.value.saving) return
+        val cleanName = name.trim().take(60)
+        if (cleanName.isEmpty()) {
+            _irStatusMessage.value = "Name the device before saving."
+            return
+        }
+        _irSweepState.value = _irSweepState.value.copy(saving = true)
         scope.launch {
-            val saved = irRemoteStore.save(base.copy(id = cleanName, name = cleanName))
-            _irSavedRemotes.value = irRemoteStore.list()
-            _irStatusMessage.value = "Saved \"$cleanName\" (${saved.signals.size} buttons)."
-            onSaved(saved)
+            try {
+                val saved = irRemoteStore.save(match.profile.copy(id = UUID.randomUUID().toString(), name = cleanName))
+                _irSavedRemotes.value = irRemoteStore.list()
+                resetIrSweep()
+                _irStatusMessage.value = "Saved \"$cleanName\" (${saved.signals.size} buttons)."
+                onSaved(saved)
+            } catch (_: IOException) {
+                _irStatusMessage.value = "Could not save the remote. Check your available storage and try again."
+            } finally {
+                _irSweepState.value = _irSweepState.value.copy(saving = false)
+            }
         }
     }
 

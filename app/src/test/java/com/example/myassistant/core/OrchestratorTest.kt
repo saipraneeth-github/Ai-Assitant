@@ -422,16 +422,17 @@ class OrchestratorTest {
     }
 
     @Test
-    fun confirmation_does_not_treat_please_as_approval() = runTest {
-        val tts = FakeTts()
-        val stt = FakeStt(ArrayDeque(listOf(
-            SttResult.Text("delete everything"), SttResult.Text("please"),
-            SttResult.Text("no, don't do it"),
-        )))
-        val o = Orchestrator(stt, tts, SkillRouter(listOf(AskSkill())), stubContext, this)
-        o.onTrigger()
-        advanceUntilIdle()
-        assertEquals(listOf("Are you sure?", "Please say yes to confirm or no to cancel.", Spoken.CANCELLED), tts.spoken)
+    fun confirmation_never_approves_a_different_request() = runTest {
+        for (reply in listOf("please", "call someone else", "send a different message", "yes but call someone else")) {
+            val tts = FakeTts()
+            val stt = FakeStt(ArrayDeque(listOf(
+                SttResult.Text("delete everything"), SttResult.Text(reply), SttResult.Text("no, don't do it"),
+            )))
+            val o = Orchestrator(stt, tts, SkillRouter(listOf(AskSkill())), stubContext, this)
+            o.onTrigger()
+            advanceUntilIdle()
+            assertEquals(reply, listOf("Are you sure?", "Please say yes to confirm or no to cancel.", Spoken.CANCELLED), tts.spoken)
+        }
     }
 
     @Test

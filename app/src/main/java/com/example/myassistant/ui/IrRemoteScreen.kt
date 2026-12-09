@@ -1,5 +1,7 @@
 package com.example.myassistant.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -10,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -31,6 +34,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -62,17 +66,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.myassistant.ir.FlipperIrFormat
 import com.example.myassistant.ir.IrDatabase
 import com.example.myassistant.ir.IrRemoteProfile
 import com.example.myassistant.ir.IrMacroStep
 import com.example.myassistant.ir.IrMacro
+import com.example.myassistant.ir.IrOpticalSample
+import com.example.myassistant.ir.IrProbeButton
 import com.example.myassistant.ir.IrSignal
 
 private enum class IrLabTab(val label: String) {
     PAD("Remote"),
     SWEEP("Sweep"),
-    FLIPPER(".ir File"),
+    FLIPPER("Import"),
     SAVED("Saved"),
 }
 
@@ -104,6 +115,7 @@ internal fun IrRemoteScreen(
     LaunchedEffect(Unit) { viewModel.refreshIrRemotes() }
     LaunchedEffect(initialSweepCategory) {
         if (initialSweepCategory != null) {
+            viewModel.resetIrSweep()
             selectedCategory = initialSweepCategory
             activeTab = IrLabTab.SWEEP
         }
@@ -122,13 +134,11 @@ internal fun IrRemoteScreen(
     val selectedProfile = remember(allProfiles, selectedProfileId) {
         allProfiles.firstOrNull { it.id == selectedProfileId } ?: allProfiles.first()
     }
-    val carrierLabel = remember(irSupported, carrierRanges) {
-        if (irSupported) {
-            val khz = carrierRanges.joinToString(", ") { "${it.first / 1000}–${it.last / 1000} kHz" }
-                .ifEmpty { "36–40 kHz" }
-            "IR ACTIVE · $khz"
-        } else {
-            "NO HARDWARE IR · .IR LAB"
+    val carriers = remember(carrierRanges) {
+        carrierRanges.joinToString(", ") {
+            val low = it.first / 1000
+            val high = it.last / 1000
+            if (low == high) "$low" else "$low–$high"
         }
     }
 
@@ -136,69 +146,18 @@ internal fun IrRemoteScreen(
         Column(
             modifier = bodyModifier
                 .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(16.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (embedded) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("IR Blaster Lab", style = MaterialTheme.typography.titleLarge, color = colors.onBackground)
-                    Surface(
-                        shape = CircleShape,
-                        color = if (irSupported) colors.secondaryContainer else colors.surfaceVariant,
-                        border = BorderStroke(
-                            1.dp,
-                            if (irSupported) colors.secondary.copy(alpha = 0.35f) else colors.outlineVariant,
-                        ),
-                    ) {
-                        Text(
-                            text = carrierLabel,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = PrototypeMono,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (irSupported) colors.onSecondaryContainer else colors.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-            Surface(
-                shape = CircleShape,
-                color = colors.surfaceContainerHigh,
-                border = BorderStroke(1.dp, colors.outlineVariant),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(Modifier.padding(3.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                    IrLabTab.entries.forEach { tab ->
-                        val active = activeTab == tab
-                        Surface(
-                            onClick = { activeTab = tab },
-                            shape = CircleShape,
-                            color = if (active) colors.primary else Color.Transparent,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Box(
-                                modifier = Modifier.height(32.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = tab.label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                                    color = if (active) colors.onPrimary else colors.onSurfaceVariant,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
+            AssistantSectionTabs(
+                options = IrLabTab.entries,
+                current = activeTab,
+                label = { it.label },
+                onSelect = { tab ->
+                    if (activeTab == IrLabTab.SWEEP && tab != activeTab) viewModel.stopIrSweep()
+                    activeTab = tab
+                },
+            )
             statusMessage?.let { msg ->
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
@@ -225,75 +184,81 @@ internal fun IrRemoteScreen(
                 }
             }
 
-            when (activeTab) {
-                IrLabTab.PAD -> RemotePadTab(
-                    profiles = allProfiles,
-                    selected = selectedProfile,
-                    onSelectProfile = { selectedProfileId = it.id },
-                    onTransmit = { sig -> viewModel.transmitIrSignal(selectedProfile.name, sig) },
-                    onSaveCopy = {
-                        val isBuiltIn = IrDatabase.profileById(selectedProfile.id) != null
-                        val copyProfile = if (isBuiltIn) {
-                            selectedProfile.copy(
-                                id = "${selectedProfile.id}_custom",
-                                name = "${selectedProfile.name} (Custom)",
-                            )
-                        } else {
-                            selectedProfile
-                        }
-                        viewModel.saveIrProfile(copyProfile)
-                    },
-                )
-
-                IrLabTab.SWEEP -> AutoSweepTab(
-                    selectedCategory = selectedCategory,
-                    onSelectCategory = {
-                        viewModel.resetIrSweep()
-                        selectedCategory = it
-                    },
-                    sweepState = sweepState,
-                    onStart = { delayMs -> viewModel.startIrSweep(selectedCategory, delayMs) },
-                    onUniversalBlast = { viewModel.universalBlastIr(selectedCategory) },
-                    onStop = viewModel::stopIrSweep,
-                    onStepNext = { viewModel.stepIrSweep(selectedCategory) },
-                    onSaveMatched = { name ->
-                        viewModel.saveMatchedSweep(name) { saved ->
-                            selectedProfileId = saved.id
+            val pageScroll = remember(activeTab) { androidx.compose.foundation.ScrollState(0) }
+            Column(Modifier.weight(1f).fillMaxWidth().then(
+                if (activeTab == IrLabTab.SWEEP) Modifier else Modifier.verticalScroll(pageScroll),
+            )) {
+                when (activeTab) {
+                    IrLabTab.PAD -> RemotePadTab(
+                        profiles = allProfiles,
+                        selected = selectedProfile,
+                        onSelectProfile = { selectedProfileId = it.id },
+                        onTransmit = { sig -> viewModel.transmitIrSignal(selectedProfile.name, sig) },
+                        onSaveCopy = {
+                            val isBuiltIn = IrDatabase.profileById(selectedProfile.id) != null
+                            val copyProfile = if (isBuiltIn) {
+                                selectedProfile.copy(
+                                    id = "${selectedProfile.id}_custom",
+                                    name = "${selectedProfile.name} (Custom)",
+                                )
+                            } else {
+                                selectedProfile
+                            }
+                            viewModel.saveIrProfile(copyProfile)
+                        },
+                    )
+                    IrLabTab.SWEEP -> AutoSweepTab(
+                        selectedCategory = selectedCategory,
+                        onSelectCategory = {
+                            viewModel.resetIrSweep()
+                            selectedCategory = it
+                        },
+                        sweepState = sweepState,
+                        irSupported = irSupported,
+                        carriers = carriers,
+                        onStart = { button, delayMs, read -> viewModel.startIrSweep(selectedCategory, button, delayMs, read) },
+                        onStop = viewModel::stopIrSweep,
+                        onReset = viewModel::resetIrSweep,
+                        onStepNext = { button -> viewModel.stepIrSweep(selectedCategory, button) },
+                        onMark = viewModel::markIrResponse,
+                        onTest = viewModel::testIrMatch,
+                        onDismissMatch = viewModel::dismissIrMatch,
+                        onSaveMatched = { name ->
+                            viewModel.saveMatchedSweep(name) { saved ->
+                                selectedProfileId = saved.id
+                                activeTab = IrLabTab.PAD
+                            }
+                        },
+                    )
+                    IrLabTab.FLIPPER -> FlipperImportTab(
+                        onImportAndSave = { name, cat, text ->
+                            viewModel.importFlipperIr(name, cat, text) { saved ->
+                                selectedProfileId = saved.id
+                                activeTab = IrLabTab.PAD
+                            }
+                        },
+                        onTestSignal = { sig -> viewModel.transmitIrSignal("Flipper Test", sig) },
+                        onNotify = viewModel::notifyIrStatus,
+                    )
+                    IrLabTab.SAVED -> SavedRemotesTab(
+                        macros = irMacros,
+                        onRunMacro = viewModel::runIrMacro,
+                        onSaveMacro = viewModel::saveIrMacro,
+                        onDeleteMacro = viewModel::deleteIrMacro,
+                        savedRemotes = savedRemotes,
+                        onOpen = {
+                            selectedProfileId = it.id
                             activeTab = IrLabTab.PAD
-                        }
-                    },
-                )
-
-                IrLabTab.FLIPPER -> FlipperImportTab(
-                    onImportAndSave = { name, cat, text ->
-                        viewModel.importFlipperIr(name, cat, text) { saved ->
-                            selectedProfileId = saved.id
-                            activeTab = IrLabTab.PAD
-                        }
-                    },
-                    onTestSignal = { sig -> viewModel.transmitIrSignal("Flipper Test", sig) },
-                    onNotify = viewModel::notifyIrStatus,
-                )
-
-                IrLabTab.SAVED -> SavedRemotesTab(
-                    macros = irMacros,
-                    onRunMacro = viewModel::runIrMacro,
-                    onSaveMacro = viewModel::saveIrMacro,
-                    onDeleteMacro = viewModel::deleteIrMacro,
-                    savedRemotes = savedRemotes,
-                    onOpen = {
-                        selectedProfileId = it.id
-                        activeTab = IrLabTab.PAD
-                    },
-                    onCopyFlipper = {
-                        val exported = FlipperIrFormat.serialize(it.name, it.signals)
-                        clipboard.setText(AnnotatedString(exported))
-                        viewModel.notifyIrStatus("Copied ${it.name} (${it.signals.size} signals) in Flipper .ir format.")
-                    },
-                    onDelete = { viewModel.deleteIrRemote(it.id) },
-                    onNotify = viewModel::notifyIrStatus,
-                )
-            }
+                        },
+                        onCopyFlipper = {
+                            val exported = FlipperIrFormat.serialize(it.name, it.signals)
+                            clipboard.setText(AnnotatedString(exported))
+                            viewModel.notifyIrStatus("Copied ${it.name} (${it.signals.size} signals) in Flipper .ir format.")
+                        },
+                        onDelete = { viewModel.deleteIrRemote(it.id) },
+                        onNotify = viewModel::notifyIrStatus,
+                    )
+                }            }
         }
     }
 
@@ -302,45 +267,7 @@ internal fun IrRemoteScreen(
     } else {
         Scaffold(
             containerColor = colors.background,
-            topBar = {
-                Surface(color = colors.background) {
-                    Column(Modifier.statusBarsPadding()) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(CircleShape)
-                                    .semantics { contentDescription = "Back to assistant" }
-                                    .clickable(role = Role.Button) {
-                                        viewModel.stopIrSweep()
-                                        onClose()
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                AssistantGlyph(AssistantIcon.BACK, Modifier.size(20.dp), colors.onBackground)
-                            }
-                            Column(Modifier.weight(1f)) {
-                                Text("IR Blaster Lab", style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
-                                Text(
-                                    text = carrierLabel,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontFamily = PrototypeMono,
-                                    color = if (irSupported) colors.secondary else colors.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                        HorizontalDivider(color = colors.outlineVariant)
-                    }
-                }
-            },
+            topBar = { AssistantHeader("IR Lab", onClose) },
         ) { padding ->
             body(Modifier.padding(padding).navigationBarsPadding())
         }
@@ -357,33 +284,51 @@ private fun RemotePadTab(
     onSaveCopy: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = colors.surfaceContainerHigh,
-        border = BorderStroke(1.dp, colors.outlineVariant),
+    var selectRemote by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    AssistantPageHeading(
+        selected.name,
+        subtitle = "${selected.category} · ${selected.signals.size} buttons",
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("SELECT DEVICE PROFILE", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                profiles.forEach { profile ->
-                    FilterChip(
-                        selected = profile.id == selected.id,
-                        onClick = { onSelectProfile(profile) },
-                        label = { Text(profile.name, fontSize = 11.sp) },
-                    )
-                }
-            }
-        }
+        TextButton(onClick = { selectRemote = true }) { Text("Change") }
     }
-
+    if (selectRemote) {
+        AlertDialog(
+            onDismissRequest = { selectRemote = false },
+            title = { Text("Choose a remote") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        label = { Text("Search remotes") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    val matches = profiles.filter {
+                        it.name.contains(query.trim(), ignoreCase = true) || it.category.contains(query.trim(), ignoreCase = true)
+                    }
+                    Column(Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState())) {
+                        if (matches.isEmpty()) Text("No matching remotes.")
+                        matches.forEach { profile ->
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text(profile.name) },
+                                trailingIcon = {
+                                    if (profile.id == selected.id) AssistantGlyph(AssistantIcon.CHECK, Modifier.size(18.dp))
+                                },
+                                onClick = { onSelectProfile(profile); selectRemote = false; query = "" },
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { selectRemote = false }) { Text("Close") } },
+        )
+    }
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
-        color = colors.surfaceContainerHigh,
+        color = colors.surfaceContainerLow,
         border = BorderStroke(1.dp, colors.outlineVariant),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -393,7 +338,7 @@ private fun RemotePadTab(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text(selected.name, style = MaterialTheme.typography.titleMedium)
+                    Text("Controls", style = MaterialTheme.typography.titleMedium)
                     Text(
                         "${selected.category} · ${selected.brand} · ${selected.signals.size} signals",
                         style = MaterialTheme.typography.bodySmall,
@@ -460,140 +405,253 @@ private fun AutoSweepTab(
     selectedCategory: String,
     onSelectCategory: (String) -> Unit,
     sweepState: IrSweepUiState,
-    onStart: (Long) -> Unit,
-    onUniversalBlast: () -> Unit,
+    irSupported: Boolean,
+    carriers: String,
+    onStart: (IrProbeButton, Long, (() -> IrOpticalSample?)?) -> Unit,
     onStop: () -> Unit,
-    onStepNext: () -> Unit,
+    onReset: () -> Unit,
+    onStepNext: (IrProbeButton) -> Unit,
+    onMark: () -> Unit,
+    onTest: () -> Unit,
+    onDismissMatch: () -> Unit,
     onSaveMatched: (String) -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
-    var customName by rememberSaveable(selectedCategory) { mutableStateOf("My $selectedCategory") }
-    var delayMs by rememberSaveable { mutableStateOf(650L) }
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var button by rememberSaveable { mutableStateOf(IrProbeButton.POWER) }
+    var delayMs by rememberSaveable { androidx.compose.runtime.mutableLongStateOf(2_000L) }
+    var cameraEnabled by remember { mutableStateOf(false) }
+    var cameraReady by remember { mutableStateOf(false) }
+    var cameraMessage by remember { mutableStateOf<String?>(null) }
+    var preview by remember { mutableStateOf<IrCameraPreview?>(null) }
+    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        cameraEnabled = granted
+        cameraMessage = if (granted) null else "Camera permission is off. You can mark responses manually."
+    }
+    val controlsEnabled = !sweepState.running && sweepState.matchPrompt == null
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = colors.surfaceContainerHigh,
-        border = BorderStroke(1.dp, colors.outlineVariant),
-    ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("FLIPPER-STYLE UNIVERSAL AUTO-SWEEP", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-            Text(
-                "Point your phone's top IR blaster at the appliance and start sweeping. Tap \"It Worked\" as soon as the device reacts.",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                onStop()
+                preview?.release()
+                cameraEnabled = false
+                cameraReady = false
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            onStop()
+            preview?.release()
+        }
+    }
+    LaunchedEffect(sweepState.matchPrompt) {
+        if (sweepState.matchPrompt != null) {
+            cameraEnabled = false
+            cameraReady = false
+        }
+    }
+
+    var showOptions by rememberSaveable { mutableStateOf(false) }
+    var chooseCategory by remember { mutableStateOf(false) }
+
+    Column(Modifier.fillMaxSize()) {
+        Column(
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            AssistantPageHeading(
+                if (sweepState.running) "Scanning" else "Find a remote",
+                subtitle = if (sweepState.running) "$selectedCategory · ${button.label}"
+                else if (irSupported) "Aim your phone at one device."
+                else "This phone has no IR emitter.",
             )
 
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                (IrDatabase.categories + "All").forEach { cat ->
-                    FilterChip(
-                        selected = selectedCategory == cat,
-                        onClick = { onSelectCategory(cat) },
-                        label = { Text(cat, fontSize = 12.sp) },
-                    )
-                }
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Step delay:", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-                listOf(400L, 650L, 1000L).forEach { ms ->
-                    FilterChip(
-                        selected = delayMs == ms,
-                        onClick = { delayMs = ms },
-                        label = { Text("${ms}ms", fontSize = 11.sp) },
-                    )
-                }
-            }
-
-            if (sweepState.total > 0) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                    color = colors.surfaceVariant.copy(alpha = 0.55f),
-                ) {
-                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "Code ${sweepState.index + 1} / ${sweepState.total}: ${sweepState.currentBrand}",
-                            style = MaterialTheme.typography.titleSmall,
-                        )
-                        Text(
-                            text = "${sweepState.currentSignalName} · ${sweepState.currentProtocol}",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = PrototypeMono,
-                            color = colors.onSurfaceVariant,
-                        )
-                        if (sweepState.lastTxInfo.isNotBlank()) {
-                            Text(
-                                text = sweepState.lastTxInfo,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = PrototypeMono,
-                                color = colors.primary,
-                            )
+            if (!sweepState.running) {
+                PrototypeCard {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Appliance", style = MaterialTheme.typography.titleMedium)
+                        Box {
+                            OutlinedButton(onClick = { chooseCategory = true }, enabled = controlsEnabled) {
+                                Text(selectedCategory)
+                                AssistantGlyph(AssistantIcon.CHEVRON_DOWN, Modifier.padding(start = 5.dp).size(16.dp))
+                            }
+                            androidx.compose.material3.DropdownMenu(
+                                expanded = chooseCategory,
+                                onDismissRequest = { chooseCategory = false },
+                            ) {
+                                (IrDatabase.categories + "All").forEach { category ->
+                                    androidx.compose.material3.DropdownMenuItem(
+                                        text = { Text(category) },
+                                        onClick = {
+                                            chooseCategory = false
+                                            onSelectCategory(category)
+                                        },
+                                    )
+                                }
+                            }
                         }
                     }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Camera auto-stop", style = MaterialTheme.typography.titleMedium)
+                            Text("Pause when the screen or status light changes.", style = MaterialTheme.typography.bodySmall)
+                        }
+                        androidx.compose.material3.Switch(
+                            checked = cameraEnabled,
+                            enabled = controlsEnabled && irSupported,
+                            modifier = Modifier.semantics { contentDescription = "Camera auto-stop" },
+                            onCheckedChange = { checked ->
+                                if (!checked) {
+                                    cameraEnabled = false
+                                    cameraReady = false
+                                } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+                                    PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    cameraMessage = null
+                                    cameraEnabled = true
+                                } else {
+                                    cameraPermission.launch(Manifest.permission.CAMERA)
+                                }
+                            },
+                        )
+                    }
+                    TextButton(onClick = { showOptions = !showOptions }, enabled = controlsEnabled) {
+                        Text(if (showOptions) "Hide sweep options" else "Sweep options")
+                    }
+                    if (showOptions) {
+                        if (carriers.isNotBlank()) {
+                            Text("Emitter bands: $carriers kHz", style = MaterialTheme.typography.bodySmall)
+                        }
+                        Text("Command", style = MaterialTheme.typography.labelLarge)
+                        AssistantSectionTabs(IrProbeButton.entries, button, { it.label }, { button = it; onReset() })
+                        Text("Wait after each code", style = MaterialTheme.typography.labelLarge)
+                        AssistantSectionTabs(listOf(1_200L, 2_000L, 4_000L), delayMs, { "${it / 1000.0} s" }, { delayMs = it })
+                    }
                 }
             }
-
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!sweepState.running) {
-                    Button(
-                        onClick = { onStart(delayMs) },
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Text("Start Auto-Sweep")
+            cameraMessage?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            if (cameraEnabled) {
+                Text("Keep the phone steady. Place the appliance’s screen or status light inside the box.")
+                Box(Modifier.fillMaxWidth().height(198.dp), contentAlignment = Alignment.Center) {
+                    AndroidView(
+                        factory = { viewContext ->
+                            IrCameraPreview(
+                                viewContext,
+                                onReady = { cameraReady = true },
+                                onError = {
+                                    cameraEnabled = false
+                                    cameraReady = false
+                                    cameraMessage = "Rear camera unavailable. You can mark responses manually."
+                                    onStop()
+                                },
+                            ).also { preview = it }
+                        },
+                        modifier = Modifier.fillMaxSize(),
+                        onReset = null,
+                        onRelease = {
+                            it.release()
+                            if (preview === it) preview = null
+                        },
+                    )
+                    Box(Modifier.fillMaxWidth(0.25f).height(49.dp).border(2.dp, Color.White, RoundedCornerShape(4.dp)))
+                }
+                if (!cameraReady) Text("Starting camera…")
+            }
+            if (sweepState.total > 0) {
+                PrototypeCard {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Code ${sweepState.index + 1} of ${sweepState.total}", style = MaterialTheme.typography.labelLarge)
+                        Text(sweepState.currentProtocol, style = MaterialTheme.typography.labelMedium)
                     }
-                    OutlinedButton(
-                        onClick = onStepNext,
-                        modifier = Modifier.heightIn(min = 48.dp),
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Text("Step 1")
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { ((sweepState.index + 1f) / sweepState.total).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text(sweepState.currentBrand, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        listOf(sweepState.currentSignalName, sweepState.lastTxInfo).filter { it.isNotBlank() }.joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Column(Modifier.fillMaxWidth().padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (sweepState.canMarkResponse) {
+                Button(onClick = onMark, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text("Device responded")
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (sweepState.running) {
+                    OutlinedButton(onClick = onStop, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                        Text("Stop sweep")
                     }
                 } else {
                     Button(
-                        onClick = onStop,
+                        onClick = {
+                            val sample: (() -> IrOpticalSample?)? = if (cameraEnabled) ({ preview?.sample() }) else null
+                            onStart(button, delayMs, sample)
+                        },
+                        enabled = controlsEnabled && irSupported && (!cameraEnabled || cameraReady),
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.error),
-                        shape = RoundedCornerShape(12.dp),
                     ) {
-                        Text("Stop Sweep")
+                        Text(if (sweepState.index in 0 until (sweepState.total - 1)) "Continue sweep" else "Start sweep")
                     }
+                    OutlinedButton(
+                        onClick = { onStepNext(button) },
+                        enabled = controlsEnabled && irSupported,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) { Text("Next code") }
                 }
             }
+        }
 
-            if (!sweepState.running) {
-                OutlinedButton(
-                    onClick = onUniversalBlast,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Text("Universal 1-Tap Blast ($selectedCategory All Brands)", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-
-            if (sweepState.lastMatchedProfileId != null) {
-                HorizontalDivider(color = colors.outlineVariant)
-                OutlinedTextField(
-                    value = customName,
-                    onValueChange = { customName = it.take(50) },
-                    label = { Text("Save matched remote as") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(12.dp),
-                )
-                Button(
-                    onClick = {
-                        onStop()
-                        onSaveMatched(customName)
-                    },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.secondary, contentColor = colors.onSecondary),
-                    shape = RoundedCornerShape(12.dp),
-                ) {
-                    Text("It Worked — Save Remote")
-                }
-            }
+        sweepState.matchPrompt?.let { prompt ->
+            var naming by remember(prompt) { mutableStateOf(false) }
+            var name by rememberSaveable(prompt) { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = { if (!sweepState.saving) onDismissMatch() },
+                title = { Text(if (naming) "Name the device" else "Match found") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (naming) {
+                            OutlinedTextField(
+                                value = name,
+                                onValueChange = { name = it.take(60) },
+                                label = { Text("Device name") },
+                                singleLine = true,
+                                enabled = !sweepState.saving,
+                            )
+                        } else {
+                            Text(prompt)
+                            TextButton(onClick = onTest) {
+                                Text(sweepState.verificationButton?.let { "Test $it" } ?: "Retest this code")
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = !sweepState.saving && (!naming || name.isNotBlank()),
+                        onClick = { if (naming) onSaveMatched(name) else naming = true },
+                    ) { Text(if (naming) "Save device" else "Add device") }
+                },
+                dismissButton = {
+                    TextButton(onClick = onDismissMatch, enabled = !sweepState.saving) { Text("Discard") }
+                },
+            )
         }
     }
 }
@@ -604,117 +662,100 @@ private fun FlipperImportTab(
     onTestSignal: (IrSignal) -> Unit,
     onNotify: (String) -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
-    var remoteName by rememberSaveable { mutableStateOf("Living Room TV") }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var remoteName by rememberSaveable { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf("TV") }
-    var irText by rememberSaveable {
-        mutableStateOf(
-            """
-            Filetype: IR signals file
-            Version: 1
-            #
-            name: Power
-            type: parsed
-            protocol: NEC
-            address: 04 00 00 00
-            command: 08 00 00 00
-            #
-            name: Mute
-            type: parsed
-            protocol: NEC
-            address: 04 00 00 00
-            command: 09 00 00 00
-            """.trimIndent(),
-        )
-    }
+    var irText by rememberSaveable { mutableStateOf("") }
+    var showEditor by rememberSaveable { mutableStateOf(false) }
+    var importing by remember { mutableStateOf(false) }
     val parsed = remember(irText) { FlipperIrFormat.parse(irText) }
-
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = colors.surfaceContainerHigh,
-        border = BorderStroke(1.dp, colors.outlineVariant),
-    ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("FLIPPER ZERO .IR IMPORTER & SIGNAL TESTER", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedTextField(
-                    value = remoteName,
-                    onValueChange = { remoteName = it.take(50) },
-                    label = { Text("Remote name") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp),
-                )
-                OutlinedTextField(
-                    value = category,
-                    onValueChange = { category = it.take(20) },
-                    label = { Text("Category") },
-                    singleLine = true,
-                    modifier = Modifier.weight(0.6f),
-                    shape = RoundedCornerShape(12.dp),
-                )
-            }
-            val context = LocalContext.current
-            val scope = rememberCoroutineScope()
-            val openIrFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-                if (uri != null) {
-                    scope.launch {
-                        val loaded = withContext(Dispatchers.IO) {
-                            runCatching {
-                                context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use {
-                                    it.readText().take(256_000)
-                                }
-                            }.getOrNull()
+    val openIrFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            scope.launch {
+                importing = true
+                val loaded = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { reader ->
+                            val buffer = CharArray(IR_IMPORT_LIMIT + 1)
+                            var count = 0
+                            var read = reader.read(buffer, 0, buffer.size)
+                            while (read > 0) {
+                                count += read
+                                if (count == buffer.size) break
+                                read = reader.read(buffer, count, buffer.size - count)
+                            }
+                            if (count > IR_IMPORT_LIMIT) error("File too large")
+                            String(buffer, 0, count)
                         }
-                        if (!loaded.isNullOrBlank()) {
-                            irText = loaded
-                        } else {
-                            onNotify("Couldn't read that .ir file.")
-                        }
-                    }
+                    }.getOrNull()
+                }
+                importing = false
+                if (!loaded.isNullOrBlank()) {
+                    irText = loaded
+                    showEditor = false
+                    if (remoteName.isBlank()) remoteName = "Imported remote"
+                } else {
+                    onNotify("Couldn’t open this file. Choose a valid .ir file under 256,000 characters.")
                 }
             }
-            OutlinedButton(
+        }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        AssistantPageHeading("Import a remote", subtitle = "Load a Flipper .ir file or paste its signal data.")
+        PrototypeCard {
+            Button(
                 onClick = { openIrFile.launch(arrayOf("text/*", "application/octet-stream", "*/*")) },
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-            ) {
-                Text("Load .ir File from Device")
+                enabled = !importing,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) { Text(if (importing) "Reading file…" else "Choose .ir file") }
+            TextButton(onClick = { showEditor = !showEditor }) {
+                Text(if (showEditor) "Hide signal text" else if (irText.isBlank()) "Paste signal text" else "View signal text")
             }
-            OutlinedTextField(
-                value = irText,
-                onValueChange = { irText = it },
-                label = { Text("Paste Flipper .ir file contents (parsed or raw)") },
-                modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp),
-                shape = RoundedCornerShape(12.dp),
-            )
-            Text(
-                text = "Detected ${parsed.size} valid IR signal${if (parsed.size == 1) "" else "s"}",
-                style = MaterialTheme.typography.bodySmall,
-                color = if (parsed.isNotEmpty()) colors.secondary else colors.error,
-            )
-            if (parsed.isNotEmpty()) {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = { onTestSignal(parsed.first()) },
-                        modifier = Modifier.weight(1f).heightIn(min = 46.dp),
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Text("Test First (${parsed.first().name})")
-                    }
+            if (showEditor) {
+                OutlinedTextField(
+                    value = irText,
+                    onValueChange = { irText = it.take(IR_IMPORT_LIMIT) },
+                    label = { Text(".ir signal text") },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 130.dp, max = 260.dp),
+                )
+            }
+        }
+        if (irText.isNotBlank()) {
+            PrototypeCard {
+                Text(
+                    if (parsed.isEmpty()) "No supported signals found" else "${parsed.size} supported signals",
+                    style = MaterialTheme.typography.titleMedium,
+                )
+                if (parsed.isNotEmpty()) {
+                    OutlinedTextField(
+                        value = remoteName,
+                        onValueChange = { remoteName = it.take(50) },
+                        label = { Text("Remote name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = category,
+                        onValueChange = { category = it.take(20) },
+                        label = { Text("Category") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    TextButton(onClick = { onTestSignal(parsed.first()) }) { Text("Test ${parsed.first().name}") }
                     Button(
                         onClick = { onImportAndSave(remoteName, category, irText) },
-                        modifier = Modifier.weight(1f).heightIn(min = 46.dp),
-                        shape = RoundedCornerShape(12.dp),
-                    ) {
-                        Text("Save Remote")
-                    }
+                        enabled = remoteName.isNotBlank(),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    ) { Text("Save remote") }
                 }
             }
         }
     }
 }
+
+private const val IR_IMPORT_LIMIT = 256_000
 
 @Composable
 private fun SavedRemotesTab(
@@ -728,156 +769,162 @@ private fun SavedRemotesTab(
     onDelete: (IrRemoteProfile) -> Unit,
     onNotify: (String) -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
-    var macroName by remember { mutableStateOf("") }
-    var step1Target by remember { mutableStateOf("TV") }
-    var step1Button by remember { mutableStateOf("Power") }
-    var step2Target by remember { mutableStateOf("AC") }
-    var step2Button by remember { mutableStateOf("Power") }
-
-    Surface(
-        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
-        shape = RoundedCornerShape(20.dp),
-        color = colors.surfaceContainerHigh,
-        border = BorderStroke(1.dp, colors.outlineVariant),
-    ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("IR Macros (Multi-Step)", style = MaterialTheme.typography.titleSmall)
-            if (macros.isNotEmpty()) {
-                macros.forEach { macro ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(Modifier.weight(1f)) {
-                            Text(macro.name, style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                macro.steps.joinToString(" -> ") { "${it.profileQuery}:${it.buttonName}" },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.onSurfaceVariant,
-                            )
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Button(onClick = { onRunMacro(macro) }, shape = RoundedCornerShape(10.dp)) { Text("Run") }
-                            TextButton(onClick = { onDeleteMacro(macro.id) }) { Text("Del", color = colors.error) }
-                        }
-                    }
-                }
-                HorizontalDivider(color = colors.outlineVariant)
-            }
-            OutlinedTextField(
-                value = macroName,
-                onValueChange = { macroName = it.take(48) },
-                label = { Text("New macro name (e.g. Room Off)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(12.dp),
-            )
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedTextField(value = step1Target, onValueChange = { step1Target = it.take(24) }, label = { Text("Step 1 Target") }, singleLine = true, modifier = Modifier.weight(1f))
-                OutlinedTextField(value = step1Button, onValueChange = { step1Button = it.take(24) }, label = { Text("Button") }, singleLine = true, modifier = Modifier.weight(1f))
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedTextField(value = step2Target, onValueChange = { step2Target = it.take(24) }, label = { Text("Step 2 Target") }, singleLine = true, modifier = Modifier.weight(1f))
-                OutlinedTextField(value = step2Button, onValueChange = { step2Button = it.take(24) }, label = { Text("Button") }, singleLine = true, modifier = Modifier.weight(1f))
-            }
-            Button(
-                onClick = {
-                    val steps = listOf(
-                        IrMacroStep(step1Target.trim(), step1Button.trim(), 350L),
-                        IrMacroStep(step2Target.trim(), step2Button.trim(), 350L),
-                    ).filter { it.profileQuery.isNotEmpty() && it.buttonName.isNotEmpty() }
-                    if (macroName.isNotBlank() && steps.isNotEmpty()) {
-                        onSaveMacro(macroName, steps)
-                        macroName = ""
-                    }
-                },
-                enabled = macroName.isNotBlank(),
-                shape = RoundedCornerShape(10.dp),
-            ) {
-                Text("Save Macro")
-            }
-        }
-    }
-    if (savedRemotes.isEmpty()) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            color = colors.surfaceVariant.copy(alpha = 0.45f),
-            border = BorderStroke(1.dp, colors.outlineVariant),
-        ) {
-            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("No saved IR remotes yet", style = MaterialTheme.typography.titleSmall)
-                Text(
-                    "Use Remote Pad -> Save copy, Auto-Sweep -> It Worked, or Flipper .ir -> Save Remote to build your personal IR library.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
-                )
-            }
-        }
-        return
-    }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var pendingExportId by rememberSaveable { mutableStateOf<String?>(null) }
+    var menuId by remember { mutableStateOf<String?>(null) }
+    var deleting by remember { mutableStateOf<IrRemoteProfile?>(null) }
     val exportIrFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
-        val exportId = pendingExportId
+        val target = savedRemotes.firstOrNull { it.id == pendingExportId }
         pendingExportId = null
-        val target = savedRemotes.firstOrNull { it.id == exportId }
         if (uri != null && target != null) {
             scope.launch {
                 val ok = withContext(Dispatchers.IO) {
                     runCatching {
                         val serialized = FlipperIrFormat.serialize(target.name, target.signals)
-                        context.contentResolver.openOutputStream(uri)?.use { out ->
-                            out.write(serialized.toByteArray(Charsets.UTF_8))
-                        } ?: error("Null output stream")
+                        context.contentResolver.openOutputStream(uri)?.use { it.write(serialized.toByteArray(Charsets.UTF_8)) }
+                            ?: error("No output stream")
                     }.isSuccess
                 }
-                onNotify(if (ok) "Exported ${target.name}.ir" else "Couldn't export ${target.name}.ir.")
+                onNotify(if (ok) "Exported ${target.name}.ir" else "Couldn’t export ${target.name}.ir.")
             }
         }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        AssistantPageHeading("Saved remotes")
+        if (savedRemotes.isEmpty()) {
+            PrototypeCard {
+                Text("No saved remotes yet", style = MaterialTheme.typography.titleMedium)
+                Text("Find a device in Sweep or bring in a remote from Import.", style = MaterialTheme.typography.bodySmall)
+            }
+        }
         savedRemotes.forEach { profile ->
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                color = colors.surfaceContainerHigh,
-                border = BorderStroke(1.dp, colors.outlineVariant),
-            ) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(profile.name, style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        "${profile.category} · ${profile.brand} · ${profile.signals.size} signals",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Button(onClick = { onOpen(profile) }, shape = RoundedCornerShape(10.dp)) {
-                            Text("Open")
-                        }
-                        OutlinedButton(onClick = { onCopyFlipper(profile) }, shape = RoundedCornerShape(10.dp)) {
-                            Text("Copy .ir")
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                pendingExportId = profile.id
-                                exportIrFile.launch("${profile.id}.ir")
-                            },
-                            shape = RoundedCornerShape(10.dp),
+            PrototypeCard {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(profile.name, style = MaterialTheme.typography.titleMedium)
+                        Text("${profile.category} · ${profile.signals.size} buttons", style = MaterialTheme.typography.bodySmall)
+                    }
+                    TextButton(onClick = { onOpen(profile) }) { Text("Open") }
+                    Box {
+                        AssistantIconAction(AssistantIcon.CHEVRON_DOWN, "More actions for ${profile.name}", { menuId = profile.id })
+                        androidx.compose.material3.DropdownMenu(
+                            expanded = menuId == profile.id,
+                            onDismissRequest = { menuId = null },
                         ) {
-                            Text("Export .ir")
-                        }
-                        TextButton(onClick = { onDelete(profile) }) {
-                            Text("Delete", color = colors.error)
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text("Copy .ir") },
+                                onClick = { menuId = null; onCopyFlipper(profile) },
+                            )
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text("Export .ir") },
+                                onClick = {
+                                    menuId = null
+                                    pendingExportId = profile.id
+                                    exportIrFile.launch("${profile.id}.ir")
+                                },
+                            )
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text("Delete remote", color = MaterialTheme.colorScheme.error) },
+                                onClick = { menuId = null; deleting = profile },
+                            )
                         }
                     }
                 }
             }
         }
+        IrMacroSection(macros, onRunMacro, onSaveMacro, onDeleteMacro)
+    }
+
+    deleting?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("Delete ${target.name}?") },
+            confirmButton = {
+                TextButton(onClick = { onDelete(target); deleting = null }) { Text("Delete") }
+            },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun IrMacroSection(
+    macros: List<IrMacro>,
+    onRunMacro: (IrMacro) -> Unit,
+    onSaveMacro: (String, List<IrMacroStep>) -> Unit,
+    onDeleteMacro: (String) -> Unit,
+) {
+    var creating by rememberSaveable { mutableStateOf(false) }
+    var name by rememberSaveable { mutableStateOf("") }
+    var firstTarget by rememberSaveable { mutableStateOf("TV") }
+    var firstButton by rememberSaveable { mutableStateOf("Power") }
+    var secondTarget by rememberSaveable { mutableStateOf("AC") }
+    var secondButton by rememberSaveable { mutableStateOf("Power") }
+    var deleteMacro by remember { mutableStateOf<IrMacro?>(null) }
+
+    AssistantPageHeading("Macros", Modifier.padding(top = 8.dp)) {
+        TextButton(onClick = { creating = true }) { Text("New macro") }
+    }
+    if (macros.isEmpty()) {
+        Text("Run a sequence of remote buttons together.", style = MaterialTheme.typography.bodySmall)
+    }
+    macros.forEach { macro ->
+        PrototypeCard {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(macro.name, style = MaterialTheme.typography.titleMedium)
+                    Text(macro.steps.joinToString(" → ") { "${it.profileQuery} ${it.buttonName}" }, style = MaterialTheme.typography.bodySmall)
+                }
+                TextButton(onClick = { onRunMacro(macro) }) { Text("Run") }
+                AssistantIconAction(AssistantIcon.DELETE, "Delete ${macro.name}", { deleteMacro = macro })
+            }
+        }
+    }
+
+    if (creating) {
+        val steps = listOf(
+            IrMacroStep(firstTarget.trim(), firstButton.trim(), 350L),
+            IrMacroStep(secondTarget.trim(), secondButton.trim(), 350L),
+        ).filter { it.profileQuery.isNotEmpty() && it.buttonName.isNotEmpty() }
+        AlertDialog(
+            onDismissRequest = { creating = false },
+            title = { Text("New macro") },
+            text = {
+                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(name, { name = it.take(48) }, label = { Text("Macro name") }, singleLine = true)
+                    Text("Step 1", style = MaterialTheme.typography.labelLarge)
+                    OutlinedTextField(firstTarget, { firstTarget = it.take(24) }, label = { Text("Remote") }, singleLine = true)
+                    OutlinedTextField(firstButton, { firstButton = it.take(24) }, label = { Text("Button") }, singleLine = true)
+                    Text("Step 2", style = MaterialTheme.typography.labelLarge)
+                    OutlinedTextField(secondTarget, { secondTarget = it.take(24) }, label = { Text("Remote") }, singleLine = true)
+                    OutlinedTextField(secondButton, { secondButton = it.take(24) }, label = { Text("Button") }, singleLine = true)
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { onSaveMacro(name, steps); name = ""; creating = false },
+                    enabled = name.isNotBlank() && steps.isNotEmpty(),
+                ) { Text("Save macro") }
+            },
+            dismissButton = { TextButton(onClick = { creating = false }) { Text("Cancel") } },
+        )
+    }
+    deleteMacro?.let { macro ->
+        AlertDialog(
+            onDismissRequest = { deleteMacro = null },
+            title = { Text("Delete ${macro.name}?") },
+            confirmButton = { TextButton(onClick = { onDeleteMacro(macro.id); deleteMacro = null }) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = { deleteMacro = null }) { Text("Cancel") } },
+        )
     }
 }

@@ -1,4 +1,4 @@
-﻿package com.example.myassistant.voice
+package com.example.myassistant.voice
 
 import com.example.myassistant.core.SttFailure
 import com.example.myassistant.core.SttResult

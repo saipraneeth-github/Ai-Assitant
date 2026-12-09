@@ -107,9 +107,10 @@ class ReminderDeleteSkillTest {
     }
 
     @Test
-    fun yes_no_accepts_leading_yes_with_extra_words_unless_negated() {
-        assertTrue(YesNo.isYes("yes lets review it"))
-        assertTrue(YesNo.isYes("yes baby you know"))
+    fun yes_no_accepts_complete_approval_phrases() {
+        assertTrue(YesNo.isYes("yes please"))
+        assertTrue(YesNo.isYes("okay go ahead"))
+        assertTrue(!YesNo.isYes("yes lets review it"))
         assertTrue(!YesNo.isYes("yes no cancel"))
         assertTrue(!YesNo.isYes("please"))
     }

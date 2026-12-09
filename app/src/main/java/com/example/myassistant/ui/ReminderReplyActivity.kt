@@ -56,14 +56,15 @@ class ReminderReplyActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             MyAssistantTheme {
-                Scaffold { padding ->
+                Scaffold(topBar = { AssistantHeader("Reminder", ::finish) }) { padding ->
                     Column(
                         modifier = Modifier.padding(padding).padding(24.dp).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
-                        Text("Reminder", style = MaterialTheme.typography.headlineMedium)
-                        reminder?.let { Text(it.text, style = MaterialTheme.typography.titleLarge) }
-                        Text(status)
+                        PrototypeCard {
+                            reminder?.let { AssistantPageHeading(it.text) }
+                            Text(status, style = MaterialTheme.typography.bodyMedium)
+                        }
                         if (reminder != null) {
                             Button(onClick = { runReply { listen(requestPermission = true) } }) {
                                 Text("Speak reply")

@@ -67,52 +67,7 @@ internal fun MemoryScreen(viewModel: AssistantViewModel, onClose: () -> Unit) {
 
     Scaffold(
         containerColor = colors.background,
-        topBar = {
-            Surface(color = colors.background) {
-                Column(Modifier.statusBarsPadding()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .semantics { contentDescription = "Back to assistant" }
-                                .clickable(role = Role.Button, onClick = onClose),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            AssistantGlyph(AssistantIcon.BACK, Modifier.size(20.dp), colors.onBackground)
-                        }
-                        Column(Modifier.weight(1f)) {
-                            Text("Saved memory", style = MaterialTheme.typography.titleMedium, color = colors.onBackground)
-                            Text(
-                                "AES-256-GCM encrypted on-device · Second Brain",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.onSurfaceVariant,
-                            )
-                        }
-                        if (entries.isNotEmpty()) {
-                            Surface(
-                                shape = CircleShape,
-                                color = colors.primaryContainer,
-                            ) {
-                                Text(
-                                    "${entries.size} saved",
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = colors.onPrimaryContainer,
-                                )
-                            }
-                        }
-                    }
-                    HorizontalDivider(color = colors.outlineVariant)
-                }
-            }
-        },
+        topBar = { AssistantHeader("Saved memory", onClose) },
     ) { padding ->
         Column(
             modifier = Modifier

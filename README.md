@@ -7,24 +7,29 @@ offline multilingual interpreter, and personal routines. Speech, intent parsing,
 Gemma LLM run on the phone; the network is used only for grounded web search, weather, and fetching
 public pages.
 
-> **Status:** active development. Implemented: voice I/O with natural-pause handling and a Send
-> button; daily utilities (Timer, Alarm, Reminders, Notes, Lists, Weather, Navigation, Device
-> control); calls/SMS drafts, Bluetooth headset routing, and Quick Settings / widget / headset-button
-> triggers; online web Q&A (grounded Gemini search) **and** private/local article summaries with a
-> Share-to-summarize target and "summarize clipboard"; a PII-free action history with transactional
-> undo and per-tool policies; local Gemma capture (note + reminder), personal-data search, and
-> write/rewrite drafts; an offline two-speaker interpreter; saved places + a commute routine; and a
-> saved-memory manager (view/edit/delete/clear). See [`docs/TASKS.md`](docs/TASKS.md) for the roadmap
-> and [`docs/PROGRESS.md`](docs/PROGRESS.md) for the latest handoff. **Read [`AGENTS.md`](AGENTS.md)
+> **Status:** active development (Material 3 4-tab redesign: **Assistant**, **Memory**, **IR Lab**,
+> **Engine**, plus top-bar **Translate** and **Settings** overlays). Implemented: unified on-device
+> voice I/O (`UnifiedSpeechEngine` with Indic/English speech packs + Android STT/TTS), instant
+> offline greetings (`GreetingSkill`), daily utilities (Timer, Alarm, Reminders, Notes, Lists,
+> Weather, Navigation + Maps live traffic monitoring, Device control), calls/SMS/WhatsApp drafts &
+> replies, Bluetooth commute routing (`BluetoothCommuteMonitor` + `CommuteModeScreen`), digital
+> assistant role integration (`VoiceInteractionService`, `VOICE_COMMAND`, `SEARCH_LONG_PRESS`,
+> Quick Settings tile, widget, app shortcuts, headset media button), IR Blaster remote + macros +
+> Flipper `.ir` SAF import/export (`IR Lab`), online & private/local web/article summaries,
+> Second-Brain local search/capture/writing helpers, an offline two-speaker interpreter, custom voice
+> routines + Morning Daily Digest, AES-256-GCM at-rest encryption (`LocalFileCrypto`), and System
+> Diagnostics. See [`docs/TASKS.md`](docs/TASKS.md) for the roadmap and
+> [`docs/PROGRESS.md`](docs/PROGRESS.md) for the latest handoff. **Read [`AGENTS.md`](AGENTS.md)
 > first** — it is the source of truth for rules.
 >
 > Wikipedia reference lookups and public article highlights work without an API key. Configure a
 > search provider in `local.properties` for broader in-chat web results. For time-sensitive web
 > questions without a configured provider, MyAssistant can offer an approved browser search.
 >
-> The local Gemma model is **side-loaded** (`adb push`, below); it is not bundled. Wake-word listening
-> is **off by default** and not shipped — see [`docs/CAR_AND_HANDSFREE.md`](docs/CAR_AND_HANDSFREE.md).
-> Vision/smart-home features are gated feasibility work, not enabled — see
+> The local Gemma model is **side-loaded** (`adb push`, below); it is not bundled. Opt-in
+> openWakeWord listening (`VoiceForegroundService`) is **off by default** and requires
+> installing wake-word weights locally — see [`docs/CAR_AND_HANDSFREE.md`](docs/CAR_AND_HANDSFREE.md).
+> Vision/smart-home features remain gated feasibility work — see
 > [`docs/GATE_L_MULTIMODAL.md`](docs/GATE_L_MULTIMODAL.md).
 
 ## Requirements
@@ -64,9 +69,10 @@ Then open **MyAssistant**, tap **Talk**, and try things like:
 - `what did I say about the bike?` · `search my notes for warranty` (local recall, works without the model)
 - `rewrite this politely: ...` · `draft a short reply saying ...` · `clean up my last note` (drafts stay reviewable)
 - `save my home address as 12 MG Road` · `take me home` · `start my commute` · `focus mode for 25 minutes` · `good night`
-- `remember that my passport is in the drawer` · `what do you remember?` (manage in Settings → Manage saved memory)
+- `remember that my passport is in the drawer` · `what do you remember?` (manage in the **Memory** tab or **Settings → Personal Memory**)
+- `check traffic to work` · `start my commute` · `open driving mode` · `tv power` / `create a movie night routine`
 
-Tap **Interpreter** in the top bar and choose a language for each speaker. For Odisha, choose
+Tap **Translate** in the top bar (two-speaker Interpreter) and choose a language for each speaker. For Odisha, choose
 Odia and English, Telugu, or Hindi. Tap the keyboard icon to translate text offline with the
 installed Gemma model. The app's web lookup mode does not change how Interpreter works.
 To install standalone playback in a USB-connected debug build, run
@@ -82,8 +88,8 @@ one side and English, Telugu, or Hindi on the other, then take turns tapping the
 The Interpreter uses Android's on-device recognizer when a standalone microphone pack is absent.
 Interpreter turns stay in RAM and are discarded on Clear or exit.
 
-Gemma uses up to six recent exchanges to answer follow-ups. Use **New** to start a fresh chat, or
-reopen a saved chat from **History** to continue it. Saved chats are stored on this phone.
+Gemma uses up to six recent exchanges to answer follow-ups. Use **New** in the top bar to start a fresh chat, or
+reopen a saved chat from the **Memory** tab (**Chats**) to continue it. Saved chats and personal memory are encrypted at rest on this phone.
 
 To test media commands, start playback and enable MyAssistant under Android **Notification access**.
 Playback controls use this access to find the active player. Named-song search depends on whether the
@@ -110,31 +116,42 @@ adb shell run-as com.example.myassistant mkdir -p files/models
 adb shell run-as com.example.myassistant cp /data/local/tmp/gemma-4-E2B-it.litertlm files/models/gemma-4-E2B-it.litertlm
 ```
 
-Tap **Refresh model status**, open **Test local model**, enter a short prompt, and tap
-**Generate (streamed)**. Try cancelling a longer response, starting another, and releasing the
-model. This build uses CPU text inference.
+Open the **Engine** tab, tap **Refresh**, then run a prompt under **Live Model Debug** to verify
+streamed text, cancellation, and unload behavior. Lookups and wake-word status pills also appear in
+the top status header.
 
-You can also trigger the assistant from the **Quick Settings tile**, the **home-screen widget**, or a
-**headset play/pause button** (while the app is open).
+You can also trigger the assistant from the **Quick Settings tile**, the **home-screen widget**,
+**app shortcuts**, the **headset / Bluetooth `VOICE_COMMAND` or media button**, or by selecting
+MyAssistant as Android's **Default digital assistant** (`Settings → Default apps → Digital assistant`).
 
 ## Project layout
 ```
 app/src/main/java/com/example/myassistant/
-  core/      contracts: Utterance, Skill, SkillRouter, Orchestrator, SttEngine, TtsEngine, AssistantMode
-  voice/     AndroidSttEngine, AndroidTtsEngine
-  nlu/       pure parsers: Time, Note, List, Reminder, Weather, Navigation, Device, Call, Sms, WebQuery
-  skills/    Timer, Alarm, Reminder, Notes, Lists, Weather, Navigation, Device, Call, Sms, Web,
-             Capture, PersonalSearch, WriteAssist, Briefing, Routine, Media, Notification, WhatsApp,
-             Undo, UnitConvert, Calculator, ClipboardSummarize, PersonalMemory, ContactResolver
-  data/      Room v2 (AppDatabase + Note/ListItem/Reminder/ActionLog/ToolPolicy entities & DAOs),
-             SettingsStore + PlacesStore (DataStore), PersonalMemoryStore, SmartHomeGate, Secrets
-  service/   ReminderScheduler, ReminderReceiver, BootReceiver, AssistantTileService, NotificationAccessService
-  voice/     AndroidSttEngine, AndroidTtsEngine, SpeechSession, AudioSessionManager (Bluetooth), HeadsetTrigger
-  web/       OpenMeteoClient, GeminiGroundedSearch, PrivatePipeline + PrivateSearch (Programmable/Brave),
-             ReadabilityExtractor, TextRank, ConnectivityChecker, SearchCache, GoogleHandoff
-  ui/        Compose screen, ViewModel, Interpreter + Memory + VoiceSettings screens, ShareActivity,
-             permission helper, AssistantWidget, ResultsPanel
-  llm/       ModelManager, LiteRtLlmEngine (LiteRT-LM 0.18.0), LocalTranslator, GateL + MultimodalGate (debug)
+  core/      contracts & turn runtime: Utterance, Skill, SkillRouter, Orchestrator, SttEngine, TtsEngine,
+             AssistantMode, Confirm, InternetLookups, StreamingSpeech, WakeCommandCapture
+  nlu/       pure parsers: Time, Note, List, Reminder, Weather, Navigation, Device, Call, Sms,
+             WebQuery, Media, WhatsApp, ReminderClock, IntentProposal
+  skills/    Greeting, Timer, Alarm, Reminder, ReminderStatus, Notes, Lists, Weather, Navigation, Device,
+             Call, Sms, Web, Capture, PersonalSearch, WriteAssist, Briefing, Routine, IrSkill, Media,
+             Notification, WhatsApp, WhatsAppReply, Undo, UnitConvert, Calculator, ClipboardSummarize,
+             PersonalMemory, Capability, ActivityPatterns, IntentRefinement, MemoryLearner, ContactResolver
+  data/      Room (AppDatabase + Note/ListItem/Reminder/ActionLog/ToolPolicy entities & DAOs),
+             SettingsStore + PlacesStore (DataStore), LocalFileCrypto (AES-256-GCM), PersonalMemoryStore,
+             ChatHistoryStore, CustomRoutineStore, PersonalKnowledgeIndex, LocalDocumentReader, SmartHomeGate, Secrets
+  ir/        Infrared blaster support: IrTransmitter, IrDatabase, IrEncoders, FlipperIrFormat,
+             IrRemoteStore, IrMacroStore
+  service/   ReminderScheduler, ReminderReceiver, ReminderAnnouncementService, BootReceiver, DailyDigestScheduler,
+             DailyDigestReceiver, AssistantTileService, NotificationAccessService, MediaButtonReceiver,
+             VoiceForegroundService, AssistantRecognitionService, AssistantVoiceInteractionService/SessionService
+  voice/     UnifiedSpeechEngine, AndroidSttEngine, AndroidTtsEngine, SpeechSession, AudioSessionManager,
+             BluetoothCommuteMonitor, HeadsetTrigger, HeadsetKeys, IndicSpeechRecognizer, IndicVoiceEngine,
+             SherpaQwenAsr, SherpaWhisperAsr, SileroVad, OnnxWakeWord, SaarasV4WebSocketClient
+  web/       OpenMeteoClient, GeminiGroundedSearch, PrivatePipeline + PrivateSearch (Programmable/Brave/DDG),
+             ReadabilityExtractor, TextRank, WikipediaSearch, ConnectivityChecker, SearchCache, GoogleHandoff
+  ui/        4-tab Material 3 Compose UI (AssistantScreen, MemoryScreen, IrRemoteScreen, AssistantModelTab,
+             AssistantSettingsTab, CommuteModeScreen, DiagnosticsScreen, InterpreterScreen, VoiceSettingsScreen),
+             AssistantViewModel, AssistantWidget, AppShortcuts, ShareActivity, ReminderReplyActivity, PermissionGate
+  llm/       ModelManager, LiteRtLlmEngine, LocalTranslator, GateL + MultimodalGate (debug)
 ```
 
 ## Documentation
@@ -145,20 +162,22 @@ app/src/main/java/com/example/myassistant/
 - [`docs/SPEC_INTENTS.md`](docs/SPEC_INTENTS.md) — phrases → skills → slots.
 - [`docs/CONVENTIONS.md`](docs/CONVENTIONS.md) — code style, privacy, tests.
 - [`docs/PROGRESS.md`](docs/PROGRESS.md) — handoff log + verified API/version facts.
-- [`docs/CAR_AND_HANDSFREE.md`](docs/CAR_AND_HANDSFREE.md) — car/steering-wheel + wake-word feasibility.
+- [`docs/CAR_AND_HANDSFREE.md`](docs/CAR_AND_HANDSFREE.md) — car/steering-wheel + opt-in wake-word notes.
 - [`docs/GATE_L_MULTIMODAL.md`](docs/GATE_L_MULTIMODAL.md) — Gate L image-input probe + smart-home gate.
-- [`docs/STORAGE_SECURITY.md`](docs/STORAGE_SECURITY.md) — encrypted-at-rest storage evaluation.
+- [`docs/STORAGE_SECURITY.md`](docs/STORAGE_SECURITY.md) — AES-256-GCM at-rest file encryption details.
 
 ## Privacy
 No transcript/contact/message logging; the action history is PII-free (operation type + outcome only).
-Notes, reminders, lists and saved memory stay on the phone (`allowBackup=false`). API keys live only
-in `local.properties` → `BuildConfig`. Private and Online lookups show the destination and exact query
-or URL for approval; Offline disables new lookups. Article highlights and notification previews are
-processed on the phone. Interpreter turns live in RAM only and are discarded on Clear/exit. Drafts
-(SMS/WhatsApp/ETA/writing) are always reviewed before any handoff — nothing is auto-sent. The
-microphone is push-to-talk; there is no always-on listening. Saved memory can be viewed, edited,
-individually deleted, or wiped in **Settings → Manage saved memory**. Encrypted-at-rest storage is
-evaluated but not yet enabled — see [`docs/STORAGE_SECURITY.md`](docs/STORAGE_SECURITY.md).
+Notes, reminders, lists, custom routines, saved chats, and personal memory stay on the phone
+(`allowBackup=false`), and `memory.md`, `chat_history.json`, and `custom_routines.json` are encrypted
+at rest via `AndroidKeyStore` AES-256-GCM ([`LocalFileCrypto`](app/src/main/java/com/example/myassistant/data/LocalFileCrypto.kt);
+see [`docs/STORAGE_SECURITY.md`](docs/STORAGE_SECURITY.md)). API keys live only in `local.properties` → `BuildConfig`.
+Private and Online lookups show the destination and exact query or URL for approval; Offline disables new lookups.
+Article highlights and notification/traffic alerts are processed on the phone. Interpreter turns live in RAM only
+and are discarded on Clear/exit. Drafts (SMS/WhatsApp/ETA/writing) are always reviewed before any handoff —
+nothing is auto-sent. Wake-word listening is strictly opt-in and OFF by default; by default microphone input is
+push-to-talk or explicit assistant button trigger. Saved memory can be viewed, edited, individually deleted, or wiped
+from the **Memory** tab or **Settings → Personal Memory**.
 
 ## License
 See [`NOTICE`](NOTICE) for third-party libraries and their licenses.

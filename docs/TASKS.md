@@ -10,6 +10,44 @@ Rule: do tasks in ID order within a phase. A task needs its `Deps` done.
 
 ## Reliability overhaul
 
+### [x] T-088d App-wide Android UI refresh
+
+- [x] Unify main navigation, page headers, and the light and dark palettes.
+- [x] Group Memory, Settings, and Engine controls. Simplify IR Lab and keep sweep actions visible.
+- [x] Build the APK, pass JVM tests and lint, and install on the I2220.
+- [x] On the phone, open all main tabs, all Settings sections, Translate, and all IR Lab sections.
+  Focus the Assistant composer, check Back from Translate, and verify Start sweep is visible.
+- [ ] Follow-up device coverage: repeat at a larger font scale and verify Stop and Device
+  responded stay visible while a live sweep scrolls. Coordinate the appliance check with T-088c.
+
+### [~] T-088c Flipper Jr IR device discovery
+
+- [x] Package supported profiles with their licenses and include saved and imported remotes
+  in Power and Volume Up sweeps.
+- [x] Track the exact waveform and stop on a sustained camera response or a manual mark.
+  Offer a second command where available and add the named device only after approval.
+- [x] Build and install the debug APK on the I2220. Run lint and the JVM discovery checks
+  for each catalog category and for cancellation after an optical match.
+- [ ] On an IR-capable phone, aim at a TV and frame its status lamp or picture in Sweep.
+  Enable Camera auto-stop, start Power sweep, verify the candidate holds when the TV responds,
+  then test another button and save a name. Repeat with camera permission denied using
+  Device responded. Repeat on a non-TV appliance with a known compatible IR remote.
+
+### [~] T-088b Confirmation, speech privacy, and Maps alerts
+
+- [x] Restrict approvals to complete phrases, restore SMS readback, keep Android speech
+  on-device, and remove transcript logging.
+- [x] Deliver Maps delays through a private notification channel, handle failed directions
+  handoffs, and check actual English speech availability in the Engine tab.
+- [x] Build the debug APK, run the JVM suite including changed-command approvals, and run lint.
+- [ ] On a phone with a test recipient, request a carrier SMS by voice. Verify that the assistant
+  reads the exact message and last four digits. Reply with a different request, then say “no.”
+  The original action should stay unapproved and then cancel.
+- [ ] Check that the Engine tab distinguishes Android on-device recognition from the Moonshine
+  command pack. Check “traffic ahead” during Maps navigation with notification access granted,
+  then try a destination with Maps disabled and without a browser. Check that the app reports
+  the handoff failure.
+
 ### [~] Phase 1 · Shared speech recognition
 Verify the bundled Silero detector, foreground capture and local decoding on the phone.
 The app runs speech recognition on-device. Live microphone verification still covers

@@ -45,11 +45,10 @@ class AndroidSttEngine(
     private val englishCommandSpeech: suspend ((Float) -> Unit) -> SttResult? = { null },
     private val stitchDictation: suspend () -> Boolean = { false },
     private val speechLocale: suspend () -> Locale = { Locale.getDefault() },
-    private val isOnline: () -> Boolean = { false },
     private val onListenStart: () -> Unit = {},
     private val onListenEnd: () -> Unit = {},
     private val offlineSpeech: (suspend (Locale, Boolean, (String) -> Unit, (Float) -> Unit) -> SttResult?)? = null,
-    private val preferOffline: suspend () -> Boolean = { false },
+    private val preferLocalModel: suspend () -> Boolean = { false },
     private val finishOfflineSpeech: () -> Unit = {},
 ) : SttEngine {
     private val active = AtomicReference<Job?>()
@@ -104,7 +103,6 @@ class AndroidSttEngine(
             val locale = if (shortEnglishReply && requested.language != "en") Locale.forLanguageTag("en-IN") else requested
             val wakeCommand = currentCoroutineContext()[WakeCommandCapture.Key] != null
             val canTryEnglishCommand = !shortEnglishReply && locale.language == "en" && localeOverride == null
-            val forceOffline = !isOnline() || preferOffline()
             var priorLocalFailure: SttResult.Failure? = null
             if (!shortEnglishReply) {
                 if (wakeCommand && canTryEnglishCommand) {
@@ -123,7 +121,7 @@ class AndroidSttEngine(
             // When offline (or in Offline-only mode), prefer on-device Silero VAD + Whisper/Moonshine
             // directly instead of stalling on unavailable/silent platform on-device recognizers.
             val indicLocaleRun = !shortEnglishReply && !wakeCommand && locale.language in setOf("te", "or")
-            if (forceOffline && localeOverride == null && replyHints == null && !wakeCommand && !indicLocaleRun) {
+            if (localeOverride == null && replyHints == null && !wakeCommand && !indicLocaleRun && preferLocalModel()) {
                 offlineSpeech?.invoke(locale, confirmation, onPartial, onRmsChanged)?.let { local ->
                     if (local is SttResult.Text ||
                         (local is SttResult.Failure && local.reason in setOf(SttFailure.NO_MATCH, SttFailure.TIMEOUT, SttFailure.NO_PERMISSION))
@@ -143,15 +141,8 @@ class AndroidSttEngine(
                 if (local is SttResult.Failure && priorLocalFailure == null) priorLocalFailure = local
             }
             val interpreter = localeOverride != null
-            val primary = runSession(confirmation, locale, interpreter, onPartial, onRmsChanged, replyHints, allowOnline = false)
+            val primary = runSession(confirmation, locale, interpreter, onPartial, onRmsChanged, replyHints)
             if (primary is SttResult.Text) return@withMicrophone primary
-            if ((primary is SttResult.Failure && primary.reason in setOf(SttFailure.UNAVAILABLE, SttFailure.NETWORK, SttFailure.OTHER)) &&
-                !forceOffline && isOnline() && SpeechRecognizer.isRecognitionAvailable(context)
-            ) {
-                onPartial("")
-                val online = runSession(confirmation, locale, interpreter, onPartial, onRmsChanged, replyHints, allowOnline = true)
-                if (online is SttResult.Text) return@withMicrophone online
-            }
             if (confirmation && primary is SttResult.Failure && primary.reason in setOf(SttFailure.NO_MATCH, SttFailure.TIMEOUT)) {
                 offlineSpeech?.invoke(locale, true, onPartial, onRmsChanged)?.let { if (it is SttResult.Text) return@withMicrophone it }
                 if (locale.language == "en") {
@@ -185,7 +176,7 @@ class AndroidSttEngine(
             val englishFallback = offlineEnglishFallback(locale)
             if (englishFallback != null) {
                 onPartial("")
-                val fallback = runSession(confirmation, englishFallback, interpreter, onPartial, onRmsChanged, replyHints, allowOnline = false)
+                val fallback = runSession(confirmation, englishFallback, interpreter, onPartial, onRmsChanged, replyHints)
                 if (fallback is SttResult.Text) return@withMicrophone fallback
                 if (!fallback.needsRegionalFallback()) {
                     if (canTryEnglishCommand && !wakeCommand) {
@@ -198,7 +189,7 @@ class AndroidSttEngine(
             val alternative = installedAlternative(locale, englishFallback)
             if (alternative != null) {
                 onPartial("")
-                val altResult = runSession(confirmation, alternative, interpreter, onPartial, onRmsChanged, replyHints, allowOnline = false)
+                val altResult = runSession(confirmation, alternative, interpreter, onPartial, onRmsChanged, replyHints)
                 if (altResult is SttResult.Text || !altResult.needsRegionalFallback()) return@withMicrophone altResult
             }
 
@@ -254,11 +245,10 @@ class AndroidSttEngine(
         onPartial: (String) -> Unit,
         onRmsChanged: (Float) -> Unit,
         replyHints: List<String>?,
-        allowOnline: Boolean = false,
     ): SttResult {
         val wakeCommand = currentCoroutineContext()[WakeCommandCapture.Key] != null
         val session = SpeechSession(stitch = !wakeCommand && !confirmation && !interpreter && replyHints == null && stitchDictation()) { confirm ->
-            recognize(confirm, locale, interpreter, replyHints, allowOnline)
+            recognize(confirm, locale, interpreter, replyHints)
         }
         activeSession.set(session)
         return session.listen(confirmation, onPartial, onRmsChanged)
@@ -279,7 +269,6 @@ class AndroidSttEngine(
         locale: Locale,
         interpreter: Boolean,
         replyHints: List<String>?,
-        allowOnline: Boolean = false,
     ) = callbackFlow {
         fun finish(event: RecognitionEvent) {
             trySend(event)
@@ -295,11 +284,7 @@ class AndroidSttEngine(
 
         val id = ++nextSegment
         val rec = try {
-            if (allowOnline && SpeechRecognizer.isRecognitionAvailable(context)) {
-                SpeechRecognizer.createSpeechRecognizer(context)
-            } else {
-                VoiceForegroundService.newOfflineRecognizer(context)
-            }
+            VoiceForegroundService.newOfflineRecognizer(context)
         } catch (_: SecurityException) {
             finish(RecognitionEvent.Error(SttFailure.NO_PERMISSION))
             return@callbackFlow
@@ -375,7 +360,7 @@ class AndroidSttEngine(
 
         try {
             rec.setRecognitionListener(listener)
-            rec.startListening(recognitionIntent(confirmation, locale, interpreter, replyHints, allowOnline))
+            rec.startListening(recognitionIntent(confirmation, locale, interpreter, replyHints))
         } catch (_: SecurityException) {
             finish(RecognitionEvent.Error(SttFailure.NO_PERMISSION))
         } catch (e: RuntimeException) {
@@ -393,12 +378,11 @@ class AndroidSttEngine(
         locale: Locale,
         interpreter: Boolean,
         replyHints: List<String>? = null,
-        allowOnline: Boolean = false,
     ) =
         Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale.toLanguageTag())
-            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, !allowOnline)
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, if (confirmation) 2 else 3)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             if (!confirmation && replyHints == null) {

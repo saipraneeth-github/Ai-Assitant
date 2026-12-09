@@ -5,6 +5,16 @@ This product includes third-party software. Versions are tracked in gradle/libs.
 Licenses below were verified against the linked project sources. Re-check when changing versions.
 The coverage checklist at the bottom maps every catalog entry to a license section.
 
+Flipper IRDB profiles for TVs, fans, AV receivers, projectors, and set-top boxes are bundled under the MIT license.
+Copyright (c) Flipper Zero. Source revision f7b15366521cc81ba11b341538f0097bddbb748b.
+https://github.com/flipperdevices/IRDB/tree/f7b15366521cc81ba11b341538f0097bddbb748b/database/categories
+The original license is shipped in app/src/main/assets/ir_catalog/LICENSE-Flipper-IRDB.txt.
+
+The Daikin FTXS25CVMB and Midea MSY-12HRDN1 profiles derive from the MIT-licensed climate captures
+in smartHomeHub/SmartIR at revision 3dca407e3c475b57c02c08b97ae521a4ef0bbf43 (1100.json and 1382.json).
+https://github.com/smartHomeHub/SmartIR/tree/3dca407e3c475b57c02c08b97ae521a4ef0bbf43/codes/climate
+The original license is shipped in app/src/main/assets/ir_catalog/LICENSE-SmartIR.txt.
+
 ================================================================================
 Apache License 2.0  (shipped in the app)
 ================================================================================

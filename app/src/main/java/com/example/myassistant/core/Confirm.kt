@@ -4,14 +4,13 @@ object YesNo {
     private val yes = setOf(
         "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "go ahead",
         "yes please", "okay yes", "yes go ahead", "okay go ahead", "yes do it", "please do it",
-        "do it", "send it", "send", "call", "call him", "call her", "go", "proceed",
+        "do it", "proceed", "definitely", "absolutely", "affirmative",
         "haan", "haa", "yes yes", "ok ok", "okay okay",
     )
-    private val yesLead = Regex("""^(?:yes|yeah|yep|yup|sure|ok|okay|confirm|definitely|absolutely|affirmative|send|call|proceed|haan)\b""")
     private val no = setOf("no", "nope", "nah", "cancel", "stop", "don't", "dont", "never mind")
     private val rejection = Regex("""\b(?:no|nope|nah|cancel|stop|don't|dont|do not|never mind)\b""")
 
-    fun isYes(text: String): Boolean = text in yes || (yesLead.containsMatchIn(text) && !isNo(text))
+    fun isYes(text: String): Boolean = text in yes
     internal fun isNo(text: String): Boolean = rejection.containsMatchIn(text)
     internal fun isStandaloneReply(text: String): Boolean =
         text in yes || text in no || text in setOf("no thanks", "no thank you", "cancel that", "do not")

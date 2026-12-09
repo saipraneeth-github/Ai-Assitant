@@ -55,21 +55,23 @@ below can become Gradle modules later if independent build or release needs just
 
 | Package | Ownership |
 | --- | --- |
-| `ui`, `voice` | Compose, typed commands, Android on-device STT, Android TTS |
+| `ui`, `voice` | Compose 4-tab UI (`Assistant`, `Memory`, `IR Lab`, `Engine`) + Settings/Commute/Diagnostics/Interpreter overlays, unified on-device/Android STT, Android TTS, opt-in wake word, BT commute routing |
 | `core` | Turn state, source of input, rule-first router, pending approvals and permission results |
 | `nlu` | Pure rule and JSON parsers |
 | `skills` | Typed tool catalog, dispatch policy, and deterministic Android or repository adapters |
+| `ir` | Consumer IR transmitter, Flipper `.ir` parser/serializer, remote & macro persistence |
 | `llm` | LiteRT-LM, model files, cancellation and warm/idle lifecycle |
-| `data`, `web` | Room, DataStore, and network clients behind explicit approval |
+| `data`, `web` | Room, DataStore, AES-256-GCM at-rest `LocalFileCrypto` stores, and network clients behind explicit approval |
+| `service` | Voice interaction & recognition services, microphone FGS, tile, notification access (incl. Maps traffic alerts), reminders & daily digest |
 
 Voice or typed input enters the same router. External data is rejected before it can match a
 rule, reach the model, or answer a pending confirmation. On a rule miss, Kotlin selects relevant
 tool declarations and asks Gemma for a proposal. Validation precedes approval or execution.
 Ordinary conversation goes to a separate offline Gemma answer prompt with no tool dispatch.
-The prompt includes up to six recent local question-and-answer pairs. Chat History saves sessions
-in app-private storage and rehydrates recent exchanges when a chat reopens. Conversation history
+The prompt includes up to six recent local question-and-answer pairs. Chat History saves encrypted sessions (`LocalFileCrypto` AES-256-GCM)
+in app-private storage and rehydrates recent exchanges when a chat reopens from the **Memory** tab. Conversation history
 stays out of web requests and the action prompt. “Clear conversation context” clears the active
-model context. Saved sessions can be removed from History.
+model context. Saved sessions can be removed from **Memory → Chats**.
 Recognized arithmetic expressions go straight to Kotlin. Detected word problems may use Gemma
 to extract a single calculate expression, which Kotlin validates and evaluates. Both paths read
 back the expression and result. Explicitly live questions and a model reply

@@ -80,41 +80,42 @@ class NavigationSkill(
     }
 
     private suspend fun checkTraffic(ctx: SkillContext, requested: String): AssistantResponse {
-        val mapsStatus = if (NotificationAccessService.isGranted(ctx.appContext)) {
-            NotificationAccessService.latestMapsTraffic()
-        } else null
         val label = requested.lowercase().trim()
-        val destination = if (label.isNotEmpty()) resolvePlace(label) ?: requested else ""
-        if (!mapsStatus.isNullOrBlank() && destination.isBlank()) {
-            return AssistantResponse(
-                spoken = "Google Maps says: $mapsStatus",
-                display = "Live Google Maps status: $mapsStatus",
-            )
-        }
-        val target = destination.ifBlank { resolvePlace("work") ?: resolvePlace("home") ?: "" }
-        if (target.isBlank()) {
-            return if (!mapsStatus.isNullOrBlank()) {
-                AssistantResponse("Google Maps says: $mapsStatus")
-            } else {
-                AssistantResponse("Say a destination like \"check traffic to work\" or \"traffic to Madhapur\", or start Google Maps navigation for live delay alerts.")
+        val target = when {
+            label.isBlank() -> {
+                if (NotificationAccessService.isGranted(ctx.appContext)) {
+                    NotificationAccessService.latestMapsTraffic()?.let { status ->
+                        return AssistantResponse("Google Maps says: $status")
+                    }
+                }
+                resolvePlace("work") ?: resolvePlace("home") ?: return AssistantResponse(
+                    "Say a destination like \"check traffic to work\" or \"traffic to Madhapur\", or start Google Maps navigation for live delay alerts.",
+                )
             }
+            label == "home" || label == "work" -> resolvePlace(label)
+                ?: return AssistantResponse("Save your $label address first, then ask again.")
+            else -> resolvePlace(label) ?: requested
         }
         val encoded = Uri.encode(target)
         val routeIntent = Intent(
             Intent.ACTION_VIEW,
             Uri.parse("https://www.google.com/maps/dir/?api=1&destination=$encoded&travelmode=driving"),
-        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).setPackage("com.google.android.apps.maps")
-        runCatching { ctx.appContext.startActivity(routeIntent) }
-            .onFailure {
-                val fallback = Intent(Intent.ACTION_VIEW, Uri.parse("google.navigation:q=$encoded"))
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                runCatching { ctx.appContext.startActivity(fallback) }
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).setPackage(NotificationAccessService.MAPS_PACKAGE)
+        return try {
+            ctx.appContext.startActivity(routeIntent)
+            AssistantResponse("Opening Google Maps traffic route to $target.")
+        } catch (_: ActivityNotFoundException) {
+            val fallback = routeIntent.setPackage(null)
+            try {
+                ctx.appContext.startActivity(fallback)
+                AssistantResponse("Opening directions to $target.")
+            } catch (_: ActivityNotFoundException) {
+                AssistantResponse(Spoken.failed("open directions to $target"))
+            } catch (_: SecurityException) {
+                AssistantResponse(Spoken.failed("open directions to $target"))
             }
-        val msg = if (!mapsStatus.isNullOrBlank()) {
-            "Google Maps reports: $mapsStatus. Opening live traffic route to $target."
-        } else {
-            "Opening Google Maps traffic route to $target."
+        } catch (_: SecurityException) {
+            AssistantResponse(Spoken.failed("open Google Maps"))
         }
-        return AssistantResponse(spoken = msg, display = msg)
     }
 }

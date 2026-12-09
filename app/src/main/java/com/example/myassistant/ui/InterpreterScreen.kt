@@ -100,6 +100,7 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
             .fillMaxSize()
             .background(colors.background),
     ) {
+        AssistantHeader("Translate", onBack)
         // --- TOP HALF (50%): Speaker A ---
         InterpreterHalfPanel(
             language = pair.a,
@@ -130,8 +131,7 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
             canReplay = idle && lastTurnForTop != null,
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth()
-                .statusBarsPadding(),
+                .fillMaxWidth(),
             onSelectLanguage = session::setTopLanguage,
             onMicClick = {
                 if (activeSpeaker == pair.a && !idle) session.stop()
@@ -152,7 +152,7 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
                 HorizontalDivider(color = colors.outlineVariant)
                 if (!viewModel.modelInstalled) {
                     Text(
-                        text = "Install Gemma in the Model tab to translate offline.",
+                        text = "Install Gemma from Engine to translate offline.",
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.error,
                         textAlign = TextAlign.Center,
@@ -194,17 +194,6 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(colors.surfaceVariant)
-                                .semantics { contentDescription = "Back" }
-                                .clickable(role = Role.Button, onClick = onBack),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            AssistantGlyph(AssistantIcon.BACK, Modifier.size(17.dp), colors.onSurface)
-                        }
                         Surface(
                             onClick = { session.swapLanguages() },
                             enabled = idle,

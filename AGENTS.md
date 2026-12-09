@@ -64,5 +64,4 @@ Before using any external library, Android API added after API 31, REST endpoint
 | `app/src/`, `app/schemas/`, `docs/`, `prompts/`, `README.md`, `AGENTS.md`, `NOTICE`, and `plan.md` | Commit | Sync |
 | Gradle build files, `gradle/` including the wrapper JAR, `gradlew`, `gradlew.bat`, and `local.properties.example` | Commit | Sync |
 | `local.properties`, API keys, signing keystores, and personal app data | Keep local | Exclude |
-| `.gradle/`, `.kotlin/`, `.idea/`, `.harness/`, `.playwright-mcp/`, `build/`, `app/build/`, `artifacts/`, APKs, and model weights such as `*.litertlm` | Ignore | Exclude |
-| The three untracked `*.patch` files, `master_prompt_pending_tasks.md`, and the HTML design prototype | Leave out of the app commit. Commit the prototype or planning document separately if you want to maintain it. | Optional private reference folder |
+| `.gradle/`, `.kotlin/`, `.idea/`, `.harness/`, `.playwright-mcp/`, `build/`, `app/build/`, `artifacts/`, APKs, crash/replay logs (`hs_err_pid*.log`, `replay_pid*.log`), applied patches (`*.patch`, `*_patch*.txt`, `*-patch.txt`), and model weights such as `*.litertlm` | Ignore | Exclude |

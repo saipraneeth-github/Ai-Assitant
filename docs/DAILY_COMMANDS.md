@@ -33,7 +33,7 @@ phrases and “forget command phrase break time” to remove one. “Show my act
 patterns” summarizes repeated note and reminder activity.
 
 1. Open Settings → Voice settings and check the requested language. Compare the typed and spoken
-   form of one contact name. Cancel at the call confirmation. In Interpreter, select the two
+   form of one contact name. Cancel at the call confirmation. Open **Translate** from the top bar, select the two
    speakers' languages and alternate five turns in airplane mode with Wi-Fi off.
 2. In Android Settings choose MyAssistant as the digital assistant. Set the power-button hold
    action to Power menu. Add MyAssistant's **Assistant** tile in Quick Settings or add its
@@ -41,7 +41,7 @@ patterns” summarizes repeated note and reminder activity.
    With the phone unlocked and a headset paired, press the headset voice assistant button and
    check whether Nova opens, greets you, and takes a command through the headset. Repeat with
    the screen locked and test play/pause separately.
-3. Open Model → Storage on this phone. Compare Android's total with the app's file breakdown.
+3. Open the **Engine** tab → storage section on this phone. Compare Android's total with the app's file breakdown.
    Identical model names in Private and External can each occupy space. Verify copies before
    removing one. A cache-heavy reading calls for checking Android's Clear cache option.
    Clear storage also erases local app data and app-private packs.

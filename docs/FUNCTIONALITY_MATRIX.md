@@ -1,6 +1,8 @@
 # Functionality matrix
 
-Statuses apply to the named scope. A JVM pass establishes behavior under test doubles and fixtures. A phone pass establishes only the Android boundary exercised by that test. The three historical failures reported in the screenshot remain distinct from current verification.
+> Note: The table below captures the detailed 2026-12-04 audit baseline (464 JVM tests, 18 instrumentation tests). For subsequent Phase 1–9 features (`IR Lab`, `Commute Mode`, `Diagnostics`, `Daily Digest`, `GreetingSkill`, `LocalFileCrypto` AES-256-GCM encryption, `4-tab M3 Expressive UI`, and updated JVM test counts), see [`docs/PROGRESS.md`](PROGRESS.md).
+
+Statuses apply to the named scope. A JVM pass establishes behavior under test doubles and fixtures. A phone pass establishes only the Android boundary exercised by that test.
 
 ## Verification recorded on 2026-12-04
 
@@ -34,7 +36,7 @@ Statuses apply to the named scope. A JVM pass establishes behavior under test do
 | Personal memory and preferences | Covered by tests | Explicit recall and editing, background preference extraction, saved app and places | PersonalMemoryStoreTest, PersonalMemoryManagerTest, RoutineSkillTest, PlacesCodecTest |
 | Time-based activity patterns | Added | Repeated note/reminder activity on three distinct days, read-only | CommandReliabilityTest |
 | In-app microphone, RMS and Use transcript | Covered by mocks | First final phrase by default. Dictation stitching remains selectable. Explicit finish, timeout and cleanup | SpeechSessionTest, OrchestratorTest, OfflineSpeechLocaleTest. Live capture pending |
-| Telugu/Odia recognizer packs | Pass on two phrase assertions, accuracy unverified | Historical sample discrepancies in bugs.md | IndicSpeechRecognizerTest and on-device InterpreterLanguagePhoneTest `OK (2 tests)`. Broader accuracy sampling pending |
+| Telugu/Odia recognizer packs | Pass on two phrase assertions, accuracy unverified | Historical sample discrepancies noted in Dec-03 baseline | IndicSpeechRecognizerTest and on-device InterpreterLanguagePhoneTest `OK (2 tests)`. Broader accuracy sampling pending |
 | Offline TTS and Indic voices | Covered by mocks | Installed voices, locale selection, streaming, voice audio decoding | StreamingSpeechTest, OfflineSpeechLocaleTest, IndicVoiceAudioTest. Live playback pending |
 | Interpreter and translation | Flaky in historical Bengali run | Serialized turns and verification of expected output script | InterpreterSessionTest, LocalTranslatorTest, InterpreterLanguagePhoneTest |
 | Default assistant and headset voice shortcut | OS selection verified | VoiceInteractionService routes compatible headset assist gestures | iQOO 12 API 36 settings query. Physical press under Home/lock pending |

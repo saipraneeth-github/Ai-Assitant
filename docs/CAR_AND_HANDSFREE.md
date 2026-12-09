@@ -1,17 +1,15 @@
-# Car activation & hands-free feasibility (T-071, T-078)
+# Car activation & hands-free integration (T-071, T-078)
 
-Status: **documentation / spike only.** No always-on microphone code ships in this wave.
-Wake word remains strictly **opt-in and OFF by default**; no native wake-word binary is added
-without owner sign-off. Sources verified 2026-11-28; phone/car behavior still UNVERIFIED on the
-target iQOO 12 + car until the owner runs the checklist below.
+Status: **hands-free triggers, assistant role integration, Commute Mode UI, and opt-in wake word shipped (wake word OFF by default).**
+Sources verified 2026-11-28; physical car head-unit, lock-screen trigger, and long-duration wake-word battery behavior remain **UNVERIFIED** until tested in the car.
 
-## T-071 — Car mode & preferred music app
+## T-071 — Car mode, assistant triggers & preferred music app
 
 ### What ships now
-- `SettingsStore.preferredMusicApp` (DataStore) + a Settings field. `MediaSkill` uses it for
-  play/search when no player is named; the commute routine uses it for the music step.
-- Existing surfaces reused: Quick Settings tile / widget (T-034), headset play-pause via a
-  foreground `MediaSession` (`HeadsetTrigger`, T-035), push-to-talk in the app.
+- `SettingsStore.preferredMusicApp` (DataStore) + a Settings field. `MediaSkill` uses it for play/search when no player is named; `RoutineSkill` uses it for `"start my commute"` / `"driving mode"`.
+- `MainActivity` registers `ACTION_ASSIST`, `ACTION_VOICE_COMMAND`, `VOICE_SEARCH_HANDS_FREE`, and `SEARCH_LONG_PRESS` (`singleTop`), plus `MediaButtonReceiver`, `HeadsetTrigger`, `AssistantTileService` (Quick Settings tile), `AssistantWidget`, and dynamic launcher shortcuts (`AppShortcuts`).
+- `AssistantVoiceInteractionService`, `AssistantVoiceInteractionSessionService`, and `AssistantRecognitionService` enable MyAssistant to be selected under Android Default Digital Assistant (`android.voice_interaction`).
+- `BluetoothCommuteMonitor` and `CommuteModeScreen` provide the driving view and hands-free routing. With Notification Access and app notifications enabled, delay updates posted by Google Maps appear in the private **Maps traffic alerts** notification channel. Ask “traffic ahead” to read the newest active traffic alert, or name a destination to open its driving directions.
 
 ### Steering-wheel / Bluetooth voice button — how Android actually routes it
 - A car's steering-wheel "voice" button over Bluetooth HFP sends a hands-free voice-recognition
@@ -29,27 +27,20 @@ target iQOO 12 + car until the owner runs the checklist below.
   deliberately starts the mic only while the activity is visible; a locked-phone voice button
   therefore needs an explicit owner decision about showing over the lock screen.
 
-### ROLE_ASSISTANT / VoiceInteractionService feasibility
+### Default assistant role (`VoiceInteractionService`)
 - `android.app.role.ASSISTANT` is **not requestable** via `RoleManager`; the user must select the
-  app under Settings → Apps → Default apps → Digital assistant. The app can only show whether it
-  holds the role (`RoleManager.isRoleHeld`) and deep-link to the picker. [2](https://github.com/arteeh/uniichat/issues/76)
-- To appear in that list and show a panel over other apps (including the lock screen), the app
-  needs a `VoiceInteractionService` + `VoiceInteractionSessionService` declared with
-  `BIND_VOICE_INTERACTION` and an `android.voice_interaction` XML metadata file. Home Assistant's
-  Android app (Apache-2.0) is the mature reference implementation. [2](https://github.com/arteeh/uniichat/issues/76)
+  app under Settings → Apps → Default apps → Digital assistant. `DiagnosticsScreen` checks assistant role state and links directly to system settings. [2](https://github.com/arteeh/uniichat/issues/76)
+- `AssistantVoiceInteractionService` + `AssistantVoiceInteractionSessionService` (`BIND_VOICE_INTERACTION` and `xml/voice_interaction_service.xml`) are registered so MyAssistant appears in the system Digital Assistant picker.
 - Play policy: declaring the assistant role is allowed for genuine assistant apps; it does not
-  grant background microphone rights by itself. Mic capture still obeys the FGS rules below.
-- Recommendation: **defer** the VoiceInteractionService integration. The tile + headset button +
-  (future) VOICE_COMMAND alias cover the car use case with far less surface area. Revisit only if
-  the owner wants long-press-home / side-button assignment.
+  grant background microphone rights by itself. Mic capture still obeys the foreground-service rules below.
 
 ### Owner car checklist (UNVERIFIED)
-- [ ] Pair iQOO 12 with the car; press the steering-wheel voice button; record which app opens.
-- [ ] Set MyAssistant as the VOICE_COMMAND handler (once the alias ships); repeat locked/unlocked.
-- [ ] Confirm headset play-pause trigger works while the screen is off (MediaSession, T-035).
-- [ ] Confirm preferred music app launches from "start my commute" with the car's Bluetooth audio.
+- [ ] Pair the phone with the car; press the steering-wheel voice button; record which app opens.
+- [ ] Verify MyAssistant handles `VOICE_COMMAND` / `VoiceInteractionService` reliably both unlocked and locked.
+- [ ] Confirm headset play-pause trigger works while the screen is off (`MediaButtonReceiver` / `HeadsetTrigger`).
+- [ ] Confirm preferred music app + Bluetooth communication mic routing work cleanly from `"start my commute"` and `"driving mode"` in the car.
 
-## T-078 — Hands-free wake-word spike (no code shipped)
+## T-078 — Opt-in ONNX wake-word service (shipped OFF by default)
 
 ### Platform constraints (Android 14–16)
 - Always-on listening requires a **foreground service with a persistent notification**. Since
@@ -82,13 +73,10 @@ target iQOO 12 + car until the owner runs the checklist below.
   model trained on permissively-licensed/synthetic data would be required. sherpa-onnx's
   Apache-2.0 KWS weights are the cleaner starting point, with per-model license confirmation.
 
-### Recommendation
-1. Keep wake word **OFF by default**; expose it later as an explicit opt-in toggle.
-2. If the owner approves a spike: prototype **sherpa-onnx KWS (int8)** inside a microphone FGS
-   started from the visible app, persistent notification + mic indicator, battery-exemption
-   prompt, and a hard "stop listening" control. Confirm the exact model's license before bundling.
-3. Do **not** ship openWakeWord's pre-trained models (CC BY-NC-SA) in a distributable build.
-4. No native binary enters the repo without owner sign-off (name/version/license/size/why).
+### Implementation notes & guardrails
+1. Wake word remains **OFF by default** behind an explicit opt-in toggle in Voice settings.
+2. `VoiceForegroundService` hosts on-device `OnnxWakeWord` listening using a `microphone` foreground service started from the visible app, persistent notification, and explicit stop controls; wake-word model packs are installed via [`scripts/install-wake-word.ps1`](../scripts/install-wake-word.ps1) (not bundled in APK/Git).
+3. Keep battery impact and screen-off trigger latency flagged for on-device verification before changing the default.
 
 ### Sources
 [1] https://github.com/Domi-cc/phonak-assistant — Bluetooth HFP voice button → ACTION_VOICE_COMMAND; lock-screen chooser behavior.

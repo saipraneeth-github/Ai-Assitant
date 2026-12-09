@@ -2,7 +2,7 @@
 
 ## Baseline
 
-Windows host, physical I2220, Kotlin single-module Android app, minSdk 31. The current checkout includes uncommitted speech, interpreter, reminder and routing changes. Findings below apply to that checkout. The earlier iQOO observations in bugs.md used a different build.
+Windows host, physical I2220, Kotlin single-module Android app, minSdk 31. The current checkout below captures the 2026-12-03 reliability audit baseline. Historical observations from earlier dec-03 QA runs used a prior build.
 
 | Entry point and baseline line | Failure mechanism | Observable consequence |
 |---|---|---|
@@ -13,7 +13,7 @@ Windows host, physical I2220, Kotlin single-module Android app, minSdk 31. The c
 | SkillRouter.kt 59–68 | Equal high scores go to first registered skill | Ambiguous input can invoke an arbitrary action |
 | OfflineAnswer.kt 106–123,175–185 | Model sentinel can call lookup with lookup disabled. Short follow-ups use previous output to form an external query | Lookup policy and previous private content can cross the chat boundary |
 | ActionLogEntity.kt 22–29 and MemoryLearner.kt 19–52 | Undo log covers selected mutations. Preference extraction has no route outcome or explicit correction key | Repeating a misunderstood phrase can choose the same skill again |
-| bugs.md S04,S08,S15 | Previous model runs report partial word matches and inconsistent Bengali output | A passing script/word-presence assertion is insufficient for translation or recognition accuracy |
+| Historical Dec-03 QA baseline (S04, S08, S15) | Previous model runs report partial word matches and inconsistent Bengali output | A passing script/word-presence assertion is insufficient for translation or recognition accuracy |
 | WhatsAppParser.kt command parser | Dictated punctuation and `in <group>` skipped chat parsing or were passed to phone contacts | No deterministic WhatsApp chat lookup and possible generic app selection |
 | DeviceSkill.kt openApp | App identity could be selected by fuzzy matching or Gemma and auto-launched | An explicit request could open YouTube or Messages |
 | NotificationSkill.kt matcher | Typical polite prefixes excluded from the grammar | Device capability question reached conversational Gemma |

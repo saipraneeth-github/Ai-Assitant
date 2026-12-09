@@ -181,7 +181,7 @@ class AppContainer(application: Context) {
             vadFactory = { OnnxSileroVadScorer.openOrFallback(appContext.filesDir, appContext.assets) },
             tier1Client = null, // The app's microphone input stays on-device.
             tier2Offline = offlineSpeech,
-            tier3Fallback = EmergencyAndroidSttFallback(appContext, isOnline = connectivity::isOnline),
+            tier3Fallback = EmergencyAndroidSttFallback(appContext),
             isOnline = connectivity::isOnline,
             speechLocale = { settings.speechPreferences.first().locale() },
             onStartForegroundMic = { VoiceForegroundService.ensureStarted(appContext) },
@@ -199,8 +199,7 @@ class AppContainer(application: Context) {
             englishCommandSpeech = englishCommandSpeechRecognition::listen,
             stitchDictation = { settings.speechPreferences.first().stitchDictation },
             speechLocale = { settings.speechPreferences.first().locale() },
-            isOnline = connectivity::isOnline,
-            preferOffline = { settings.internetLookups.first() == InternetLookups.OFF },
+            preferLocalModel = { !connectivity.isOnline() || settings.internetLookups.first() == InternetLookups.OFF },
             offlineSpeech = { locale, confirmation, onPartial, onRms ->
                 stt.listenOfflineAlreadyLocked(locale, confirmation, onPartial, onRms)
             },

@@ -1,9 +1,14 @@
-# Encrypted storage evaluation (T-083)
+# Encrypted storage (T-083)
 
-Status: **evaluation only — no migration ships in v1.** Personal memory (`files/memory.md`),
-notes, reminders and lists already live in app-private storage with `allowBackup=false`, so they
-are not readable by other apps on a non-rooted phone. This note records the recommended path
-*before* any sensitive personal notes are moved to encrypted storage, per the master prompt.
+Status: **file-level AES-256-GCM at rest implemented via [`LocalFileCrypto`](../app/src/main/java/com/example/myassistant/data/LocalFileCrypto.kt); Room/DataStore remain unencrypted with `allowBackup=false`.**
+
+## What ships now
+- **`LocalFileCrypto` (`AES/GCM/NoPadding`, 256-bit `AndroidKeyStore` key `myassistant_local_data_v1`)** encrypts sensitive file-backed stores with a `MYA1` header and a random 12-byte IV per write using atomic temp-file replacement (`atomicMoveWithFallback`):
+  - `PersonalMemoryStore` (`memory.md`)
+  - `ChatHistoryStore` (`chat_history.json`)
+  - `CustomRoutineStore` (`custom_routines.json`)
+- **Seamless migration & JVM testability:** `LocalFileCrypto.decryptFromBytes()` transparently reads both `MYA1` ciphertext and legacy plaintext UTF-8 files so older data migrates on the next write; when `AndroidKeyStore` is absent (plain JVM unit tests), it falls back to UTF-8 plaintext cleanly.
+- **No extra crypto dependency added:** implemented directly on standard `javax.crypto` + `android.security.keystore` without deprecated `security-crypto`, Tink, or SQLCipher.
 
 ## What we will NOT use
 - **`EncryptedSharedPreferences` / `MasterKey` (`androidx.security:security-crypto`) are deprecated.**
@@ -40,12 +45,12 @@ are not readable by other apps on a non-rooted phone. This note records the reco
   entries, but add friction and a recovery story (key invalidated on biometric enrollment change).
   Defer unless the owner asks.
 
-## v1 decision
-Keep plaintext app-private storage for v1 (already private, no backup). Ship the **memory manager**
-(view/edit/delete/clear) now; revisit encryption only when the owner wants to store genuinely
-sensitive secrets, and then via Keystore AES-GCM (file) or DataStore + Tink (structured), behind an
-explicit dependency approval. **UNVERIFIED:** on-device Keystore behavior (StrongBox availability,
-biometric invalidation) must be checked on the iQOO 12 before any migration.
+## Remaining scope / limits (be honest with the owner)
+- Keystore-backed encryption protects `memory.md`, `chat_history.json`, and `custom_routines.json` **at rest** against file extraction (rooted device, forensic image, external backup). It does **not** protect against malware running as the same app UID while unlocked, nor against a compromised unlocked device.
+- `allowBackup=false` (`data_extraction_rules.xml`) excludes app data from cloud/device-transfer backups; keep it enabled.
+- **Room (`AppDatabase`) & `DataStore`** remain unencrypted in app-private storage; SQLCipher or DataStore+Tink `Aead` are deferred unless explicitly requested later.
+- Biometric-gated keys (`setUserAuthenticationRequired`) remain deferred to avoid biometric invalidation / recovery friction.
+- **UNVERIFIED:** hardware TEE/StrongBox backing characteristics on the physical device must be checked explicitly if stronger threat guarantees are needed.
 
 ## Sources
 [1] https://capgo.app/blog/secure-token-storage-best-practices-for-mobile-developers/ — security-crypto deprecated; Keystore + DataStore + Tink recommended.

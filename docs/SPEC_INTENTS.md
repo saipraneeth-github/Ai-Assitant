@@ -5,6 +5,7 @@ Every row below becomes a unit-test case. Add rows before implementing a skill.
 ## Skill IDs and slots
 | Skill id | Slots | Notes |
 |---|---|---|
+| greeting | raw | instant local conversational greeting (`< 1 ms`, bypasses LLM load) |
 | timer | seconds | pure duration, sums "1 hour 30 minutes" |
 | alarm | hour, minute, label? , dayOffset? | 24h internally |
 | reminder | text, triggerAtEpochMs | time may be relative or absolute |
@@ -13,12 +14,22 @@ Every row below becomes a unit-test case. Add rows before implementing a skill.
 | list | listName, item, op(add/remove/read/clear) | default list "shopping" |
 | call | name | |
 | sms | name, body? | body missing → multi-turn dictation |
-| navigate | place | |
+| navigate | place, app?, trafficOnly? | GPS launch + live Maps traffic check |
 | weather | when(today/tomorrow), city? | |
 | web | query | catch-all, score 0.3 to 0.7 |
 | summarize | target(url/clipboard/page) | |
 | device | action(flashlight_on/off, vol_up/vol_down/vol_max/mute, open_app), arg? | |
 | media | action(next/previous/pause/resume/search), query?, app? | Search uses the original title and optionally a named music app. |
+| whatsapp | op(message/search), contact?, message?, group? | contact link or group share after confirmation |
+| whatsapp_reply | contact, message | replies to active replyable WhatsApp notification after confirmation |
+| notifications | query? | reads up to 5 active notifications when access granted |
+| ir_remote | command?, category? | IR blaster command dispatch, IR macro execution, or opens IR Lab |
+| routine | kind(commute/driving/morning/focus/bedtime/movie/custom_*/save_place) | built-in & custom encrypted voice routines |
+| calculator | expr | local arithmetic or bounded Gemma expression extraction |
+| unit_convert | amount, from, to | deterministic offline unit conversion |
+| undo | | reverses last undoable action log write |
+| capability | op(check/open) | inspects assistant & permission readiness |
+| activity_patterns | | read-only summary of repeated activity patterns |
 | meta | action(private_on/private_off/stop/cancel) | |
 | capture | statement + reminder clause | statement + "remind me …"; one AM/PM question max; single confirm; writes via note + reminder |
 | personal_search | topic, mode(recall/ask) | pure-Kotlin keyword recall; ask-mode optionally uses matched excerpts only |
@@ -86,6 +97,12 @@ Every row below becomes a unit-test case. Add rows before implementing a skill.
 | (commute ETA reply) priya | routine pending | contact name | SMS draft prepared for review — nothing sent |
 | focus mode for 25 minutes | routine | kind=focus, seconds=1500 | mute + timer, per-step status |
 | good night | routine | kind=bedtime | mute + torch off + next reminder |
+| hello jarvis | greeting | raw=hello jarvis | personalized local greeting (`< 1 ms`) |
+| check traffic to work | navigate | place=work, traffic=true | opens driving directions to the saved work address |
+| traffic ahead | navigate | traffic=true | reads the latest active Maps traffic alert if available |
+| open driving mode | routine | kind=driving | opens high-contrast `CommuteModeScreen` |
+| turn on the tv | ir_remote | command=power | transmits saved IR code or opens IR Lab sweep |
+| (custom routine) "my workout routine" | routine | kind=custom_run | executes user-defined steps via orchestrator |
 
 ## Negative / conflict cases (must NOT mis-route)
 | Utterance | Expected | Why |

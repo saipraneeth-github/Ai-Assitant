@@ -202,9 +202,9 @@ private fun ShareScreen(payload: SharePayload, container: AppContainer, onClose:
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = documentTitle?.let { "MyAssistant · $it" } ?: "MyAssistant · Local Share",
-                style = MaterialTheme.typography.titleMedium,
+            AssistantPageHeading(
+                title = "Shared content",
+                subtitle = documentTitle,
             )
 
             Row(

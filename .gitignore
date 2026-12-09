@@ -30,3 +30,11 @@ captures/
 # Kotlin
 .kotlin/
 .harness/
+
+# Logs, patches, and tool scratch
+.playwright-mcp/
+hs_err_pid*.log
+replay_pid*.log
+*.patch
+*_patch*.txt
+*-patch.txt

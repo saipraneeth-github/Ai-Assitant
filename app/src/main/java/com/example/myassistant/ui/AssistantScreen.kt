@@ -1,5 +1,7 @@
 package com.example.myassistant.ui
 
+import androidx.compose.material3.NavigationBarItem
+
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -83,6 +85,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -171,6 +174,7 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     requester.RationaleDialog()
 
     var activeTab by rememberSaveable { mutableStateOf(AssistantTab.HOME) }
+    val pageState = rememberSaveableStateHolder()
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showVoiceSettings by rememberSaveable { mutableStateOf(false) }
     var showInterpreter by rememberSaveable { mutableStateOf(false) }
@@ -240,57 +244,58 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
         return
     }
     if (showSettings) {
-        SettingsOverlayScreen(onBack = { showSettings = false }) {
-            SettingsTabContent(
-                assistantName = assistantName,
-                onSaveAssistantName = viewModel::setAssistantName,
-                userDisplayName = userDisplayName,
-                onSaveUserDisplayName = viewModel::setUserDisplayName,
-                internetLookups = internetLookups,
-                onInternetLookupsChange = viewModel::setInternetLookups,
-                homeCity = homeCity,
-                idleTimeoutMs = idleTimeoutMs,
-                unlockModelRam = unlockModelRam,
-                onUnlockModelRamChange = viewModel::setUnlockModelRam,
-                continuousVoiceChat = continuousVoiceChat,
-                onContinuousVoiceChatChange = viewModel::setContinuousVoiceChat,
-                speechRate = speechPreferences.rate,
-                onSpeechRateChange = viewModel::setSpeechRate,
-                onSaveHomeCity = viewModel::setHomeCity,
-                voiceSettingsEnabled = state == AssistantState.IDLE && approval == null && permission == null,
-                onVoiceSettings = { showVoiceSettings = true },
-                onIdleTimeoutChange = viewModel::setIdleTimeoutMs,
-                toolPolicies = toolPolicies,
-                onToolPolicyChange = viewModel::setToolPolicy,
-                preferredMusicApp = preferredMusicApp,
-                onPreferredMusicAppChange = viewModel::setPreferredMusicApp,
-                onOpenMemory = { showMemory = true },
-                onOpenIrRemote = {
-                    showSettings = false
-                    irSweepCategory = null
-                    activeTab = AssistantTab.IR_LAB
-                },
-                onOpenDiagnostics = { showDiagnostics = true },
-                dailyDigestEnabled = dailyDigestEnabled,
-                onDailyDigestChange = viewModel::setDailyDigestEnabled,
-                homeAddress = savedPlaces["home"].orEmpty(),
-                workAddress = savedPlaces["work"].orEmpty(),
-                onSavePlace = viewModel::savePlace,
-            )
+        pageState.SaveableStateProvider("settings") {
+            SettingsOverlayScreen(onBack = { showSettings = false }) {
+                SettingsTabContent(
+                    assistantName = assistantName,
+                    onSaveAssistantName = viewModel::setAssistantName,
+                    userDisplayName = userDisplayName,
+                    onSaveUserDisplayName = viewModel::setUserDisplayName,
+                    internetLookups = internetLookups,
+                    onInternetLookupsChange = viewModel::setInternetLookups,
+                    homeCity = homeCity,
+                    idleTimeoutMs = idleTimeoutMs,
+                    unlockModelRam = unlockModelRam,
+                    onUnlockModelRamChange = viewModel::setUnlockModelRam,
+                    continuousVoiceChat = continuousVoiceChat,
+                    onContinuousVoiceChatChange = viewModel::setContinuousVoiceChat,
+                    speechRate = speechPreferences.rate,
+                    onSpeechRateChange = viewModel::setSpeechRate,
+                    onSaveHomeCity = viewModel::setHomeCity,
+                    voiceSettingsEnabled = state == AssistantState.IDLE && approval == null && permission == null,
+                    onVoiceSettings = { showVoiceSettings = true },
+                    onIdleTimeoutChange = viewModel::setIdleTimeoutMs,
+                    toolPolicies = toolPolicies,
+                    onToolPolicyChange = viewModel::setToolPolicy,
+                    preferredMusicApp = preferredMusicApp,
+                    onPreferredMusicAppChange = viewModel::setPreferredMusicApp,
+                    onOpenMemory = { showMemory = true },
+                    onOpenIrRemote = {
+                        showSettings = false
+                        irSweepCategory = null
+                        activeTab = AssistantTab.IR_LAB
+                    },
+                    onOpenDiagnostics = { showDiagnostics = true },
+                    dailyDigestEnabled = dailyDigestEnabled,
+                    onDailyDigestChange = viewModel::setDailyDigestEnabled,
+                    homeAddress = savedPlaces["home"].orEmpty(),
+                    workAddress = savedPlaces["work"].orEmpty(),
+                    onSavePlace = viewModel::savePlace,
+                )
+            }
         }
         return
     }
 
-    val anyModelInstalled = modelStatus.any { it.installed }
     val wakeArmed = wakeStatus == VoiceForegroundService.WakeStatus.Enabled
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             AssistantTopBar(
-                assistantName = assistantName,
+                title = if (activeTab == AssistantTab.HOME) assistantName else activeTab.label,
                 internetLookups = internetLookups,
-                modelInstalled = anyModelInstalled,
+                showLookupMode = activeTab == AssistantTab.HOME,
                 wakeArmed = wakeArmed,
                 showNewChat = activeTab == AssistantTab.HOME && transcript.isNotEmpty(),
                 onNewChat = viewModel::startNewChat,
@@ -299,143 +304,90 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                 onOpenSettings = { showSettings = true },
             )
         },
-        bottomBar = { PrototypeNavigation(activeTab) { activeTab = it } },
+        bottomBar = { AssistantNavigation(activeTab) { activeTab = it } },
     ) { padding ->
         Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding)
-                .consumeWindowInsets(padding)
-                .imePadding(),
+            modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding(),
+            contentAlignment = Alignment.TopCenter,
         ) {
-            when (activeTab) {
-                AssistantTab.HOME -> AssistantHomeContent(
-                    assistantName = assistantName,
-                    state = state,
-                    transcript = transcript,
-                    approval = approval,
-                    liveTranscript = liveTranscript,
-                    voiceLevel = voiceLevel,
-                    streamingResponse = streamingResponse,
-                    internetLookups = internetLookups,
-                    permissionActive = permission != null,
-                    onTalk = viewModel::onTalk,
-                    onFinishSpeaking = viewModel::onFinishSpeaking,
-                    undoBanner = undoBanner,
-                    patternSuggestion = patternSuggestion,
-                    onQuickUndo = viewModel::triggerQuickUndo,
-                    onDismissUndo = viewModel::dismissUndoBanner,
-                    onDismissPattern = viewModel::dismissPatternSuggestion,
-                    bluetoothDevice = if (btDismissed) null else connectedBt,
-                    onEnterCommute = { showCommuteMode = true },
-                    onDismissBluetooth = viewModel::dismissBluetoothBanner,
-                    userDisplayName = userDisplayName,
-                    pendingReminderCount = reminders.size,
-                    onOpenIrRemote = {
-                        irSweepCategory = null
-                        activeTab = AssistantTab.IR_LAB
-                    },
-                    onText = viewModel::onText,
-                    onApproval = viewModel::onApproval,
-                )
-                AssistantTab.MEMORY -> HistoryTabContent(
-                    chatSessions = chatSessions,
-                    activeSessionId = activeSessionId,
-                    reminders = reminders,
-                    actionEntries = history,
-                    memoryEntries = memoryEntries,
-                    memoryMessage = memoryMessage,
-                    toolPolicies = toolPolicies,
-                    onRefreshMemory = viewModel::refreshMemory,
-                    onAddMemory = viewModel::addMemory,
-                    onDeleteMemory = viewModel::deleteMemory,
-                    onClearMemory = viewModel::clearMemory,
-                    onDismissMemoryMessage = viewModel::dismissMemoryMessage,
-                    onToolPolicyChange = viewModel::setToolPolicy,
-                    onOpenSession = { id ->
-                        viewModel.openChatSession(id)
-                        activeTab = AssistantTab.HOME
-                    },
-                    onNewChat = {
-                        viewModel.startNewChat()
-                        activeTab = AssistantTab.HOME
-                    },
-                    onDeleteSession = viewModel::deleteChatSession,
-                    onClearChats = viewModel::clearChatHistory,
-                    onDeleteReminder = viewModel::deleteReminder,
-                    onClearReminders = viewModel::clearAllReminders,
-                )
-                AssistantTab.IR_LAB -> IrRemoteScreen(
-                    viewModel = viewModel,
-                    initialSweepCategory = irSweepCategory,
-                    embedded = true,
-                    onClose = {
-                        activeTab = AssistantTab.HOME
-                        irSweepCategory = null
-                    },
-                )
-                AssistantTab.ENGINE -> ModelTabContent(
-                    viewModel = viewModel,
-                    state = state,
-                    permissionActive = permission != null,
-                    modelStatus = modelStatus,
-                    unlockModelRam = unlockModelRam,
-                    onUnlockModelRamChange = viewModel::setUnlockModelRam,
-                    onOpenSettings = { showSettings = true },
-                    onOpenVoiceSettings = { showVoiceSettings = true },
-                    onOpenDiagnostics = { showDiagnostics = true },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun PrototypeNavigation(activeTab: AssistantTab, onSelect: (AssistantTab) -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Surface(color = colors.surfaceContainer) {
-        Column {
-            HorizontalDivider(color = colors.outlineVariant)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                AssistantTab.entries.forEach { tab ->
-                    val active = activeTab == tab
-                    val bg by animateColorAsState(
-                        targetValue = if (active) colors.primaryContainer else Color.Transparent,
-                        animationSpec = tween(180),
-                        label = "nav-bg",
+            Box(Modifier.widthIn(max = 880.dp).fillMaxSize()) {
+                when (activeTab) {
+                    AssistantTab.HOME -> AssistantHomeContent(
+                        assistantName = assistantName,
+                        state = state,
+                        transcript = transcript,
+                        approval = approval,
+                        liveTranscript = liveTranscript,
+                        voiceLevel = voiceLevel,
+                        streamingResponse = streamingResponse,
+                        internetLookups = internetLookups,
+                        permissionActive = permission != null,
+                        onTalk = viewModel::onTalk,
+                        onFinishSpeaking = viewModel::onFinishSpeaking,
+                        undoBanner = undoBanner,
+                        patternSuggestion = patternSuggestion,
+                        onQuickUndo = viewModel::triggerQuickUndo,
+                        onDismissUndo = viewModel::dismissUndoBanner,
+                        onDismissPattern = viewModel::dismissPatternSuggestion,
+                        bluetoothDevice = if (btDismissed) null else connectedBt,
+                        onEnterCommute = { showCommuteMode = true },
+                        onDismissBluetooth = viewModel::dismissBluetoothBanner,
+                        userDisplayName = userDisplayName,
+                        pendingReminderCount = reminders.size,
+                        onOpenIrRemote = {
+                            irSweepCategory = null
+                            activeTab = AssistantTab.IR_LAB
+                        },
+                        onText = viewModel::onText,
+                        onApproval = viewModel::onApproval,
                     )
-                    val ink by animateColorAsState(
-                        targetValue = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant,
-                        animationSpec = tween(180),
-                        label = "nav-ink",
+                    AssistantTab.MEMORY -> HistoryTabContent(
+                        chatSessions = chatSessions,
+                        activeSessionId = activeSessionId,
+                        reminders = reminders,
+                        actionEntries = history,
+                        memoryEntries = memoryEntries,
+                        memoryMessage = memoryMessage,
+                        toolPolicies = toolPolicies,
+                        onRefreshMemory = viewModel::refreshMemory,
+                        onAddMemory = viewModel::addMemory,
+                        onDeleteMemory = viewModel::deleteMemory,
+                        onClearMemory = viewModel::clearMemory,
+                        onDismissMemoryMessage = viewModel::dismissMemoryMessage,
+                        onToolPolicyChange = viewModel::setToolPolicy,
+                        onOpenSession = { id ->
+                            viewModel.openChatSession(id)
+                            activeTab = AssistantTab.HOME
+                        },
+                        onNewChat = {
+                            viewModel.startNewChat()
+                            activeTab = AssistantTab.HOME
+                        },
+                        onDeleteSession = viewModel::deleteChatSession,
+                        onClearChats = viewModel::clearChatHistory,
+                        onDeleteReminder = viewModel::deleteReminder,
+                        onClearReminders = viewModel::clearAllReminders,
                     )
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 52.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(bg)
-                            .semantics { selected = active }
-                            .clickable(role = Role.Tab) { onSelect(tab) }
-                            .padding(vertical = 6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
-                    ) {
-                        AssistantGlyph(tab.glyph, Modifier.size(19.dp), ink)
-                        Text(
-                            text = tab.label,
-                            fontSize = 11.sp,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                            color = ink,
-                            maxLines = 1,
-                        )
-                    }
+                    AssistantTab.IR_LAB -> IrRemoteScreen(
+                        viewModel = viewModel,
+                        initialSweepCategory = irSweepCategory,
+                        embedded = true,
+                        onClose = {
+                            activeTab = AssistantTab.HOME
+                            irSweepCategory = null
+                        },
+                    )
+                    AssistantTab.ENGINE -> ModelTabContent(
+                        viewModel = viewModel,
+                        state = state,
+                        permissionActive = permission != null,
+                        modelStatus = modelStatus,
+                        unlockModelRam = unlockModelRam,
+                        onUnlockModelRamChange = viewModel::setUnlockModelRam,
+                        onOpenSettings = { showSettings = true },
+                        onOpenVoiceSettings = { showVoiceSettings = true },
+                        onOpenDiagnostics = { showDiagnostics = true },
+                    )
                 }
             }
         }
@@ -443,10 +395,28 @@ private fun PrototypeNavigation(activeTab: AssistantTab, onSelect: (AssistantTab
 }
 
 @Composable
+private fun AssistantNavigation(activeTab: AssistantTab, onSelect: (AssistantTab) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    androidx.compose.material3.NavigationBar(
+        containerColor = colors.surface,
+        tonalElevation = 0.dp,
+    ) {
+        AssistantTab.entries.forEach { tab ->
+            NavigationBarItem(
+                selected = activeTab == tab,
+                onClick = { onSelect(tab) },
+                icon = { AssistantGlyph(tab.glyph, Modifier.size(22.dp)) },
+                label = { Text(tab.label, maxLines = 1) },
+            )
+        }
+    }
+}
+
+@Composable
 private fun AssistantTopBar(
-    assistantName: String,
+    title: String,
     internetLookups: InternetLookups,
-    modelInstalled: Boolean,
+    showLookupMode: Boolean,
     wakeArmed: Boolean = false,
     showNewChat: Boolean,
     onNewChat: () -> Unit,
@@ -454,122 +424,29 @@ private fun AssistantTopBar(
     onOpenInterpreter: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
 ) {
-    val colors = MaterialTheme.colorScheme
-    val brandBrush = remember {
-        Brush.linearGradient(listOf(PrototypeBlue, Color(0xFF4F46E5), Color(0xFF10B981)))
-    }
-    Surface(color = colors.background) {
-        Column(Modifier.statusBarsPadding()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+    AssistantHeader(title) {
+        if (showLookupMode) {
+            val mode = when (internetLookups) {
+                InternetLookups.OFF -> "Offline"
+                InternetLookups.SEARCH_ONLY -> "Search"
+                InternetLookups.ASK_FIRST -> "Ask first"
+                InternetLookups.AUTO -> "Online"
+            }
+            TextButton(
+                onClick = onCycleLookups,
+                modifier = Modifier.semantics {
+                    contentDescription = "Internet lookup mode: $mode${if (wakeArmed) ". Wake word on" else ""}"
+                },
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(brandBrush),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    AssistantGlyph(AssistantIcon.HOME, Modifier.size(18.dp), Color.White)
-                }
-                Column(Modifier.weight(1f)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = assistantName,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = colors.onBackground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        val modeLabel = when (internetLookups) {
-                            InternetLookups.OFF -> "ON-DEVICE"
-                            InternetLookups.SEARCH_ONLY -> "SEARCH"
-                            InternetLookups.ASK_FIRST -> "ASK FIRST"
-                            InternetLookups.AUTO -> "AUTO AI"
-                        }
-                        Surface(
-                            onClick = onCycleLookups,
-                            shape = CircleShape,
-                            color = colors.secondaryContainer.copy(alpha = 0.7f),
-                            border = BorderStroke(1.dp, colors.secondary.copy(alpha = 0.35f)),
-                        ) {
-                            Text(
-                                text = modeLabel,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                                fontSize = 9.sp,
-                                fontFamily = PrototypeMono,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.onSecondaryContainer,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                    val statusText = buildString {
-                        if (wakeArmed) append("Hey Echo armed · ")
-                        append(if (modelInstalled) "Gemma Ready" else "Local Engine")
-                    }
-                    Text(
-                        text = statusText,
-                        color = colors.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (showNewChat) {
-                    Surface(
-                        onClick = onNewChat,
-                        shape = CircleShape,
-                        color = colors.primaryContainer,
-                        modifier = Modifier.size(34.dp).semantics { contentDescription = "New chat" },
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            AssistantGlyph(AssistantIcon.PLUS, Modifier.size(16.dp), colors.onPrimaryContainer)
-                        }
-                    }
-                }
-                Surface(
-                    onClick = onOpenInterpreter,
-                    shape = CircleShape,
-                    color = colors.primaryContainer.copy(alpha = 0.7f),
-                    border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f)),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    ) {
-                        AssistantGlyph(AssistantIcon.TRANSLATE, Modifier.size(14.dp), colors.primary)
-                        Text(
-                            text = "Translate",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.onPrimaryContainer,
-                        )
-                    }
-                }
-                Surface(
-                    onClick = onOpenSettings,
-                    shape = CircleShape,
-                    color = colors.surfaceVariant,
-                    border = BorderStroke(1.dp, colors.outlineVariant),
-                    modifier = Modifier.size(34.dp).semantics { contentDescription = "Settings and Control Center" },
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        AssistantGlyph(AssistantIcon.SETTINGS, Modifier.size(16.dp), colors.onSurfaceVariant)
-                    }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (wakeArmed) Box(Modifier.size(6.dp).background(MaterialTheme.colorScheme.secondary, CircleShape))
+                    Text(mode, maxLines = 1)
                 }
             }
-            HorizontalDivider(color = colors.outlineVariant)
         }
+        if (showNewChat) AssistantIconAction(AssistantIcon.PLUS, "New chat", onNewChat)
+        AssistantIconAction(AssistantIcon.TRANSLATE, "Translate", onOpenInterpreter)
+        AssistantIconAction(AssistantIcon.SETTINGS, "Settings", onOpenSettings)
     }
 }
 
@@ -601,6 +478,7 @@ private fun AssistantHomeContent(
     onApproval: (Long, Boolean) -> Unit,
 ) {
     val command = rememberTextFieldState()
+    var showShortcuts by rememberSaveable { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     val colors = MaterialTheme.colorScheme
     val idle = state == AssistantState.IDLE && !permissionActive
@@ -666,9 +544,9 @@ private fun AssistantHomeContent(
                         )
                         Text(
                             text = when (pendingReminderCount) {
-                                0 -> "All caught up · Offline AI ready"
-                                1 -> "1 reminder pending · Offline AI ready"
-                                else -> "$pendingReminderCount reminders pending · Offline AI ready"
+                                0 -> "No pending reminders"
+                                1 -> "1 reminder pending"
+                                else -> "$pendingReminderCount reminders pending"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
@@ -774,7 +652,12 @@ private fun AssistantHomeContent(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (canStartCommand && undoBanner == null) {
+                    if (transcript.isNotEmpty() && canStartCommand && undoBanner == null) {
+                        TextButton(onClick = { showShortcuts = !showShortcuts }) {
+                            Text(if (showShortcuts) "Hide shortcuts" else "Shortcuts")
+                        }
+                    }
+                    if ((transcript.isEmpty() || showShortcuts) && canStartCommand && undoBanner == null) {
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             contentPadding = PaddingValues(horizontal = 2.dp),
@@ -1193,7 +1076,7 @@ private fun AssistantEmptyState(
         }
         Spacer(Modifier.height(16.dp))
         Text(
-            text = "Hi, I'm $assistantName",
+            text = "What can I help with?",
             style = MaterialTheme.typography.headlineSmall,
             color = colors.onBackground,
             textAlign = TextAlign.Center,

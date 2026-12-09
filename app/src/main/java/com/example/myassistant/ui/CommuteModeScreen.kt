@@ -79,15 +79,10 @@ internal fun CommuteModeScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column {
-                Text(
-                    text = "Commute Mode",
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                )
+                Text("Commute", style = MaterialTheme.typography.headlineSmall, color = Color.White)
                 Text(
                     text = when (state) {
-                        AssistantState.IDLE -> "Hands-free ready · Tap orb or headset"
+                        AssistantState.IDLE -> "Tap the mic or use your headset"
                         AssistantState.LISTENING -> "Listening…"
                         AssistantState.THINKING -> "Thinking…"
                         AssistantState.SPEAKING -> "Speaking…"

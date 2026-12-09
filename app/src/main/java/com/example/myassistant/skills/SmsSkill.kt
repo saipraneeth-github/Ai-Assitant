@@ -88,7 +88,7 @@ class SmsSkill(private val resolver: ContactResolver) : Skill {
         if (body.isBlank() || body.length > 1_000) return AssistantResponse("Try a text between 1 and 1,000 characters.")
         val ending = number.filter(Char::isDigit).takeLast(4)
         return AssistantResponse(
-            spoken = "Send SMS to $name?",
+            spoken = "Send this SMS to $name, number ending in $ending? It says: $body",
             display = "Send SMS to $name (ending in $ending)?\n$body",
             pending = Confirm(onYes = {
                 if (hasSendPermission(ctx)) sendSms(ctx, number, body)

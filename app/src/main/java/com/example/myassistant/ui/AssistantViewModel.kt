@@ -16,6 +16,9 @@ import com.example.myassistant.data.ReminderEntity
 import com.example.myassistant.data.SavedChatMessage
 import com.example.myassistant.data.SavedChatSession
 import com.example.myassistant.data.SettingsStore
+import com.example.myassistant.ir.IrCatalog
+import com.example.myassistant.ir.IrOpticalSample
+import com.example.myassistant.ir.IrProbeButton
 import com.example.myassistant.service.ReminderReceiver
 import com.example.myassistant.service.ReminderScheduler
 import com.example.myassistant.llm.GateL
@@ -210,6 +213,12 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         irMacroStore = container.irMacroStore,
         scope = viewModelScope,
         openEvents = container.openIrRemoteEvents,
+        catalogProfiles = { withContext(Dispatchers.IO) { IrCatalog(app.assets).profiles() } },
+        announceMatch = { prompt ->
+            if (container.orchestrator.state.value == AssistantState.IDLE &&
+                container.orchestrator.approval.value == null
+            ) container.tts.speak(prompt)
+        },
     )
     val irSupported: Boolean get() = irController.irSupported
     val irCarrierRanges: List<IntRange> get() = irController.irCarrierRanges
@@ -227,9 +236,12 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     fun refreshIrRemotes() = irController.refreshIrRemotes()
     fun transmitIrSignal(remoteName: String, signal: com.example.myassistant.ir.IrSignal) =
         irController.transmitIrSignal(remoteName, signal)
-    fun startIrSweep(category: String, delayMs: Long) = irController.startIrSweep(category, delayMs)
-    fun universalBlastIr(category: String) = irController.universalBlastIr(category)
-    fun stepIrSweep(category: String) = irController.stepIrSweep(category)
+    internal fun startIrSweep(category: String, button: IrProbeButton, delayMs: Long, opticalSample: (() -> IrOpticalSample?)?) =
+        irController.startIrSweep(category, button, delayMs, opticalSample)
+    internal fun stepIrSweep(category: String, button: IrProbeButton) = irController.stepIrSweep(category, button)
+    fun markIrResponse() = irController.markIrResponse()
+    fun testIrMatch() = irController.testIrMatch()
+    fun dismissIrMatch() = irController.dismissIrMatch()
     fun stopIrSweep() = irController.stopIrSweep()
     fun resetIrSweep() = irController.resetIrSweep()
     fun saveMatchedSweep(name: String, onSaved: (com.example.myassistant.ir.IrRemoteProfile) -> Unit) =
@@ -754,6 +766,9 @@ data class IrSweepUiState(
     val currentBrand: String = "",
     val currentSignalName: String = "",
     val currentProtocol: String = "",
-    val lastMatchedProfileId: String? = null,
+    val canMarkResponse: Boolean = false,
+    val matchPrompt: String? = null,
+    val verificationButton: String? = null,
+    val saving: Boolean = false,
     val lastTxInfo: String = "",
 )

@@ -203,8 +203,14 @@ class UnifiedSpeechEngine(
                 onPartial = onPartial,
                 onRmsChanged = onRmsChanged,
             )
-            Log.i(TAG, "offline_mic done lang=$tag result=${turn?.sttResult}")
-            turn?.sttResult
+            val result = turn?.sttResult
+            val status = when (result) {
+                is SttResult.Text -> "recognized"
+                is SttResult.Failure -> result.reason.name
+                null -> "unavailable"
+            }
+            Log.i(TAG, "offline_mic done lang=$tag status=$status")
+            result
         } finally {
             _isSpeechActive.value = false
             onRmsChanged(0f)
@@ -334,7 +340,7 @@ class UnifiedSpeechEngine(
                     audioCapture.updateExternalLevel(level)
                     onRmsChanged(level)
                 },
-                allowOnline = !request.preferOffline,
+                stitchDictation = !request.preferOffline && isOnline(),
             )
         }
         return SpeechTurnResult(
