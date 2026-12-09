@@ -63,17 +63,25 @@ class SkillRouter(
         if (multipleCommands.containsMatchIn(u.text) && !isCombinedSearch(u.raw) && !isCapture(u.text)) {
             return AssistantResponse("Please give me one command at a time.")
         }
-        if (useCorrections) corrections?.handle(u) { target -> route(ctx, target, onExecute, false) }?.let { return it }
-        // STAGE 1: On-device deterministic command matching (with fast wake/politeness & STT pre-normalization)
         val ruleUtterance = normalizeForRules(u)
+        if (useCorrections) {
+            corrections?.handle(u) { target -> route(ctx, target, onExecute, false) }?.let { return it }
+            if (ruleUtterance.raw != u.raw) {
+                corrections?.handle(ruleUtterance) { target -> route(ctx, target, onExecute, false) }?.let { return it }
+            }
+        }
+        // STAGE 1: On-device deterministic command matching (with fast wake/politeness & STT pre-normalization)
         val candidates = skills.mapNotNull { skill ->
             val direct = skill.match(u)
             val normalized = if (ruleUtterance.raw != u.raw) skill.match(ruleUtterance) else null
             val chosen = when {
-                direct != null && normalized != null -> if (normalized.score > direct.score) normalized else direct
-                else -> direct ?: normalized
+                direct != null && normalized != null ->
+                    if (normalized.score > direct.score) Triple(skill, normalized, ruleUtterance) else Triple(skill, direct, u)
+                direct != null -> Triple(skill, direct, u)
+                normalized != null -> Triple(skill, normalized, ruleUtterance)
+                else -> null
             }
-            chosen?.let { skill to it }
+            chosen
         }
         val best = candidates.maxByOrNull { it.second.score }
         if (best == null) {
@@ -124,9 +132,9 @@ class SkillRouter(
             return fallback(ctx, u, onExecute)
         }
         Log.i(TAG, "route stage=1_on_device result=matched skill=${best.first.id} score=${best.second.score}")
-        semanticBridge?.recordExecuted(best.first.id, ruleUtterance.text)
+        semanticBridge?.recordExecuted(best.first.id, best.third.text)
         onExecute()
-        return best.first.run(ctx, u, best.second)
+        return best.first.run(ctx, best.third, best.second)
     }
 
     private fun matchStage1(u: Utterance): Pair<Skill, Match>? {

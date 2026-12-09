@@ -495,8 +495,11 @@ class AppContainer(application: Context) {
             onContextCleared = offlineAnswer::clearContext,
         )
     }
+    private val onnxSemanticScorer by lazy {
+        com.example.myassistant.nlu.OnnxSemanticScorer(appContext.filesDir.resolve("nlu"))
+    }
     private val semanticIntentBridge by lazy {
-        com.example.myassistant.nlu.SemanticIntentBridge()
+        com.example.myassistant.nlu.SemanticIntentBridge(embeddingEngine = onnxSemanticScorer)
     }
     val router: SkillRouter by lazy {
         SkillRouter(

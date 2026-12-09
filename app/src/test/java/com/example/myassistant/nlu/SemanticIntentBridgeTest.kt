@@ -94,5 +94,55 @@ class SemanticIntentBridgeTest {
         val executed = router.handle(stubContext, Utterance("yes"), checkNotNull(confirm.pending))
         assertEquals("Navigating to petrol bunk.", executed.spoken)
         assertEquals("nearest petrol bunk", learned["low on petrol"])
+
+        // Replaying with wake prefix hits learned CommandCorrections directly
+        val replay = router.handle(stubContext, Utterance("Hey Jarvis, low on petrol"))
+        assertTrue(replay.spoken.contains("nearest petrol bunk"))
+    }
+
+    @Test
+    fun phase_2_wordpiece_tokenizer_splits_subwords_and_adds_special_tokens() {
+        val vocab = mapOf(
+            "[PAD]" to 0L,
+            "[UNK]" to 100L,
+            "[CLS]" to 101L,
+            "[SEP]" to 102L,
+            "play" to 200L,
+            "##ing" to 201L,
+            "music" to 202L,
+        )
+        val tok = WordPieceTokenizer(vocab, maxLength = 16)
+        val enc = tok.encode("Playing music!")
+        assertEquals(101L, enc.inputIds.first())
+        assertEquals(102L, enc.inputIds.last())
+        assertTrue(enc.inputIds.contains(200L))
+        assertTrue(enc.inputIds.contains(201L))
+        assertTrue(enc.inputIds.contains(202L))
+        assertEquals(enc.inputIds.size, enc.attentionMask.size)
+    }
+
+    @Test
+    fun phase_2_neural_engine_embeds_exemplars_once_and_resolves_zero_overlap_synonyms() {
+        var queryEmbedCalls = 0
+        val fakeEngine = object : SemanticEmbeddingEngine {
+            override val isAvailable = true
+            override val name = "FakeONNX"
+            override fun embed(text: String): FloatArray {
+                val lower = text.lowercase()
+                if (lower == "my device is about to shut down") queryEmbedCalls++
+                return when {
+                    "battery" in lower || "dying" in lower || "shut down" in lower -> floatArrayOf(1f, 0f, 0f)
+                    "bright" in lower || "dim" in lower -> floatArrayOf(0f, 1f, 0f)
+                    else -> floatArrayOf(0f, 0f, 1f)
+                }
+            }
+        }
+        val bridge = SemanticIntentBridge(embeddingEngine = fakeEngine)
+        assertEquals("FakeONNX + TF-IDF", bridge.activeBackend)
+
+        val res = bridge.resolve("my device is about to shut down")
+        assertNotNull(res)
+        assertEquals("battery level", res?.canonicalCommand)
+        assertEquals(1, queryEmbedCalls)
     }
 }

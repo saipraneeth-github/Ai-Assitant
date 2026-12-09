@@ -30,6 +30,7 @@ class SemanticIntentBridge(
     private val confirmThreshold: Float = 0.52f,
     private val minMargin: Float = 0.08f,
     private val scorer: SemanticScorer? = null,
+    private val embeddingEngine: SemanticEmbeddingEngine? = null,
 ) {
     sealed interface Resolution {
         val canonicalCommand: String
@@ -49,8 +50,15 @@ class SemanticIntentBridge(
         ) : Resolution
     }
 
-    private val corpus: List<IndexedExemplar> by lazy { buildIndex(prototypes) }
     private val idf: Map<String, Float> by lazy { buildIdf(prototypes) }
+    private val corpus: List<IndexedExemplar> by lazy { buildIndex(prototypes) }
+    private val neuralExemplars: List<FloatArray?> by lazy {
+        val engine = embeddingEngine?.takeIf { it.isAvailable } ?: return@lazy emptyList()
+        corpus.map { engine.embed(it.rawText) }
+    }
+
+    val activeBackend: String
+        get() = if (embeddingEngine?.isAvailable == true) "${embeddingEngine.name} + TF-IDF" else "Fast TF-IDF (0 MB)"
 
     fun recordExecuted(skillId: String, canonicalCommand: String) {
         workingMemory.record(skillId, canonicalCommand)
@@ -84,13 +92,29 @@ class SemanticIntentBridge(
             }
         }
 
-        // 3. Semantic cosine similarity across all intent prototypes
+        // 3. Semantic similarity across all intent prototypes (Phase 2 ONNX Neural + Phase 1 TF-IDF hybrid)
         val queryVec = if (scorer == null) vectorize(trimmed, idf) else emptyMap()
-        if (scorer == null && queryVec.isEmpty()) return null
+        val queryNeural = if (scorer == null && embeddingEngine?.isAvailable == true) {
+            embeddingEngine.embed(trimmed)
+        } else null
+        if (scorer == null && queryVec.isEmpty() && queryNeural == null) return null
+        val cachedNeural = if (queryNeural != null) neuralExemplars else emptyList()
 
         val bestPerIntent = LinkedHashMap<String, Pair<IntentPrototype, Float>>()
-        for (entry in corpus) {
-            val sim = scorer?.score(trimmed, entry.rawText) ?: cosine(queryVec, entry.vector)
+        for (i in corpus.indices) {
+            val entry = corpus[i]
+            val sim = when {
+                scorer != null -> scorer.score(trimmed, entry.rawText)
+                queryNeural != null -> {
+                    val exemplarNeural = cachedNeural.getOrNull(i)
+                    val tfidfSim = cosine(queryVec, entry.vector)
+                    if (exemplarNeural != null) {
+                        val neuralSim = dotProduct(queryNeural, exemplarNeural).coerceIn(0f, 1f)
+                        (0.75f * neuralSim) + (0.25f * tfidfSim)
+                    } else tfidfSim
+                }
+                else -> cosine(queryVec, entry.vector)
+            }
             val prev = bestPerIntent[entry.prototype.id]
             if (prev == null || sim > prev.second) {
                 bestPerIntent[entry.prototype.id] = entry.prototype to sim
@@ -199,6 +223,13 @@ class SemanticIntentBridge(
             large[k]?.let { dot += v * it }
         }
         return dot.coerceIn(0f, 1f)
+    }
+
+    private fun dotProduct(a: FloatArray, b: FloatArray): Float {
+        val n = minOf(a.size, b.size)
+        var sum = 0f
+        for (i in 0 until n) sum += a[i] * b[i]
+        return sum
     }
 
     private companion object {
