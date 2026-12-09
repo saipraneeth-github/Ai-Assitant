@@ -13,6 +13,7 @@ import com.example.myassistant.core.VoiceStateMachine
 import com.example.myassistant.data.AppDatabase
 import com.example.myassistant.data.ChatHistoryStore
 import com.example.myassistant.data.CustomRoutineStore
+import com.example.myassistant.data.PersonalDocumentStore
 import com.example.myassistant.data.PersonalKnowledgeIndex
 import com.example.myassistant.data.PersonalMemoryStore
 import com.example.myassistant.data.PlacesStore
@@ -20,6 +21,7 @@ import com.example.myassistant.data.Secrets
 import com.example.myassistant.data.SettingsStore
 import com.example.myassistant.llm.LiteRtLlmEngine
 import com.example.myassistant.llm.ModelManager
+import com.example.myassistant.llm.PrivateLensEngine
 import com.example.myassistant.nlu.WhatsAppParser
 import com.example.myassistant.service.VoiceForegroundService
 import com.example.myassistant.skills.AlarmSkill
@@ -65,6 +67,7 @@ import com.example.myassistant.voice.EmergencyAndroidSttFallback
 import com.example.myassistant.voice.EnglishCommandSpeechRecognizer
 import com.example.myassistant.voice.IndicSpeechRecognizer
 import com.example.myassistant.voice.IndicVoiceEngine
+import com.example.myassistant.voice.LiveVoiceBargeInMonitor
 import com.example.myassistant.voice.OfflineAsrEngine
 import com.example.myassistant.voice.OnnxSileroVadScorer
 import com.example.myassistant.voice.UnifiedSpeechEngine
@@ -360,15 +363,21 @@ class AppContainer(application: Context) {
     }
 
     val personalMemoryStore: PersonalMemoryStore by lazy { PersonalMemoryStore(appContext.filesDir) }
+    val personalDocumentStore: PersonalDocumentStore by lazy { PersonalDocumentStore(appContext.filesDir) }
+    val privateLens: PrivateLensEngine by lazy { PrivateLensEngine(modelManager, appContext.cacheDir) }
     private val memoryLearner by lazy { MemoryLearner(personalMemoryStore, modelManager.llm) }
     private val modelInstalled = { modelManager.isInstalled(modelManager.active) }
     private val captureSkill by lazy { CaptureSkill(modelManager.llm, guardedNotes, guardedReminder, modelInstalled) }
-    private val personalKnowledgeIndex by lazy {
+    val personalKnowledgeIndex: PersonalKnowledgeIndex by lazy {
         PersonalKnowledgeIndex(
             loadNotes = { database.noteDao().latest(200) },
             loadReminders = { database.reminderDao().pending() },
             loadMemories = { personalMemoryStore.all() },
             loadChats = { chatHistoryStore.loadSessions() },
+            loadLists = { database.listItemDao().all() },
+            loadPlaces = { placesStore.places.first() },
+            loadDocuments = { personalDocumentStore.all() },
+            embeddingEngine = onnxSemanticScorer,
         )
     }
     private val personalSearchSkill by lazy {
@@ -379,6 +388,7 @@ class AppContainer(application: Context) {
             modelManager.llm,
             modelInstalled,
             loadChats = { chatHistoryStore.loadSessions() },
+            sharedIndex = personalKnowledgeIndex,
         )
     }
     private val writeAssistSkill by lazy {
@@ -538,6 +548,12 @@ class AppContainer(application: Context) {
             },
         )
     }
+    private val liveVoiceBargeInMonitor by lazy {
+        LiveVoiceBargeInMonitor(stt.audioCapture) {
+            OnnxSileroVadScorer.openOrFallback(appContext.filesDir, appContext.assets)
+        }
+    }
+
     val orchestrator: Orchestrator by lazy {
         Orchestrator(
             assistantSpeech,
@@ -548,6 +564,7 @@ class AppContainer(application: Context) {
             audioSession,
             continuousVoice = { settings.continuousVoiceChat.first() },
             userDisplayName = { settings.userDisplayName.first() },
+            bargeInMonitor = liveVoiceBargeInMonitor::monitorUntilBargeIn,
         ).also { orch ->
             orch.onVoicePhase = VoiceForegroundService::transitionTo
             streamSink = orch::updateStreamingResponse
@@ -569,7 +586,10 @@ class AppContainer(application: Context) {
     /** Passively learns durable personal facts/preferences into `files/memory.md` after each turn. */
     fun learnFromUserMessage(text: String) {
         scope.launch(Dispatchers.IO) {
-            runCatching { memoryLearner.learnFromUserMessage(text) }
+            runCatching {
+                memoryLearner.learnFromUserMessage(text)
+                personalKnowledgeIndex.invalidate()
+            }
         }
     }
 }

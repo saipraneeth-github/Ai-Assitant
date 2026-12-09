@@ -111,6 +111,7 @@ class BriefingAndRoutinesTest {
     }
 
     private val lists = object : ListItemDao {
+        override suspend fun all(): List<ListItemEntity> = listOf(ListItemEntity(listName = "shopping", text = "Milk"))
         override suspend fun items(listName: String): List<ListItemEntity> = listOf(ListItemEntity(listName = listName, text = "Milk"))
         override suspend fun insert(item: ListItemEntity): Long = error("Unexpected write")
         override suspend fun removeItem(listName: String, text: String): Int = error("Unexpected write")

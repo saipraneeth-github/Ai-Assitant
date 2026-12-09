@@ -164,6 +164,14 @@ private fun ShareScreen(payload: SharePayload, container: AppContainer, onClose:
                                     undone = false,
                                 ),
                             )
+                            if (documentTitle != null) {
+                                container.personalDocumentStore.add(
+                                    title = documentTitle ?: "Shared document",
+                                    sourceType = if (payload.mimeType?.contains("pdf", ignoreCase = true) == true) "pdf" else "text",
+                                    text = text,
+                                )
+                            }
+                            container.personalKnowledgeIndex.invalidate()
                         }
                         AssistantResponse("Saved to your local Notes.", display = "Saved to Notes:\n$clean").also {
                             savedNoteResponse = it

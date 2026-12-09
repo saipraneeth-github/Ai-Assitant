@@ -1,6 +1,9 @@
 package com.example.myassistant.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -56,13 +59,24 @@ import androidx.compose.ui.unit.sp
 internal fun MemoryScreen(viewModel: AssistantViewModel, onClose: () -> Unit) {
     val entries by viewModel.memoryEntries.collectAsState()
     val message by viewModel.memoryMessage.collectAsState()
+    val secondBrainDocs by viewModel.secondBrainDocs.collectAsState()
+    val secondBrainStats by viewModel.secondBrainStats.collectAsState()
+    val context = LocalContext.current
+    val docPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            viewModel.importDocumentToSecondBrain(uri, context.contentResolver.getType(uri))
+        }
+    }
     var newEntry by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf<MemoryEntry?>(null) }
     var deleting by remember { mutableStateOf<MemoryEntry?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
 
-    LaunchedEffect(Unit) { viewModel.refreshMemory() }
+    LaunchedEffect(Unit) {
+        viewModel.refreshMemory()
+        viewModel.refreshSecondBrain()
+    }
     BackHandler { onClose() }
 
     Scaffold(
@@ -91,6 +105,72 @@ internal fun MemoryScreen(viewModel: AssistantViewModel, onClose: () -> Unit) {
                         Text(msg, style = MaterialTheme.typography.bodySmall, color = colors.onErrorContainer, modifier = Modifier.weight(1f))
                         TextButton(onClick = viewModel::dismissMemoryMessage) {
                             Text("Dismiss", color = colors.onErrorContainer)
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = colors.surfaceContainerHigh,
+                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.25f)),
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "SECOND BRAIN INDEX",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.primary,
+                        )
+                        val modeBadge = if (secondBrainStats?.neuralEnabled == true) "Neural + BM25" else "Hybrid BM25"
+                        Text(
+                            modeBadge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                    val statsSummary = secondBrainStats?.let { s ->
+                        "${s.totalChunks} indexed chunks · ${s.notes} notes · ${s.memories} memories · " +
+                            "${s.reminders} reminders · ${s.lists} list items · ${s.places} places · ${s.documents} docs"
+                    } ?: "Indexing local notes, memories, lists, places, and documents…"
+                    Text(
+                        text = statsSummary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
+                    OutlinedButton(
+                        onClick = { docPicker.launch(arrayOf("application/pdf", "text/plain", "text/markdown", "text/csv")) },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp),
+                        shape = RoundedCornerShape(12.dp),
+                    ) {
+                        Text("Import PDF / Text into Second Brain")
+                    }
+                    if (secondBrainDocs.isNotEmpty()) {
+                        secondBrainDocs.forEach { doc ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "${doc.title} (${doc.sourceType.uppercase()})",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(
+                                    onClick = { viewModel.deleteSecondBrainDocument(doc.id) },
+                                    colors = ButtonDefaults.textButtonColors(contentColor = colors.error),
+                                ) {
+                                    Text("Remove", fontSize = 12.sp)
+                                }
+                            }
                         }
                     }
                 }

@@ -156,6 +156,33 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     val liveTranscript by viewModel.liveTranscript.collectAsState()
     val voiceLevel by viewModel.voiceLevel.collectAsState()
     val streamingResponse by viewModel.streamingResponse.collectAsState()
+    val liveVoiceActive by viewModel.liveVoiceActive.collectAsState()
+    val bargeInTriggered by viewModel.bargeInTriggered.collectAsState()
+    val lensBusy by viewModel.lensBusy.collectAsState()
+    val screenContext = LocalContext.current
+    var showLensDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingLensPrompt by remember { mutableStateOf("") }
+    var pendingLensSave by remember { mutableStateOf(true) }
+
+    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
+        if (bitmap != null) viewModel.analyzeCameraBitmap(bitmap, pendingLensPrompt, pendingLensSave)
+    }
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) cameraLauncher.launch(null)
+    }
+    val imagePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) viewModel.analyzeImageUri(uri, pendingLensPrompt, pendingLensSave)
+    }
+    val docPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            viewModel.analyzeDocumentUri(
+                uri = uri,
+                mimeType = screenContext.contentResolver.getType(uri),
+                prompt = pendingLensPrompt,
+                saveToSecondBrain = pendingLensSave,
+            )
+        }
+    }
     val permission by viewModel.permissionRequest.collectAsState()
     val modelStatus by viewModel.modelStatus.collectAsState()
     val homeCity by viewModel.homeCity.collectAsState()
@@ -222,6 +249,21 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
         showDiagnostics = false
         activeTab = AssistantTab.IR_LAB
         viewModel.consumeOpenIrRemoteEvent()
+    }
+    if (liveVoiceActive) {
+        val lastAssistantReply = transcript.lastOrNull { it.kind == TranscriptEntry.Kind.RESPONDED }?.text
+        LiveVoiceOverlay(
+            assistantName = assistantName,
+            state = state,
+            voiceLevel = voiceLevel,
+            liveTranscript = liveTranscript,
+            streamingResponse = streamingResponse,
+            bargeInTriggered = bargeInTriggered,
+            lastResponse = lastAssistantReply,
+            onInterrupt = viewModel::onTalk,
+            onEndLive = viewModel::stopLiveVoice,
+        )
+        return
     }
     if (showVoiceSettings) {
         VoiceSettingsScreen(viewModel) { showVoiceSettings = false }
@@ -300,6 +342,7 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                 showNewChat = activeTab == AssistantTab.HOME && transcript.isNotEmpty(),
                 onNewChat = viewModel::startNewChat,
                 onCycleLookups = viewModel::cycleInternetLookups,
+                onStartLiveVoice = viewModel::startLiveVoice,
                 onOpenInterpreter = { showInterpreter = true },
                 onOpenSettings = { showSettings = true },
             )
@@ -323,6 +366,9 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                         internetLookups = internetLookups,
                         permissionActive = permission != null,
                         onTalk = viewModel::onTalk,
+                        onStartLiveVoice = viewModel::startLiveVoice,
+                        onOpenLens = { showLensDialog = true },
+                        lensBusy = lensBusy,
                         onFinishSpeaking = viewModel::onFinishSpeaking,
                         undoBanner = undoBanner,
                         patternSuggestion = patternSuggestion,
@@ -392,6 +438,35 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
             }
         }
     }
+
+    if (showLensDialog) {
+        PrivateLensDialog(
+            onDismiss = { showLensDialog = false },
+            onPickCamera = { prompt, save ->
+                showLensDialog = false
+                pendingLensPrompt = prompt
+                pendingLensSave = save
+                val hasCamera = ContextCompat.checkSelfPermission(
+                    screenContext,
+                    Manifest.permission.CAMERA,
+                ) == PackageManager.PERMISSION_GRANTED
+                if (hasCamera) cameraLauncher.launch(null)
+                else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            },
+            onPickImage = { prompt, save ->
+                showLensDialog = false
+                pendingLensPrompt = prompt
+                pendingLensSave = save
+                imagePickerLauncher.launch("image/*")
+            },
+            onPickDocument = { prompt, save ->
+                showLensDialog = false
+                pendingLensPrompt = prompt
+                pendingLensSave = save
+                docPickerLauncher.launch(arrayOf("application/pdf", "text/plain", "text/markdown", "text/csv"))
+            },
+        )
+    }
 }
 
 @Composable
@@ -421,6 +496,7 @@ private fun AssistantTopBar(
     showNewChat: Boolean,
     onNewChat: () -> Unit,
     onCycleLookups: () -> Unit = {},
+    onStartLiveVoice: () -> Unit = {},
     onOpenInterpreter: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
 ) {
@@ -445,6 +521,7 @@ private fun AssistantTopBar(
             }
         }
         if (showNewChat) AssistantIconAction(AssistantIcon.PLUS, "New chat", onNewChat)
+        if (showLookupMode) AssistantIconAction(AssistantIcon.LIVE, "Live Voice", onStartLiveVoice)
         AssistantIconAction(AssistantIcon.TRANSLATE, "Translate", onOpenInterpreter)
         AssistantIconAction(AssistantIcon.SETTINGS, "Settings", onOpenSettings)
     }
@@ -462,6 +539,9 @@ private fun AssistantHomeContent(
     internetLookups: InternetLookups,
     permissionActive: Boolean,
     onTalk: () -> Unit,
+    onStartLiveVoice: () -> Unit = {},
+    onOpenLens: () -> Unit = {},
+    lensBusy: Boolean = false,
     onFinishSpeaking: () -> Unit,
     undoBanner: String? = null,
     patternSuggestion: PatternSuggestion? = null,
@@ -682,6 +762,20 @@ private fun AssistantHomeContent(
                             item {
                                 FilterChip(
                                     selected = false,
+                                    onClick = onStartLiveVoice,
+                                    label = { Text("Live Voice", style = MaterialTheme.typography.labelMedium) },
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = false,
+                                    onClick = onOpenLens,
+                                    label = { Text("Private Lens", style = MaterialTheme.typography.labelMedium) },
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = false,
                                     onClick = onEnterCommute,
                                     label = { Text("Commute", style = MaterialTheme.typography.labelMedium) },
                                 )
@@ -775,6 +869,26 @@ private fun AssistantHomeContent(
                             }
                         }
                     }
+                    if (lensBusy) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.secondaryContainer,
+                            border = BorderStroke(1.dp, colors.secondary.copy(alpha = 0.35f)),
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = "Private Lens · Analyzing on-device…",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.onSecondaryContainer,
+                                )
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            }
+                        }
+                    }
                     if (state != AssistantState.IDLE) {
                         VoiceActivityBanner(
                             state = state,
@@ -797,9 +911,26 @@ private fun AssistantHomeContent(
                             shape = RoundedCornerShape(26.dp),
                         ) {
                             Row(
-                                modifier = Modifier.padding(start = 16.dp, end = 6.dp),
+                                modifier = Modifier.padding(start = 8.dp, end = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .semantics { contentDescription = "Private Lens" }
+                                        .clickable(enabled = !permissionActive && !lensBusy, role = Role.Button) {
+                                            onOpenLens()
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    AssistantGlyph(
+                                        icon = AssistantIcon.LENS,
+                                        modifier = Modifier.size(19.dp),
+                                        color = if (lensBusy) colors.onSurfaceVariant.copy(alpha = 0.4f) else colors.primary,
+                                    )
+                                }
                                 BasicTextField(
                                     state = command,
                                     inputTransformation = InputTransformation.maxLength(400),

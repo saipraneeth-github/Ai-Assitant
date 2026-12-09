@@ -36,6 +36,12 @@ data class GateLVerdict(
 )
 
 object GateL {
+    fun classifyError(message: String?): GateLOutcome {
+        val msg = message.orEmpty().lowercase()
+        val visionWords = listOf("image", "vision", "modality", "multimodal", "unsupported", "content type")
+        return if (visionWords.any { msg.contains(it) }) GateLOutcome.REJECTED_UNSUPPORTED else GateLOutcome.MODEL_ERROR
+    }
+
     fun interpret(outcome: GateLOutcome): GateLVerdict = when (outcome) {
         GateLOutcome.ACCEPTED -> GateLVerdict(
             outcome,

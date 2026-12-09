@@ -1,0 +1,167 @@
+package com.example.myassistant.data
+
+import java.io.File
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * One user-ingested document or Private Lens capture stored in the local Second Brain.
+ */
+data class PersonalDocument(
+    val id: String,
+    val title: String,
+    val sourceType: String, // "pdf", "text", "lens"
+    val text: String,
+    val createdAtMs: Long,
+    val pageCount: Int = 1,
+)
+
+/**
+ * App-private, AES-256-GCM encrypted store (`files/personal_documents.json`) for documents,
+ * PDFs, and Private Lens captures indexed into the on-device Second Brain RAG.
+ */
+class PersonalDocumentStore(private val baseDir: File) {
+
+    private val mutex = Mutex()
+    private val file: File get() = File(baseDir, FILE_NAME)
+
+    suspend fun all(): List<PersonalDocument> = mutex.withLock {
+        withContext(Dispatchers.IO) { readLocked() }
+    }
+
+    suspend fun add(
+        title: String,
+        sourceType: String,
+        text: String,
+        pageCount: Int = 1,
+    ): PersonalDocument? {
+        val cleanTitle = title.trim().ifBlank { "Untitled document" }.take(120)
+        val cleanText = text.trim().take(MAX_DOC_CHARS)
+        if (cleanText.isEmpty()) return null
+        val doc = PersonalDocument(
+            id = UUID.randomUUID().toString(),
+            title = cleanTitle,
+            sourceType = sourceType.trim().lowercase().ifBlank { "text" },
+            text = cleanText,
+            createdAtMs = System.currentTimeMillis(),
+            pageCount = pageCount.coerceAtLeast(1),
+        )
+        mutex.withLock {
+            withContext(Dispatchers.IO) {
+                val existing = readLocked().toMutableList()
+                existing.add(0, doc)
+                writeLocked(existing.take(MAX_DOCUMENTS))
+            }
+        }
+        return doc
+    }
+
+    suspend fun delete(id: String): Boolean = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            val existing = readLocked()
+            val updated = existing.filterNot { it.id == id }
+            if (updated.size == existing.size) return@withContext false
+            writeLocked(updated)
+            true
+        }
+    }
+
+    suspend fun clear() = mutex.withLock {
+        withContext(Dispatchers.IO) {
+            if (file.exists()) file.delete()
+        }
+    }
+
+    private fun readLocked(): List<PersonalDocument> {
+        if (!file.isFile) return emptyList()
+        return try {
+            val raw = LocalFileCrypto.decryptFromBytes(file.readBytes())
+            if (raw.isBlank()) return emptyList()
+            val array = JSONArray(raw)
+            buildList(array.length()) {
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val id = obj.optString("id", "").trim()
+                    val title = obj.optString("title", "").trim()
+                    val text = obj.optString("text", "").trim()
+                    if (id.isEmpty() || text.isEmpty()) continue
+                    add(
+                        PersonalDocument(
+                            id = id,
+                            title = title.ifEmpty { "Document" },
+                            sourceType = obj.optString("sourceType", "text"),
+                            text = text,
+                            createdAtMs = obj.optLong("createdAtMs", 0L),
+                            pageCount = obj.optInt("pageCount", 1).coerceAtLeast(1),
+                        ),
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun writeLocked(docs: List<PersonalDocument>) {
+        baseDir.mkdirs()
+        val array = JSONArray()
+        docs.forEach { doc ->
+            array.put(
+                JSONObject()
+                    .put("id", doc.id)
+                    .put("title", doc.title)
+                    .put("sourceType", doc.sourceType)
+                    .put("text", doc.text)
+                    .put("createdAtMs", doc.createdAtMs)
+                    .put("pageCount", doc.pageCount),
+            )
+        }
+        val tmp = File(baseDir, "$FILE_NAME.tmp")
+        tmp.writeBytes(LocalFileCrypto.encryptToBytes(array.toString()))
+        LocalFileCrypto.atomicMoveWithFallback(tmp.toPath(), file.toPath())
+    }
+
+    companion object {
+        private const val FILE_NAME = "personal_documents.json"
+        const val MAX_DOCUMENTS = 50
+        const val MAX_DOC_CHARS = 18_000
+
+        /**
+         * Splits a long document into overlapping semantic chunks so RAG retrieves
+         * the exact relevant paragraph instead of truncating at the first 300 chars.
+         */
+        fun chunkText(
+            text: String,
+            maxChunkChars: Int = 360,
+            overlapChars: Int = 60,
+            maxChunks: Int = 16,
+        ): List<String> {
+            val clean = text.replace(Regex("""\s+"""), " ").trim()
+            if (clean.isEmpty()) return emptyList()
+            if (clean.length <= maxChunkChars) return listOf(clean)
+
+            val chunks = mutableListOf<String>()
+            var start = 0
+            val step = (maxChunkChars - overlapChars).coerceAtLeast(120)
+            while (start < clean.length && chunks.size < maxChunks) {
+                var end = minOf(start + maxChunkChars, clean.length)
+                if (end < clean.length) {
+                    val lastBreak = clean.lastIndexOfAny(charArrayOf('.', '!', '?', ';', ' '), end - 1)
+                    if (lastBreak > start + maxChunkChars / 2) {
+                        end = lastBreak + 1
+                    }
+                }
+                val slice = clean.substring(start, end).trim()
+                if (slice.isNotEmpty()) chunks.add(slice)
+                if (end >= clean.length) break
+                start += step
+            }
+            return chunks
+        }
+    }
+}

@@ -1,6 +1,8 @@
 package com.example.myassistant.ui
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Debug
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -12,6 +14,9 @@ import com.example.myassistant.core.InternetLookups
 import com.example.myassistant.core.LlmException
 import com.example.myassistant.core.Source
 import com.example.myassistant.core.SpeechPreferences
+import com.example.myassistant.data.LocalDocumentReader
+import com.example.myassistant.data.PersonalDocument
+import com.example.myassistant.data.PersonalKnowledgeIndex
 import com.example.myassistant.data.ReminderEntity
 import com.example.myassistant.data.SavedChatMessage
 import com.example.myassistant.data.SavedChatSession
@@ -25,7 +30,9 @@ import com.example.myassistant.llm.GateL
 import com.example.myassistant.llm.GateLVerdict
 import com.example.myassistant.llm.ModelCatalog
 import com.example.myassistant.llm.ModelInfo
+import com.example.myassistant.llm.LensResult
 import com.example.myassistant.llm.MultimodalGate
+import com.example.myassistant.llm.PrivateLensEngine
 import com.example.myassistant.skills.ToolPermission
 import com.example.myassistant.skills.ToolPolicyCatalog
 import com.example.myassistant.service.DailyDigestScheduler
@@ -97,6 +104,8 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     val liveTranscript = container.orchestrator.liveTranscript
     val voiceLevel: StateFlow<Float> = container.orchestrator.voiceLevel
     val streamingResponse: StateFlow<String> = container.orchestrator.streamingResponse
+    val liveVoiceActive: StateFlow<Boolean> = container.orchestrator.liveVoiceActive
+    val bargeInTriggered: StateFlow<Boolean> = container.orchestrator.bargeInTriggered
     val speechPreferences = container.settings.speechPreferences
 
     suspend fun offlineVoices(preferences: SpeechPreferences) = container.voicePlayback.offlineVoices(preferences.locale())
@@ -163,6 +172,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 container.personalMemoryStore.remember(clean)
+                container.personalKnowledgeIndex.invalidate()
                 refreshMemory()
             } catch (_: Exception) {
                 _memoryMessage.value = "I couldn't save that memory."
@@ -177,7 +187,8 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
             } catch (_: Exception) {
                 false
             }
-            if (!ok) _memoryMessage.value = "I couldn't update that memory."
+            if (ok) container.personalKnowledgeIndex.invalidate()
+            else _memoryMessage.value = "I couldn't update that memory."
             refreshMemory()
         }
     }
@@ -186,6 +197,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 container.personalMemoryStore.deleteAt(index)
+                container.personalKnowledgeIndex.invalidate()
             } catch (_: Exception) {
                 _memoryMessage.value = "I couldn't delete that memory."
             }
@@ -197,6 +209,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 container.personalMemoryStore.clear()
+                container.personalKnowledgeIndex.invalidate()
             } catch (_: Exception) {
                 _memoryMessage.value = "I couldn't clear your saved memory."
             }
@@ -205,6 +218,151 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun dismissMemoryMessage() { _memoryMessage.value = null }
+
+    // --- True Personal "Second Brain" (Hybrid Semantic RAG) -----------------------------------
+    private val _secondBrainDocs = MutableStateFlow<List<PersonalDocument>>(emptyList())
+    val secondBrainDocs: StateFlow<List<PersonalDocument>> = _secondBrainDocs
+    private val _secondBrainStats = MutableStateFlow<PersonalKnowledgeIndex.IndexStats?>(null)
+    val secondBrainStats: StateFlow<PersonalKnowledgeIndex.IndexStats?> = _secondBrainStats
+
+    fun refreshSecondBrain() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _secondBrainDocs.value = runCatching { container.personalDocumentStore.all() }.getOrDefault(emptyList())
+            _secondBrainStats.value = runCatching { container.personalKnowledgeIndex.stats() }.getOrNull()
+        }
+    }
+
+    fun importDocumentToSecondBrain(uri: Uri, mimeType: String?) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val doc = LocalDocumentReader.read(getApplication(), uri, mimeType)
+            if (doc == null || doc.text.isBlank()) {
+                _memoryMessage.value = doc?.note ?: "Couldn't read text from that file. Use Private Lens for scanned PDFs."
+                return@launch
+            }
+            val saved = container.personalDocumentStore.add(
+                title = doc.title,
+                sourceType = if (mimeType?.contains("pdf", ignoreCase = true) == true) "pdf" else "text",
+                text = doc.text,
+                pageCount = doc.pageCount,
+            )
+            if (saved != null) {
+                container.personalKnowledgeIndex.invalidate()
+                refreshSecondBrain()
+                _memoryMessage.value = "Indexed \"${saved.title}\" into your Second Brain."
+            } else {
+                _memoryMessage.value = "Couldn't index that document."
+            }
+        }
+    }
+
+    fun deleteSecondBrainDocument(id: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (container.personalDocumentStore.delete(id)) {
+                container.personalKnowledgeIndex.invalidate()
+                refreshSecondBrain()
+            }
+        }
+    }
+
+    // --- On-Device Multimodal "Private Lens" (Camera, Screenshot & PDF Vision) ----------------
+    private val _lensBusy = MutableStateFlow(false)
+    val lensBusy: StateFlow<Boolean> = _lensBusy
+
+    fun analyzeCameraBitmap(bitmap: Bitmap, prompt: String, saveToSecondBrain: Boolean) {
+        if (_lensBusy.value) return
+        val effectivePrompt = prompt.trim().ifBlank { PrivateLensEngine.DEFAULT_IMAGE_PROMPT }
+        viewModelScope.launch {
+            _lensBusy.value = true
+            addEntry(TranscriptEntry(TranscriptEntry.Kind.HEARD, "[Private Lens · Camera] $effectivePrompt"))
+            try {
+                val file = withContext(Dispatchers.IO) {
+                    PrivateLensEngine.saveBitmapToCache(bitmap, getApplication<Application>().cacheDir)
+                }
+                try {
+                    val result = container.privateLens.analyzeImage(file, effectivePrompt, sourceTitle = "Camera capture")
+                    handleLensResult(result, saveToSecondBrain, sourceType = "lens")
+                } finally {
+                    runCatching { file.delete() }
+                }
+            } finally {
+                _lensBusy.value = false
+            }
+        }
+    }
+
+    fun analyzeImageUri(uri: Uri, prompt: String, saveToSecondBrain: Boolean) {
+        if (_lensBusy.value) return
+        val effectivePrompt = prompt.trim().ifBlank { PrivateLensEngine.DEFAULT_IMAGE_PROMPT }
+        viewModelScope.launch {
+            _lensBusy.value = true
+            try {
+                val copied = withContext(Dispatchers.IO) {
+                    PrivateLensEngine.copyUriToImageCache(getApplication(), uri, getApplication<Application>().cacheDir)
+                }
+                if (copied == null) {
+                    addEntry(TranscriptEntry(TranscriptEntry.Kind.RESPONDED, "I couldn't open that image."))
+                    return@launch
+                }
+                val (file, title) = copied
+                addEntry(TranscriptEntry(TranscriptEntry.Kind.HEARD, "[Private Lens · $title] $effectivePrompt"))
+                try {
+                    val result = container.privateLens.analyzeImage(file, effectivePrompt, sourceTitle = title)
+                    handleLensResult(result, saveToSecondBrain, sourceType = "lens")
+                } finally {
+                    runCatching { file.delete() }
+                }
+            } finally {
+                _lensBusy.value = false
+            }
+        }
+    }
+
+    fun analyzeDocumentUri(uri: Uri, mimeType: String?, prompt: String, saveToSecondBrain: Boolean) {
+        if (_lensBusy.value) return
+        val effectivePrompt = prompt.trim().ifBlank { PrivateLensEngine.DEFAULT_DOCUMENT_PROMPT }
+        viewModelScope.launch {
+            _lensBusy.value = true
+            addEntry(TranscriptEntry(TranscriptEntry.Kind.HEARD, "[Private Lens · Document] $effectivePrompt"))
+            try {
+                val result = container.privateLens.analyzeDocument(getApplication(), uri, mimeType, effectivePrompt)
+                handleLensResult(result, saveToSecondBrain, sourceType = "pdf")
+            } finally {
+                _lensBusy.value = false
+            }
+        }
+    }
+
+    private suspend fun handleLensResult(result: LensResult, saveToSecondBrain: Boolean, sourceType: String) {
+        when (result) {
+            is LensResult.Ok -> {
+                var savedNote = ""
+                if (saveToSecondBrain && result.extractedContext.isNotBlank()) {
+                    val saved = container.personalDocumentStore.add(
+                        title = result.sourceTitle,
+                        sourceType = sourceType,
+                        text = result.extractedContext,
+                        pageCount = result.pageCount,
+                    )
+                    if (saved != null) {
+                        container.personalKnowledgeIndex.invalidate()
+                        refreshSecondBrain()
+                        savedNote = " · Saved to Second Brain"
+                    }
+                }
+                addEntry(
+                    TranscriptEntry(
+                        kind = TranscriptEntry.Kind.RESPONDED,
+                        text = result.answer,
+                        keyPoints = listOf("${result.mode.label}$savedNote"),
+                        origin = AnswerOrigin.GEMMA,
+                    ),
+                )
+            }
+            is LensResult.ModelMissing -> addEntry(TranscriptEntry(TranscriptEntry.Kind.RESPONDED, result.message))
+            is LensResult.VisionUnsupported -> addEntry(TranscriptEntry(TranscriptEntry.Kind.RESPONDED, result.message))
+            is LensResult.Error -> addEntry(TranscriptEntry(TranscriptEntry.Kind.RESPONDED, result.message))
+        }
+    }
 
     // --- Flipper-style IR Blaster & Universal Sweep (delegated to IrRemoteController) --------
     private val irController = IrRemoteController(
@@ -646,6 +804,10 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     fun onTalk() = container.orchestrator.onTalk()
 
+    fun startLiveVoice() = container.orchestrator.startLiveVoice()
+
+    fun stopLiveVoice() = container.orchestrator.stopLiveVoice()
+
     fun onSystemAssist() = container.orchestrator.onSystemAssist()
 
     fun onFinishSpeaking() = container.orchestrator.onFinishSpeaking()
@@ -672,6 +834,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             if (address.isBlank()) container.placesStore.remove(label)
             else container.placesStore.save(label, address.trim())
+            container.personalKnowledgeIndex.invalidate()
         }
     }
 
@@ -719,6 +882,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             historyWrites.withLock {
                 container.chatHistoryStore.upsertSession(sessionId, updated.map { it.toSavedMessage() })
+                container.personalKnowledgeIndex.invalidate()
                 _chatSessions.value = container.chatHistoryStore.loadSessions()
             }
         }

@@ -31,10 +31,11 @@ internal class PersonalSearchSkill(
     private val llm: LlmEngine? = null,
     private val modelAvailable: () -> Boolean = { false },
     private val loadChats: suspend () -> List<SavedChatSession> = { emptyList() },
+    private val sharedIndex: PersonalKnowledgeIndex? = null,
 ) : Skill {
     override val id = "personal_search"
 
-    private val knowledgeIndex = PersonalKnowledgeIndex(
+    private val knowledgeIndex = sharedIndex ?: PersonalKnowledgeIndex(
         loadNotes = { noteDao.latest(200) },
         loadReminders = { reminderDao.pending() },
         loadMemories = { memory.recall("", limit = 100) },
@@ -61,7 +62,7 @@ internal class PersonalSearchSkill(
         val topic = match.slots.getValue("topic")
         val hits = retrieve(topic)
         if (hits.isEmpty()) {
-            return AssistantResponse("I couldn't find anything about $topic in your notes, reminders, memory, or past chats.")
+            return AssistantResponse("I couldn't find anything about $topic in your notes, reminders, lists, memory, documents, or past chats.")
         }
         val lines = hits.map { it.display }
         if (match.slots["mode"] == "ask" && llm != null && modelAvailable()) {
@@ -126,14 +127,14 @@ internal class PersonalSearchSkill(
     private companion object {
         val recallPatterns = listOf(
             Regex("""^what did i (?:say|note|write) about (.+)$"""),
-            Regex("""^(?:search|find|check) my (?:notes|reminders|memory|chats|second brain) for (.+)$"""),
-            Regex("""^find my notes about (.+)$"""),
+            Regex("""^(?:search|find|check) my (?:notes|reminders|memory|chats|documents|pdfs|lists|second brain) for (.+)$"""),
+            Regex("""^find my (?:notes|documents|pdfs) about (.+)$"""),
             Regex("""^what do i have (?:saved|noted) about (.+)$"""),
             Regex("""^do i have anything (?:saved |noted )?about (.+)$"""),
         )
         val askPatterns = listOf(
-            Regex("""^ask my (?:notes|second brain|memory) (?:about )?(.+)$"""),
-            Regex("""^what do my notes say about (.+)$"""),
+            Regex("""^ask my (?:notes|second brain|memory|documents|pdfs) (?:about )?(.+)$"""),
+            Regex("""^what do my (?:notes|documents|pdfs) say about (.+)$"""),
         )
     }
 }

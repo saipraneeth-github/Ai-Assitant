@@ -19,6 +19,7 @@ class ShoppingTripTest {
                 rows += item.copy(id = id)
                 return id
             }
+            override suspend fun all(): List<ListItemEntity> = rows.toList()
             override suspend fun items(listName: String) = rows.filter { it.listName == listName }
             override suspend fun setDone(id: Long, done: Boolean): Int {
                 val index = rows.indexOfFirst { it.id == id }

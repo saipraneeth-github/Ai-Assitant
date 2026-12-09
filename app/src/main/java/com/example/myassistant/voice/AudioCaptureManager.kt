@@ -113,6 +113,7 @@ class AudioCaptureManager(private val context: Context) {
         frameSamples: Int = DEFAULT_FRAME_SAMPLES,
         requestAudioFocus: Boolean = true,
         useCommunicationSource: Boolean = true,
+        bypassGate: Boolean = false,
         onFrame: suspend (PcmFrame) -> Boolean,
     ) = withContext(Dispatchers.IO) {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
@@ -210,7 +211,7 @@ class AudioCaptureManager(private val context: Context) {
                         filled += read
                     }
 
-                    val gateOpen = audioGate.get()
+                    val gateOpen = bypassGate || audioGate.get()
                     val frameCopy = if (gateOpen) boostLowLevelSpeech(readBuffer.copyOf()) else ShortArray(frameSamples)
                     val rms = if (gateOpen) computeNormalizedRms(frameCopy) else 0f
                     _audioLevel.value = rms

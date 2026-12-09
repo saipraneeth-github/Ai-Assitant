@@ -70,9 +70,7 @@ object MultimodalGate {
         } catch (e: LinkageError) {
             GateLOutcome.RUNTIME_UNAVAILABLE
         } catch (e: Exception) {
-            val msg = e.message.orEmpty().lowercase()
-            val visionWords = listOf("image", "vision", "modality", "multimodal", "unsupported", "content type")
-            if (visionWords.any { msg.contains(it) }) GateLOutcome.REJECTED_UNSUPPORTED else GateLOutcome.MODEL_ERROR
+            GateL.classifyError(e.message)
         } finally {
             runCatching { engine?.close() }
             runCatching { image.delete() }

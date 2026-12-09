@@ -2,6 +2,8 @@ package com.example.myassistant.core
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,6 +37,7 @@ class Orchestrator(
     private val clock: TimeSource = TimeSource.Monotonic,
     private val continuousVoice: suspend () -> Boolean = { false },
     private val userDisplayName: suspend () -> String = { "" },
+    private val bargeInMonitor: (suspend ((Float) -> Unit) -> Boolean)? = null,
 ) {
     private val _state = MutableStateFlow(AssistantState.IDLE)
     val state: StateFlow<AssistantState> = _state
@@ -47,6 +50,10 @@ class Orchestrator(
     val voiceLevel: StateFlow<Float> = _voiceLevel
     private val _streamingResponse = MutableStateFlow("")
     val streamingResponse: StateFlow<String> = _streamingResponse
+    private val _liveVoiceActive = MutableStateFlow(false)
+    val liveVoiceActive: StateFlow<Boolean> = _liveVoiceActive
+    private val _bargeInTriggered = MutableStateFlow(false)
+    val bargeInTriggered: StateFlow<Boolean> = _bargeInTriggered
 
     private val _events = MutableSharedFlow<AssistantEvent>(extraBufferCapacity = 32)
     val events: SharedFlow<AssistantEvent> = _events
@@ -119,6 +126,26 @@ class Orchestrator(
         }
     }
 
+    /** Starts full-duplex Live Voice mode with continuous listening and TTS barge-in. */
+    fun startLiveVoice() {
+        permissionAction = null
+        val previous = job
+        if (previous?.isActive == true) {
+            previous.cancel()
+            stt.cancel()
+            tts.stop()
+        }
+        job = scope.launch {
+            previous?.join()
+            runConversation(liveMode = true)
+        }
+    }
+
+    /** Ends full-duplex Live Voice mode immediately. */
+    fun stopLiveVoice() {
+        cancel()
+    }
+
     /** Ends listening early and submits whatever speech was captured so far. */
     fun onFinishSpeaking() {
         if (_state.value == AssistantState.LISTENING) stt.finishListening()
@@ -133,6 +160,8 @@ class Orchestrator(
         _liveTranscript.value = ""
         _voiceLevel.value = 0f
         _streamingResponse.value = ""
+        _liveVoiceActive.value = false
+        _bargeInTriggered.value = false
         _state.value = AssistantState.IDLE
     }
 
@@ -241,22 +270,32 @@ class Orchestrator(
         }
     }
 
-    private suspend fun runConversation(greeting: String? = null, wakeTriggered: Boolean = false) {
+    private suspend fun runConversation(
+        greeting: String? = null,
+        wakeTriggered: Boolean = false,
+        liveMode: Boolean = false,
+    ) {
+        if (liveMode) {
+            _liveVoiceActive.value = true
+            _bargeInTriggered.value = false
+        }
         try {
             if (greeting != null) {
                 _events.emit(AssistantEvent.Responded(AssistantResponse(greeting)))
-                speak(greeting)
+                speak(greeting, allowBargeIn = liveMode)
             }
             var again = true
             var retriedConfirmation = false
             var retriedPending = false
             var completedTurns = 0
+            var consecutiveLiveTimeouts = 0
             var wakeCommand = wakeTriggered
             var retriedWakeCommand = false
-            val keepListening = continuousVoice()
+            val keepListening = liveMode || continuousVoice()
             while (again) {
                 if (confirmationExpired()) clearPending()
-                if (completedTurns > 0) delay(200L)
+                if (completedTurns > 0) delay(if (_bargeInTriggered.value) 60L else 200L)
+                _bargeInTriggered.value = false
                 onVoicePhase(VoicePhase.LISTENING_STT)
                 val isConfirming = pending is Confirm
                 val afterWake = wakeCommand && !isConfirming
@@ -307,7 +346,14 @@ class Orchestrator(
                             speakPrompt("I didn't catch that. Please say it again.")
                             continue
                         }
-                        if (keepListening && completedTurns > 0 && pending == null &&
+                        if (liveMode && pending == null &&
+                            result.reason in setOf(SttFailure.NO_MATCH, SttFailure.TIMEOUT) &&
+                            consecutiveLiveTimeouts < 1
+                        ) {
+                            consecutiveLiveTimeouts++
+                            continue
+                        }
+                        if (keepListening && (completedTurns > 0 || liveMode) && pending == null &&
                             result.reason in setOf(SttFailure.NO_MATCH, SttFailure.TIMEOUT, SttFailure.BUSY, SttFailure.OTHER)
                         ) {
                             // User finished talking or recognizer yielded after a follow-up turn; exit voice mode quietly.
@@ -323,20 +369,22 @@ class Orchestrator(
                     }
                     is SttResult.Text -> {
                         retriedPending = false
+                        consecutiveLiveTimeouts = 0
                         if (isNonSpeechNoise(result.text, confirming = isConfirming)) {
+                            if (liveMode) continue
                             // Ignore wind/music STT hallucination tags like (Music), (whistling), (crickets chirping)
                             // and exit voice mode quietly so background noise never traps the user in a loop.
                             again = false
                             break
                         }
                         val normalizedEnd = Utterance(result.text).text
-                        if (keepListening && completedTurns > 0 && pending == null &&
+                        if (keepListening && (completedTurns > 0 || liveMode) && pending == null &&
                             normalizedEnd in voiceStopPhrases
                         ) {
                             speakPrompt("Okay.")
                             again = false
                         } else {
-                            again = respond(result.text, voice = true, keepOpen = keepListening)
+                            again = respond(result.text, voice = true, keepOpen = keepListening, liveMode = liveMode)
                             completedTurns++
                         }
                     }
@@ -349,6 +397,8 @@ class Orchestrator(
         } finally {
             _voiceLevel.value = 0f
             _streamingResponse.value = ""
+            _liveVoiceActive.value = false
+            _bargeInTriggered.value = false
             _state.value = AssistantState.IDLE
             onVoicePhase(VoicePhase.IDLE_WAKEWORD)
         }
@@ -368,7 +418,12 @@ class Orchestrator(
         }
     }
 
-    private suspend fun respond(text: String, voice: Boolean, keepOpen: Boolean = false): Boolean {
+    private suspend fun respond(
+        text: String,
+        voice: Boolean,
+        keepOpen: Boolean = false,
+        liveMode: Boolean = false,
+    ): Boolean {
         val utterance = Utterance(text)
         val expired = confirmationExpired()
         val toResume = pending.takeUnless { expired }
@@ -385,7 +440,7 @@ class Orchestrator(
         }
         val unclear = toResume is Confirm && !YesNo.isYes(utterance.text) && !YesNo.isNo(utterance.text)
         publishResponse(response, previousConfirmation.takeIf { unclear })
-        if (voice && response.spoken.isNotBlank()) speak(response.spoken)
+        if (voice && response.spoken.isNotBlank()) speak(response.spoken, allowBargeIn = liveMode)
         val stayOpen = voice && keepOpen && !shouldYieldMicAfterResponse(response)
         return (pending != null || stayOpen) && response.needsPermission == null
     }
@@ -431,10 +486,32 @@ class Orchestrator(
         speak(text)
     }
 
-    private suspend fun speak(text: String) {
+    private suspend fun speak(text: String, allowBargeIn: Boolean = false) {
         _state.value = AssistantState.SPEAKING
         onVoicePhase(VoicePhase.SPEAKING)
-        tts.speak(text)
+        val monitor = bargeInMonitor
+        if (!allowBargeIn || monitor == null) {
+            tts.speak(text)
+            return
+        }
+        coroutineScope {
+            val ttsJob = launch { tts.speak(text) }
+            val monitorJob = launch {
+                val interrupted = monitor { level -> _voiceLevel.value = level }
+                if (interrupted && ttsJob.isActive) {
+                    _bargeInTriggered.value = true
+                    tts.stop()
+                    ttsJob.cancel()
+                }
+            }
+            try {
+                ttsJob.join()
+            } finally {
+                monitorJob.cancel()
+                withContext(NonCancellable) { monitorJob.join() }
+                _voiceLevel.value = 0f
+            }
+        }
     }
 
     private fun failureMessage(reason: SttFailure) = when (reason) {
@@ -473,6 +550,9 @@ class Orchestrator(
                 d.startsWith("calling ")
         }
 
-        val voiceStopPhrases = setOf("stop listening", "that's all", "thats all", "goodbye", "bye", "close voice chat", "done talking")
+        val voiceStopPhrases = setOf(
+            "stop listening", "that's all", "thats all", "goodbye", "bye",
+            "close voice chat", "done talking", "end live", "stop live", "exit live",
+        )
     }
 }

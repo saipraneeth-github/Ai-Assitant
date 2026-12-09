@@ -1,195 +1,334 @@
 package com.example.myassistant.data
 
+import com.example.myassistant.nlu.SemanticEmbeddingEngine
 import kotlin.math.ln
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
- * One retrieved personal-knowledge snippet returned by [PersonalKnowledgeIndex].
- */
-data class KnowledgeSnippet(
-    val source: String,
-    val text: String,
-    val timestampMs: Long,
-    val score: Double,
-)
-
-/**
- * On-device "Second Brain" retriever (Phase 3 Personal RAG).
+ * On-device "Second Brain" Hybrid Semantic RAG index over all user personal data:
+ * Notes, Pending Reminders, Encrypted Personal Memories, Saved Chats, Shopping/To-Do Lists,
+ * Saved Places, and Chunked Personal Documents / Private Lens captures.
  *
- * Ranks local Notes, pending Reminders, encrypted Personal Memory, and encrypted saved Chat
- * sessions using lightweight BM25 + stem/prefix matching + recency weighting. Runs 100% offline
- * in pure Kotlin with strict character budgets so Gemma's context window stays fast and focused.
+ * Scoring fuses three signals with zero cloud dependency:
+ * 1. **BM25 lexical relevance** with light stemming and concept-synonym query expansion.
+ * 2. **Neural cosine similarity** via [SemanticEmbeddingEngine] (`OnnxSemanticScorer`) when an
+ *    ONNX MiniLM/BGE pack is installed — with cached document embeddings so each query only
+ *    embeds the user's question once.
+ * 3. **14-day recency boost** for fresher notes, reminders, documents, and chats.
  */
 class PersonalKnowledgeIndex(
-    private val loadNotes: suspend () -> List<NoteEntity>,
-    private val loadReminders: suspend () -> List<ReminderEntity>,
-    private val loadMemories: suspend () -> List<String>,
+    private val loadNotes: suspend () -> List<NoteEntity> = { emptyList() },
+    private val loadReminders: suspend () -> List<ReminderEntity> = { emptyList() },
+    private val loadMemories: suspend () -> List<String> = { emptyList() },
     private val loadChats: suspend () -> List<SavedChatSession> = { emptyList() },
+    private val loadLists: suspend () -> List<ListItemEntity> = { emptyList() },
+    private val loadPlaces: suspend () -> Map<String, String> = { emptyMap() },
+    private val loadDocuments: suspend () -> List<PersonalDocument> = { emptyList() },
+    private val embeddingEngine: SemanticEmbeddingEngine? = null,
+    private val clockMs: () -> Long = System::currentTimeMillis,
 ) {
-    private data class Document(
+    data class RetrievedItem(
         val source: String,
         val text: String,
-        val timestampMs: Long,
-        val tokens: List<String>,
+        val score: Double,
+        val timestampMs: Long = 0L,
     )
 
-    @Volatile
-    private var cachedDocs: List<Document> = emptyList()
-    @Volatile
-    private var cachedAtMs: Long = 0L
+    data class IndexStats(
+        val totalChunks: Int,
+        val notes: Int,
+        val reminders: Int,
+        val memories: Int,
+        val chats: Int,
+        val lists: Int,
+        val places: Int,
+        val documents: Int,
+        val neuralEnabled: Boolean,
+    )
 
+    private data class IndexedDoc(
+        val source: String,
+        val text: String,
+        val terms: List<String>,
+        val termFreq: Map<String, Int>,
+        val timestampMs: Long,
+        val embedding: FloatArray? = null,
+    )
+
+    private val cacheLock = Mutex()
+    private var cachedAtMs: Long = 0L
+    private var cachedDocs: List<IndexedDoc> = emptyList()
+    private var cachedStats: IndexStats = IndexStats(0, 0, 0, 0, 0, 0, 0, 0, false)
+
+    /** Forces the next query to rebuild the in-memory corpus and neural vectors. */
     fun invalidate() {
         cachedAtMs = 0L
     }
 
+    /** Returns live Second Brain corpus counts and whether neural ONNX embeddings are active. */
+    suspend fun stats(): IndexStats {
+        ensureLoaded()
+        return cachedStats
+    }
+
+    /**
+     * Retrieves the top [limit] personal items semantically or lexically matching [query],
+     * staying within [maxTotalChars] total excerpt text.
+     */
     suspend fun search(
         query: String,
         limit: Int = 5,
         maxTotalChars: Int = 1_200,
-        minScore: Double = 0.65,
-    ): List<KnowledgeSnippet> = withContext(Dispatchers.IO) {
-        val queryTokens = tokenize(query)
-        if (queryTokens.isEmpty()) return@withContext emptyList()
+        minScore: Double = 0.45,
+    ): List<RetrievedItem> {
+        val rawTerms = tokenize(query)
+        val expandedTerms = expandSynonyms(rawTerms)
+        if (expandedTerms.isEmpty()) return emptyList()
 
-        val now = System.currentTimeMillis()
-        val docs = if (now - cachedAtMs < CACHE_TTL_MS && cachedDocs.isNotEmpty()) {
-            cachedDocs
-        } else {
-            buildList {
-                runCatching { loadNotes() }.getOrDefault(emptyList()).forEach { note ->
-                    val clean = note.text.trim()
-                    if (clean.isNotEmpty()) add(Document("note", clean, note.createdAt, tokenize(clean)))
+        val docs = ensureLoaded()
+        if (docs.isEmpty()) return emptyList()
+
+        val queryEmbedding = withContext(Dispatchers.Default) {
+            val engine = embeddingEngine
+            if (engine != null && engine.isAvailable) engine.embed(query) else null
+        }
+
+        val now = clockMs()
+        val avgLen = docs.sumOf { it.terms.size }.toDouble() / docs.size.coerceAtLeast(1)
+        val docFreq = HashMap<String, Int>(expandedTerms.size)
+        val uniqueTerms = expandedTerms.distinct()
+        for (term in uniqueTerms) {
+            var df = 0
+            for (doc in docs) {
+                if (doc.terms.any { tokenMatches(term, it) }) df++
+            }
+            docFreq[term] = df
+        }
+
+        val rawTermSet = rawTerms.toSet()
+        val scored = ArrayList<RetrievedItem>(docs.size)
+        val n = docs.size.toDouble()
+
+        for (doc in docs) {
+            var bm25 = 0.0
+            var matchedRawTerms = 0
+            val dl = doc.terms.size.toDouble()
+            for (term in uniqueTerms) {
+                val tf = doc.terms.count { tokenMatches(term, it) }
+                if (tf == 0) continue
+                val isRaw = term in rawTermSet
+                if (isRaw) matchedRawTerms++
+                val df = docFreq[term] ?: 0
+                val idf = ln(1.0 + (n - df + 0.5) / (df + 0.5))
+                val denom = tf + K1 * (1.0 - B + B * (dl / avgLen.coerceAtLeast(1.0)))
+                val termWeight = if (isRaw) 1.0 else SYNONYM_TERM_WEIGHT
+                bm25 += idf * ((tf * (K1 + 1.0)) / denom) * termWeight
+            }
+
+            var neuralScore = 0.0
+            if (queryEmbedding != null && doc.embedding != null) {
+                val cos = dotProduct(queryEmbedding, doc.embedding).toDouble()
+                if (cos >= MIN_NEURAL_COSINE) {
+                    neuralScore = ((cos - MIN_NEURAL_COSINE) / (1.0 - MIN_NEURAL_COSINE)) * NEURAL_SCORE_SCALE
                 }
-                runCatching { loadReminders() }.getOrDefault(emptyList()).forEach { reminder ->
-                    val clean = reminder.text.trim()
-                    if (clean.isNotEmpty()) add(Document("reminder", clean, reminder.triggerAt, tokenize(clean)))
-                }
-                runCatching { loadMemories() }.getOrDefault(emptyList()).forEach { entry ->
-                    val clean = entry.trim()
-                    if (clean.isNotEmpty()) add(Document("memory", clean, 0L, tokenize(clean)))
-                }
-                runCatching { loadChats() }.getOrDefault(emptyList()).take(25).forEach { session ->
-                    // Combine user + assistant turns from past chats so saved conversations are searchable.
-                    val messages = session.messages.takeLast(12)
-                    for (msg in messages) {
-                        val clean = msg.text.trim()
-                        if (clean.length < 12) continue
-                        val snippet = if (clean.length <= 260) clean else clean.take(257).trimEnd() + "…"
-                        add(Document("chat", snippet, msg.timestampMs, tokenize(snippet)))
-                    }
-                }
-            }.also { loaded ->
-                cachedDocs = loaded
-                cachedAtMs = now
+            }
+
+            val coverageBonus = if (matchedRawTerms > 0 && rawTermSet.isNotEmpty()) {
+                (matchedRawTerms.toDouble() / rawTermSet.size.toDouble()) * 0.85
+            } else {
+                0.0
+            }
+            val baseScore = bm25 + coverageBonus + neuralScore
+            if (baseScore <= 0.0) continue
+
+            // Gentle recency boost for fresher notes/reminders/documents/chats (up to +15% within 14 days).
+            val ageDays = if (doc.timestampMs > 0L && now >= doc.timestampMs) {
+                (now - doc.timestampMs).toDouble() / 86_400_000.0
+            } else {
+                30.0
+            }
+            val recencyFactor = 1.0 + 0.15 * ((14.0 - ageDays).coerceIn(0.0, 14.0) / 14.0)
+            val finalScore = baseScore * recencyFactor
+            if (finalScore >= minScore) {
+                scored.add(RetrievedItem(doc.source, doc.text, finalScore, doc.timestampMs))
             }
         }
-        if (docs.isEmpty()) return@withContext emptyList()
 
-        rank(queryTokens, docs, limit = limit, maxTotalChars = maxTotalChars, minScore = minScore)
+        scored.sortByDescending { it.score }
+
+        val out = ArrayList<RetrievedItem>(limit)
+        var chars = 0
+        val seenText = HashSet<String>()
+        for (item in scored) {
+            if (out.size >= limit) break
+            val norm = item.text.lowercase()
+            if (!seenText.add(norm)) continue
+            if (chars + item.text.length > maxTotalChars && out.isNotEmpty()) continue
+            out.add(item)
+            chars += item.text.length
+        }
+        return out
     }
 
     /** Formats top personal hits into compact single-line strings ready for Gemma prompt grounding. */
-    suspend fun formatForGemma(
-        query: String,
-        limit: Int = 4,
-        maxTotalChars: Int = 900,
-    ): List<String> {
-        // Fast-skip trivial greetings/small-talk so Gemma starts streaming with zero disk overhead.
+    suspend fun formatForGemma(query: String, limit: Int = 4, maxTotalChars: Int = 900): List<String> {
         if (tokenize(query).size < 2 && query.trim().length < 12) return emptyList()
-        return search(query, limit = limit, maxTotalChars = maxTotalChars, minScore = 1.0)
+        return search(query, limit = limit, maxTotalChars = maxTotalChars, minScore = 0.55)
             .map { "[${it.source}] ${it.text.replace(Regex("\\s+"), " ").take(220)}" }
     }
 
-    private fun rank(
-        queryTokens: List<String>,
-        docs: List<Document>,
-        limit: Int,
-        maxTotalChars: Int,
-        minScore: Double,
-    ): List<KnowledgeSnippet> {
-        val totalDocs = docs.size.toDouble()
-        val avgLen = docs.sumOf { it.tokens.size }.toDouble().coerceAtLeast(1.0) / totalDocs
+    private suspend fun ensureLoaded(): List<IndexedDoc> = cacheLock.withLock {
+        val now = clockMs()
+        if (cachedAtMs > 0L && (now - cachedAtMs) < CACHE_TTL_MS && cachedDocs.isNotEmpty()) {
+            return cachedDocs
+        }
+        val notes = runCatching { loadNotes() }.getOrDefault(emptyList())
+        val reminders = runCatching { loadReminders() }.getOrDefault(emptyList())
+        val memories = runCatching { loadMemories() }.getOrDefault(emptyList())
+        val chats = runCatching { loadChats() }.getOrDefault(emptyList())
+        val lists = runCatching { loadLists() }.getOrDefault(emptyList())
+        val places = runCatching { loadPlaces() }.getOrDefault(emptyMap())
+        val documents = runCatching { loadDocuments() }.getOrDefault(emptyList())
 
-        // Document frequency per query token (allowing prefix/stem overlap).
-        val df = queryTokens.associateWith { q ->
-            docs.count { doc -> doc.tokens.any { tokenMatches(q, it) } }.toDouble()
+        val engine = embeddingEngine?.takeIf { it.isAvailable }
+        val built = withContext(Dispatchers.Default) {
+            val docs = ArrayList<IndexedDoc>(64)
+            notes.forEach { note ->
+                addDoc(docs, "note", note.text, note.createdAt, engine)
+            }
+            reminders.forEach { reminder ->
+                addDoc(docs, "reminder", reminder.text, reminder.triggerAt, engine)
+            }
+            memories.forEach { fact ->
+                addDoc(docs, "memory", fact, 0L, engine)
+            }
+            lists.groupBy { it.listName.trim().ifBlank { "General" } }.forEach { (listName, items) ->
+                val activeItems = items.filter { !it.done }.map { it.text.trim() }.filter { it.isNotEmpty() }
+                if (activeItems.isNotEmpty()) {
+                    addDoc(docs, "List", "$listName list: ${activeItems.joinToString(", ")}", 0L, engine)
+                }
+            }
+            places.forEach { (label, address) ->
+                val cleanAddr = address.trim()
+                if (cleanAddr.isNotEmpty()) {
+                    addDoc(docs, "Place", "Saved place $label: $cleanAddr", 0L, engine)
+                }
+            }
+            documents.forEach { doc ->
+                val chunks = PersonalDocumentStore.chunkText(doc.text)
+                chunks.forEachIndexed { idx, chunk ->
+                    val prefix = if (chunks.size > 1) "${doc.title} (part ${idx + 1}): " else "${doc.title}: "
+                    addDoc(docs, "Document", prefix + chunk, doc.createdAtMs, engine)
+                }
+            }
+            chats.take(25).forEach { session ->
+                session.messages.takeLast(12).forEach { msg ->
+                    if (msg.text.length >= 12) {
+                        val role = if (msg.isUser) "Past chat (you)" else "Past chat (assistant)"
+                        addDoc(docs, role, msg.text, msg.timestampMs, engine)
+                    }
+                }
+            }
+            docs
         }
 
-        val now = System.currentTimeMillis()
-        val scored = mutableListOf<KnowledgeSnippet>()
-        val seenNormalized = mutableSetOf<String>()
-
-        for (doc in docs) {
-            if (doc.tokens.isEmpty()) continue
-            var bm25 = 0.0
-            var matchedTerms = 0
-            for (q in queryTokens) {
-                val tf = doc.tokens.count { tokenMatches(q, it) }.toDouble()
-                if (tf <= 0.0) continue
-                matchedTerms++
-                val docFreq = df[q] ?: 0.0
-                val idf = ln(((totalDocs - docFreq + 0.5) / (docFreq + 0.5)) + 1.0)
-                val k1 = 1.2
-                val b = 0.65
-                val denom = tf + k1 * (1.0 - b + b * (doc.tokens.size / avgLen))
-                bm25 += idf * ((tf * (k1 + 1.0)) / denom)
-            }
-            if (matchedTerms == 0) continue
-
-            // Coverage bonus rewards matching multiple distinct query terms.
-            val coverageBonus = (matchedTerms.toDouble() / queryTokens.size.toDouble()) * 0.85
-            // Gentle recency boost for recent notes/reminders/chats (up to +0.25 within 14 days).
-            val recencyBonus = if (doc.timestampMs > 0L) {
-                val ageDays = ((now - doc.timestampMs).coerceAtLeast(0L)) / 86_400_000.0
-                (0.25 / (1.0 + ageDays / 14.0))
-            } else {
-                0.15 // Explicit durable memory entries stay slightly favored.
-            }
-            val total = bm25 + coverageBonus + recencyBonus
-            if (total < minScore) continue
-
-            val dedupKey = doc.text.lowercase().replace(Regex("\\s+"), " ").take(120)
-            if (seenNormalized.add(dedupKey)) {
-                scored += KnowledgeSnippet(doc.source, doc.text, doc.timestampMs, total)
-            }
-        }
-
-        val ordered = scored.sortedWith(
-            compareByDescending<KnowledgeSnippet> { it.score }.thenByDescending { it.timestampMs },
+        cachedDocs = built
+        cachedAtMs = now
+        cachedStats = IndexStats(
+            totalChunks = built.size,
+            notes = notes.size,
+            reminders = reminders.size,
+            memories = memories.size,
+            chats = chats.size,
+            lists = lists.count { !it.done },
+            places = places.size,
+            documents = documents.size,
+            neuralEnabled = engine != null,
         )
-        val budgeted = mutableListOf<KnowledgeSnippet>()
-        var usedChars = 0
-        for (item in ordered) {
-            if (budgeted.size >= limit) break
-            if (usedChars + item.text.length > maxTotalChars && budgeted.isNotEmpty()) break
-            budgeted += item
-            usedChars += item.text.length
-        }
-        return budgeted
+        return built
     }
 
-    internal companion object {
+    private fun addDoc(
+        out: MutableList<IndexedDoc>,
+        source: String,
+        raw: String,
+        timestampMs: Long,
+        engine: SemanticEmbeddingEngine?,
+    ) {
+        val clean = raw.replace('\n', ' ').replace(Regex("""\s+"""), " ").trim().take(420)
+        if (clean.length < 4) return
+        val terms = tokenize(clean)
+        if (terms.isEmpty()) return
+        val freq = HashMap<String, Int>(terms.size)
+        for (t in terms) freq[t] = (freq[t] ?: 0) + 1
+        val vector = if (engine != null && out.size < MAX_NEURAL_EMBEDDED_DOCS) {
+            engine.embed(clean)
+        } else {
+            null
+        }
+        out.add(IndexedDoc(source, clean, terms, freq, timestampMs, vector))
+    }
+
+    companion object {
+        private const val K1 = 1.5
+        private const val B = 0.75
         private const val CACHE_TTL_MS = 15_000L
-        private val stopWords = setOf(
-            "a", "an", "the", "my", "me", "i", "about", "for", "in", "on", "at", "to", "of",
-            "did", "say", "what", "search", "notes", "note", "find", "ask", "do", "does", "is",
-            "are", "was", "were", "tell", "show", "and", "or", "with", "have", "saved", "noted",
-            "can", "you", "please", "from", "that", "this", "it", "any", "anything", "remember",
+        private const val SYNONYM_TERM_WEIGHT = 0.55
+        private const val MIN_NEURAL_COSINE = 0.38
+        private const val NEURAL_SCORE_SCALE = 3.2
+        private const val MAX_NEURAL_EMBEDDED_DOCS = 240
+
+        private val STOP_WORDS = setOf(
+            "the", "and", "for", "that", "this", "with", "from", "your", "have", "about",
+            "what", "when", "where", "which", "who", "how", "did", "does", "was", "were",
+            "are", "can", "could", "would", "should", "will", "just", "into", "onto", "over",
+            "please", "tell", "show", "find", "check", "saved", "noted", "my", "me", "you",
+            "our", "their", "them", "they", "here", "there", "been", "being", "some", "any",
         )
 
-        internal fun tokenize(text: String): List<String> = text
-            .lowercase()
-            .split(Regex("""[^\p{L}\p{N}]+"""))
-            .map(::lightStem)
-            .filter { it.length >= 2 && it !in stopWords }
+        /** Lightweight zero-RAM concept groups so queries match semantically related personal records even without ONNX. */
+        private val SYNONYM_GROUPS = listOf(
+            setOf("car", "vehicl", "park", "garag", "spot", "level", "pillar"),
+            setOf("doctor", "clinic", "hospit", "medic", "dentist", "prescript", "health"),
+            setOf("flight", "airport", "board", "pnr", "ticket", "travel", "trip", "hotel"),
+            setOf("monei", "budget", "expens", "cost", "invoic", "receipt", "bill", "paid", "price"),
+            setOf("password", "wifi", "pin", "code", "login", "passcod", "key"),
+            setOf("home", "hous", "address", "apart", "flat", "locat"),
+            setOf("work", "offic", "meet", "client", "project", "deadlin"),
+            setOf("groceri", "shop", "buy", "milk", "list", "supermarket"),
+            setOf("passport", "aadhaar", "license", "document", "pdf", "id", "drawer"),
+        )
 
-        private fun lightStem(token: String): String = when {
-            token.length > 5 && token.endsWith("ing") -> token.dropLast(3)
-            token.length > 4 && token.endsWith("ed") -> token.dropLast(2)
-            token.length > 4 && token.endsWith("es") -> token.dropLast(2)
-            token.length > 3 && token.endsWith("s") && !token.endsWith("ss") -> token.dropLast(1)
-            else -> token
+        internal fun tokenize(text: String): List<String> =
+            text.lowercase()
+                .split(Regex("""[^\p{L}\p{N}]+"""))
+                .map { stem(it) }
+                .filter { it.length >= 2 && it !in STOP_WORDS }
+
+        internal fun expandSynonyms(terms: List<String>): List<String> {
+            if (terms.isEmpty()) return emptyList()
+            val out = ArrayList<String>(terms.size + 6)
+            out.addAll(terms)
+            for (term in terms) {
+                for (group in SYNONYM_GROUPS) {
+                    if (term in group) {
+                        for (syn in group) {
+                            if (syn != term) out.add(syn)
+                        }
+                    }
+                }
+            }
+            return out
+        }
+
+        private fun dotProduct(a: FloatArray, b: FloatArray): Float {
+            val len = minOf(a.size, b.size)
+            var sum = 0f
+            for (i in 0 until len) sum += a[i] * b[i]
+            return sum
         }
 
         private fun tokenMatches(queryToken: String, docToken: String): Boolean {
@@ -197,6 +336,14 @@ class PersonalKnowledgeIndex(
             if (queryToken.length >= 4 && docToken.startsWith(queryToken)) return true
             if (docToken.length >= 4 && queryToken.startsWith(docToken)) return true
             return false
+        }
+
+        private fun stem(word: String): String = when {
+            word.length > 5 && word.endsWith("ing") -> word.dropLast(3)
+            word.length > 4 && word.endsWith("ed") -> word.dropLast(2)
+            word.length > 4 && word.endsWith("es") -> word.dropLast(2)
+            word.length > 3 && word.endsWith("s") && !word.endsWith("ss") -> word.dropLast(1)
+            else -> word
         }
     }
 }

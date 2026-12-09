@@ -1,0 +1,55 @@
+package com.example.myassistant.voice
+
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LiveVoiceBargeInTest {
+
+    @Test
+    fun `ignores speech frames during warmup window`() {
+        val detector = BargeInDetector(
+            speechProbThreshold = 0.72f,
+            minRms = 0.14f,
+            consecutiveFramesRequired = 3,
+            warmupFrames = 5,
+        )
+        repeat(5) {
+            assertFalse("Warmup frame $it should never trigger barge-in", detector.feed(0.99f, 0.8f))
+        }
+        assertFalse(detector.feed(0.95f, 0.5f))
+        assertFalse(detector.feed(0.95f, 0.5f))
+        assertTrue("Third sustained speech frame after warmup should trigger barge-in", detector.feed(0.95f, 0.5f))
+    }
+
+    @Test
+    fun `resets consecutive counter on transient echo or noise spike`() {
+        val detector = BargeInDetector(
+            speechProbThreshold = 0.72f,
+            minRms = 0.14f,
+            consecutiveFramesRequired = 4,
+            warmupFrames = 2,
+        )
+        repeat(2) { assertFalse(detector.feed(0.1f, 0.01f)) }
+        // 3 speech frames, then 1 low-energy frame resets the streak
+        repeat(3) { assertFalse(detector.feed(0.9f, 0.3f)) }
+        assertFalse(detector.feed(0.2f, 0.05f))
+        // Must see 4 full consecutive frames again
+        repeat(3) { assertFalse(detector.feed(0.9f, 0.3f)) }
+        assertTrue(detector.feed(0.9f, 0.3f))
+    }
+
+    @Test
+    fun `non-AEC profile enforces stricter thresholds to avoid speaker bleed`() {
+        val detector = BargeInDetector.withoutAec()
+        // Warmup 14 frames
+        repeat(14) { assertFalse(detector.feed(0.9f, 0.3f)) }
+        // Moderate speech probability/RMS that would pass AEC mode must NOT trigger without AEC
+        repeat(10) {
+            assertFalse(detector.feed(0.76f, 0.18f))
+        }
+        // Strong near-field human speech triggers after 7 frames
+        repeat(6) { assertFalse(detector.feed(0.92f, 0.35f)) }
+        assertTrue(detector.feed(0.92f, 0.35f))
+    }
+}

@@ -19,6 +19,9 @@ interface ListItemDao {
     @Insert
     suspend fun insert(item: ListItemEntity): Long
 
+    @Query("SELECT * FROM list_items ORDER BY id DESC")
+    suspend fun all(): List<ListItemEntity>
+
     @Query("SELECT * FROM list_items WHERE listName = :listName ORDER BY id")
     suspend fun items(listName: String): List<ListItemEntity>
 

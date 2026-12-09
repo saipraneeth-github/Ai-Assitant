@@ -38,6 +38,8 @@ internal enum class AssistantIcon {
     PLUS,
     SEARCH,
     REMOTE,
+    LENS,
+    LIVE,
 }
 
 @Composable
@@ -228,6 +230,20 @@ internal fun AssistantGlyph(
                     drawCircle(color, 1.4f, Offset(12f, 9f))
                     drawLine(color, Offset(10f, 13.5f), Offset(14f, 13.5f), 1.6f, StrokeCap.Round)
                     drawLine(color, Offset(12f, 11.5f), Offset(12f, 15.5f), 1.6f, StrokeCap.Round)
+                }
+                AssistantIcon.LENS -> {
+                    drawRoundRect(color, Offset(3.5f, 6.5f), Size(17f, 13f), CornerRadius(3f), style = stroke)
+                    drawLine(color, Offset(8.5f, 6.5f), Offset(10f, 4f), 1.8f, StrokeCap.Round)
+                    drawLine(color, Offset(10f, 4f), Offset(14f, 4f), 1.8f, StrokeCap.Round)
+                    drawLine(color, Offset(14f, 4f), Offset(15.5f, 6.5f), 1.8f, StrokeCap.Round)
+                    drawCircle(color, 3.4f, Offset(12f, 13f), style = stroke)
+                }
+                AssistantIcon.LIVE -> {
+                    drawLine(color, Offset(4f, 10f), Offset(4f, 14f), 2.0f, StrokeCap.Round)
+                    drawLine(color, Offset(8f, 6.5f), Offset(8f, 17.5f), 2.0f, StrokeCap.Round)
+                    drawLine(color, Offset(12f, 4f), Offset(12f, 20f), 2.0f, StrokeCap.Round)
+                    drawLine(color, Offset(16f, 7.5f), Offset(16f, 16.5f), 2.0f, StrokeCap.Round)
+                    drawLine(color, Offset(20f, 10f), Offset(20f, 14f), 2.0f, StrokeCap.Round)
                 }
             }
         }
