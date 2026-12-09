@@ -15,6 +15,7 @@ import com.example.myassistant.MyAssistantApp
 import com.example.myassistant.R
 import com.example.myassistant.data.ReminderEntity
 import com.example.myassistant.ui.MainActivity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -36,11 +37,11 @@ class DailyDigestReceiver : BroadcastReceiver() {
         scope.launch {
             try {
                 withTimeoutOrNull(6_000L) {
-                    val enabled = runCatching { app.container.settings.dailyDigestEnabled.first() }.getOrDefault(false)
+                    val enabled = try { app.container.settings.dailyDigestEnabled.first() } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
                     if (!enabled) return@withTimeoutOrNull
                     val reminders = app.container.database.reminderDao().pending()
                     val noteCount = app.container.database.noteDao().count()
-                    val userName = runCatching { app.container.settings.userDisplayName.first() }.getOrDefault("")
+                    val userName = try { app.container.settings.userDisplayName.first() } catch (e: CancellationException) { throw e } catch (_: Exception) { "" }
                     val body = formatDigest(reminders, noteCount, userName) ?: return@withTimeoutOrNull
                     postNotification(app, body)
                 }

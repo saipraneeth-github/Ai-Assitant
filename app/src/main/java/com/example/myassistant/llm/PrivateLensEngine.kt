@@ -81,7 +81,9 @@ class PrivateLensEngine(
             try {
                 // Await full native teardown of the text engine before opening the vision engine
                 // so LiteRT-LM never collides on native cacheDir locks or RAM (prevents INTERNAL error).
-                modelManager.unloadAndAwait()
+                if (!modelManager.unloadAndAwait()) {
+                    return@withContext LensResult.Error("The local model is busy with another response. Try again in a moment.")
+                }
                 runVisionInference(
                     modelFile = modelFile,
                     imageFile = prepared,
@@ -175,9 +177,8 @@ class PrivateLensEngine(
                     cacheDir = rtCacheDir.absolutePath,
                     visionBackend = visionBackend,
                 )
-                val created = Engine(config)
+                val created = Engine(config).also { engine = it }
                 created.initialize()
-                engine = created
                 val reply = withTimeoutOrNull(VISION_TIMEOUT_MS) {
                     created.createConversation(ConversationConfig(automaticToolCalling = false)).use { conversation ->
                         conversation.sendMessage(
@@ -228,25 +229,31 @@ class PrivateLensEngine(
             val decoded = BitmapFactory.decodeFile(source.absolutePath, decodeOpts) ?: return null
             val (targetW, targetH) = scaleDimensions(decoded.width, decoded.height, MAX_VISION_EDGE_PX)
             val finalBitmap = if (targetW != decoded.width || targetH != decoded.height) {
-                Bitmap.createScaledBitmap(decoded, targetW, targetH, true).also { decoded.recycle() }
+                try {
+                    Bitmap.createScaledBitmap(decoded, targetW, targetH, true)
+                } finally {
+                    decoded.recycle()
+                }
             } else {
                 decoded
             }
             // Flatten onto an opaque white RGB canvas and save as JPEG so 3-channel vision
             // preprocessors never reject 4-channel RGBA PNGs with an INTERNAL error.
-            val rgbBitmap = Bitmap.createBitmap(finalBitmap.width, finalBitmap.height, Bitmap.Config.ARGB_8888)
+            var rgbBitmap: Bitmap? = null
             val dir = File(cacheDir, LENS_CACHE_DIR).apply { mkdirs() }
             val outFile = File(dir, "lens_${System.currentTimeMillis()}.jpg")
             try {
-                val canvas = Canvas(rgbBitmap)
+                val canvasBitmap = Bitmap.createBitmap(finalBitmap.width, finalBitmap.height, Bitmap.Config.ARGB_8888)
+                rgbBitmap = canvasBitmap
+                val canvas = Canvas(canvasBitmap)
                 canvas.drawColor(Color.WHITE)
                 canvas.drawBitmap(finalBitmap, 0f, 0f, null)
                 FileOutputStream(outFile).use { out ->
-                    rgbBitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
+                    canvasBitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
                 }
             } finally {
                 finalBitmap.recycle()
-                rgbBitmap.recycle()
+                rgbBitmap?.recycle()
             }
             outFile
         } catch (e: Exception) {

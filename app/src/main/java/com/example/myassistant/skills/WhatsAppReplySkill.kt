@@ -74,10 +74,11 @@ private fun activeWhatsAppReplies(ctx: SkillContext): List<WhatsAppReplyTarget>?
     } ?: return emptyList()
     return snapshot.mapNotNull { entry ->
         val notification = entry.notification
+        val extras = notification.extras ?: return@mapNotNull null
         if (entry.packageName !in whatsappPackages || notification.visibility == Notification.VISIBILITY_SECRET ||
             notification.flags and Notification.FLAG_GROUP_SUMMARY != 0 ||
-            notification.extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION)) return@mapNotNull null
-        val title = notification.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()
+            extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION)) return@mapNotNull null
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim()
             ?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
         val action = notification.actions.orEmpty().singleOrNull {
             val intent = it.actionIntent

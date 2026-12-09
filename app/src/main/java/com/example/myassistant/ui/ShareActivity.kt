@@ -107,20 +107,28 @@ private fun ShareScreen(payload: SharePayload, container: AppContainer, onClose:
     var textReady by remember(payload) { mutableStateOf(false) }
     var savedNoteResponse by remember(payload) { mutableStateOf<AssistantResponse?>(null) }
     var response by remember(payload, selectedAction, targetLanguage) { mutableStateOf<AssistantResponse?>(null) }
-    var error by remember(payload, selectedAction, targetLanguage) { mutableStateOf<String?>(null) }
+    var loadError by remember(payload) { mutableStateOf<String?>(null) }
+    var actionError by remember(payload, selectedAction, targetLanguage) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(payload) {
         textReady = false
-        error = null
+        loadError = null
         val text = if (payload.streamUri != null) {
-            val doc = LocalDocumentReader.read(context, payload.streamUri, payload.mimeType)
+            val doc = try {
+                LocalDocumentReader.read(context, payload.streamUri, payload.mimeType)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                loadError = "Unsupported or unreadable shared file."
+                return@LaunchedEffect
+            }
             documentTitle = doc?.title
             if (doc == null) {
-                error = "Unsupported or unreadable shared file."
+                loadError = "Unsupported or unreadable shared file."
                 return@LaunchedEffect
             }
             if (doc.text.isBlank()) {
-                error = doc.note ?: "No extractable text found in ${doc.title}."
+                loadError = doc.note ?: "No extractable text found in ${doc.title}."
                 return@LaunchedEffect
             }
             doc.text
@@ -135,10 +143,10 @@ private fun ShareScreen(payload: SharePayload, container: AppContainer, onClose:
         if (!textReady) return@LaunchedEffect
         val text = resolvedText
         if (text.isBlank()) {
-            error = "Nothing to process."
+            actionError = "Nothing to process."
             return@LaunchedEffect
         }
-        error = null
+        actionError = null
         try {
             response = when (selectedAction) {
                 ShareAction.SUMMARIZE -> {
@@ -197,7 +205,7 @@ private fun ShareScreen(payload: SharePayload, container: AppContainer, onClose:
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            error = "Couldn't complete ${selectedAction.label.lowercase()} for that share."
+            actionError = "Couldn't complete ${selectedAction.label.lowercase()} for that share."
         }
     }
 
@@ -248,7 +256,7 @@ private fun ShareScreen(payload: SharePayload, container: AppContainer, onClose:
                 }
             }
 
-            val currentError = error
+            val currentError = loadError ?: actionError
             val currentResponse = response
             when {
                 currentError != null -> Text(currentError, color = MaterialTheme.colorScheme.error)

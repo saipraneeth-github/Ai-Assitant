@@ -147,13 +147,8 @@ class AudioCaptureManager(private val context: Context) {
             var aec: AcousticEchoCanceler? = null
             var ns: NoiseSuppressor? = null
             var agc: AutomaticGainControl? = null
-            val cancelHandle = currentCoroutineContext().job.invokeOnCompletion {
-                runCatching {
-                    if (recorder.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                        recorder.stop()
-                    }
-                }
-            }
+            // Cancellation is checked every <=8ms via ensureActive() in the non-blocking read loop;
+            // stopping/releasing AudioRecord exclusively in finally avoids native use-after-release races.
 
             try {
                 check(recorder.state == AudioRecord.STATE_INITIALIZED) {
@@ -222,7 +217,6 @@ class AudioCaptureManager(private val context: Context) {
             } catch (e: CancellationException) {
                 throw e
             } finally {
-                cancelHandle.dispose()
                 _isCapturing.value = false
                 _audioLevel.value = 0f
                 aecAttached = false
@@ -245,20 +239,41 @@ class AudioCaptureManager(private val context: Context) {
         }
     }
 
-    private fun attachAec(sessionId: Int): AcousticEchoCanceler? = runCatching {
+    private fun attachAec(sessionId: Int): AcousticEchoCanceler? {
         if (!AcousticEchoCanceler.isAvailable()) return null
-        AcousticEchoCanceler.create(sessionId)?.apply { enabled = true }
-    }.getOrNull()
+        var effect: AcousticEchoCanceler? = null
+        return try {
+            effect = AcousticEchoCanceler.create(sessionId)
+            effect?.apply { enabled = true }
+        } catch (_: Exception) {
+            runCatching { effect?.release() }
+            null
+        }
+    }
 
-    private fun attachNs(sessionId: Int): NoiseSuppressor? = runCatching {
+    private fun attachNs(sessionId: Int): NoiseSuppressor? {
         if (!NoiseSuppressor.isAvailable()) return null
-        NoiseSuppressor.create(sessionId)?.apply { enabled = true }
-    }.getOrNull()
+        var effect: NoiseSuppressor? = null
+        return try {
+            effect = NoiseSuppressor.create(sessionId)
+            effect?.apply { enabled = true }
+        } catch (_: Exception) {
+            runCatching { effect?.release() }
+            null
+        }
+    }
 
-    private fun attachAgc(sessionId: Int): AutomaticGainControl? = runCatching {
+    private fun attachAgc(sessionId: Int): AutomaticGainControl? {
         if (!AutomaticGainControl.isAvailable()) return null
-        AutomaticGainControl.create(sessionId)?.apply { enabled = true }
-    }.getOrNull()
+        var effect: AutomaticGainControl? = null
+        return try {
+            effect = AutomaticGainControl.create(sessionId)
+            effect?.apply { enabled = true }
+        } catch (_: Exception) {
+            runCatching { effect?.release() }
+            null
+        }
+    }
 
     private fun requestVoiceAudioFocus(audioManager: AudioManager, focusLost: AtomicBoolean): AudioFocusRequest? = runCatching {
         val attrs = AudioAttributes.Builder()

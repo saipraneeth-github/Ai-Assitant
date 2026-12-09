@@ -40,10 +40,10 @@ object FlipperIrFormat {
     fun serialize(name: String, signals: List<IrSignal>): String = buildString {
         appendLine("Filetype: IR signals file")
         appendLine("Version: 1")
-        appendLine("# Remote: $name")
+        appendLine("# Remote: ${name.replace(Regex("[\r\n]+"), " ").trim()}")
         for (signal in signals) {
             appendLine("#")
-            appendLine("name: ${signal.name.replace(':', ' ').trim().ifEmpty { "Button" }}")
+            appendLine("name: ${signal.name.replace(Regex("[\r\n:]+"), " ").trim().ifEmpty { "Button" }}")
             if (signal.protocol == IrProtocol.RAW) {
                 appendLine("type: raw")
                 appendLine("frequency: ${signal.frequency}")
@@ -72,12 +72,11 @@ object FlipperIrFormat {
             "raw" -> {
                 val freq = fields["frequency"]?.toIntOrNull()?.takeIf { it in 15_000..60_000 } ?: 38_000
                 val duty = fields["duty_cycle"]?.toFloatOrNull()?.coerceIn(0.1f, 0.9f) ?: 0.33f
-                val timings = fields["data"]
-                    ?.split(Regex("\\s+"))
-                    ?.mapNotNull { it.toIntOrNull()?.takeIf { v -> v > 0 } }
-                    ?.toIntArray()
-                    ?: return null
-                if (timings.isEmpty()) return null
+                val rawTokens = fields["data"]?.trim()?.split(Regex("\\s+"))?.filter { it.isNotEmpty() } ?: return null
+                if (rawTokens.isEmpty()) return null
+                val timings = IntArray(rawTokens.size) { i ->
+                    rawTokens[i].toIntOrNull()?.takeIf { v -> v > 0 } ?: return null
+                }
                 IrSignal(
                     name = name,
                     protocol = IrProtocol.RAW,

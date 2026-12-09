@@ -43,8 +43,8 @@ class IrRemoteStore(private val rootDir: File) {
         val serialized = FlipperIrFormat.serialize(profile.name, profile.signals)
         val content = buildString {
             // Place category and brand in the header block so metadata is preserved regardless of signal count.
-            appendLine("# Category: ${profile.category}")
-            appendLine("# Brand: ${profile.brand}")
+            appendLine("# Category: ${profile.category.replace(Regex("[\r\n]+"), " ").trim()}")
+            appendLine("# Brand: ${profile.brand.replace(Regex("[\r\n]+"), " ").trim()}")
             append(serialized)
         }
         mutex.withLock {
@@ -90,9 +90,9 @@ class IrRemoteStore(private val rootDir: File) {
         val needle = query.trim().lowercase()
         if (needle.isEmpty()) return null
         val all = list() + IrDatabase.builtInProfiles
-        return all.firstOrNull { needle.contains(it.name.lowercase()) }
-            ?: all.firstOrNull { needle.contains(it.brand.lowercase()) }
-            ?: all.firstOrNull { needle.contains(it.category.lowercase()) }
+        return all.firstOrNull { it.name.isNotBlank() && needle.contains(it.name.lowercase()) }
+            ?: all.firstOrNull { it.brand.isNotBlank() && needle.contains(it.brand.lowercase()) }
+            ?: all.firstOrNull { it.category.isNotBlank() && needle.contains(it.category.lowercase()) }
     }
 
     private fun parseHeaderMeta(content: String): Triple<String?, String?, String?> {
@@ -102,9 +102,9 @@ class IrRemoteStore(private val rootDir: File) {
         for (line in content.lineSequence()) {
             if (!line.startsWith("#")) continue
             when {
-                name == null && line.startsWith("# Remote:") -> name = line.removePrefix("# Remote:").trim()
-                category == null && line.startsWith("# Category:") -> category = line.removePrefix("# Category:").trim()
-                brand == null && line.startsWith("# Brand:") -> brand = line.removePrefix("# Brand:").trim()
+                name == null && line.startsWith("# Remote:") -> name = line.removePrefix("# Remote:").trim().ifEmpty { null }
+                category == null && line.startsWith("# Category:") -> category = line.removePrefix("# Category:").trim().ifEmpty { null }
+                brand == null && line.startsWith("# Brand:") -> brand = line.removePrefix("# Brand:").trim().ifEmpty { null }
             }
             if (name != null && category != null && brand != null) break
         }

@@ -5,6 +5,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
 
@@ -24,8 +25,12 @@ class OpenMeteoClient(private val client: OkHttpClient) {
     data class Day(val maxC: Double, val minC: Double, val rainProb: Int, val code: Int)
     data class Weather(val place: Place, val current: Current, val today: Day, val tomorrow: Day?)
 
-    private val geoCache = HashMap<String, Place>()
-    private val forecastCache = HashMap<String, CachedForecast>()
+    private val geoCache = object : LinkedHashMap<String, Place>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Place>?): Boolean = size > 64
+    }
+    private val forecastCache = object : LinkedHashMap<String, CachedForecast>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedForecast>?): Boolean = size > 64
+    }
     private data class CachedForecast(val atMillis: Long, val weather: Weather)
 
     /** Returns null when the city is not found. Throws IOException on network failure. */
@@ -43,12 +48,16 @@ class OpenMeteoClient(private val client: OkHttpClient) {
         val json = getJson(url)
         val results = json.optJSONArray("results") ?: return@withContext null
         if (results.length() == 0) return@withContext null
-        val first = results.getJSONObject(0)
-        val place = Place(
-            name = first.optString("name", city),
-            lat = first.getDouble("latitude"),
-            lon = first.getDouble("longitude"),
-        )
+        val place = try {
+            val first = results.getJSONObject(0)
+            Place(
+                name = first.optString("name", city),
+                lat = first.getDouble("latitude"),
+                lon = first.getDouble("longitude"),
+            )
+        } catch (e: JSONException) {
+            throw IOException("Malformed geocoding response", e)
+        }
         synchronized(geoCache) { geoCache[key] = place }
         place
     }
@@ -72,17 +81,23 @@ class OpenMeteoClient(private val client: OkHttpClient) {
             .addQueryParameter("forecast_days", "2")
             .build()
         val json = getJson(url)
-        val currentObj = json.getJSONObject("current")
-        val daily = json.getJSONObject("daily")
-        val current = Current(
-            tempC = currentObj.getDouble("temperature_2m"),
-            feelsLikeC = currentObj.getDouble("apparent_temperature"),
-            humidity = currentObj.getInt("relative_humidity_2m"),
-            code = currentObj.getInt("weather_code"),
-        )
-        val today = dayAt(daily, 0)
-        val tomorrow = if (daily.getJSONArray("time").length() > 1) dayAt(daily, 1) else null
-        val weather = Weather(place, current, today, tomorrow)
+        val weather = try {
+            val currentObj = json.getJSONObject("current")
+            val daily = json.getJSONObject("daily")
+            val times = daily.optJSONArray("time")
+            if (times == null || times.length() == 0) throw IOException("Weather response missing daily forecast")
+            val current = Current(
+                tempC = currentObj.getDouble("temperature_2m"),
+                feelsLikeC = currentObj.getDouble("apparent_temperature"),
+                humidity = currentObj.getInt("relative_humidity_2m"),
+                code = currentObj.getInt("weather_code"),
+            )
+            val today = dayAt(daily, 0)
+            val tomorrow = if (times.length() > 1) dayAt(daily, 1) else null
+            Weather(place, current, today, tomorrow)
+        } catch (e: JSONException) {
+            throw IOException("Malformed weather response", e)
+        }
         synchronized(forecastCache) { forecastCache[key] = CachedForecast(now, weather) }
         weather
     }
@@ -99,7 +114,7 @@ class OpenMeteoClient(private val client: OkHttpClient) {
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("Weather HTTP ${response.code}")
             val body = response.body?.string() ?: throw IOException("Empty weather response")
-            return JSONObject(body)
+            return try { JSONObject(body) } catch (e: JSONException) { throw IOException("Malformed weather JSON", e) }
         }
     }
 

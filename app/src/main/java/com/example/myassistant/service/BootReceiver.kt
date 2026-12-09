@@ -8,6 +8,7 @@ import com.example.myassistant.data.AppDatabase
 import com.example.myassistant.MyAssistantApp
 import kotlinx.coroutines.flow.first
 import com.example.myassistant.nlu.ReminderParser
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -43,7 +44,8 @@ class BootReceiver : BroadcastReceiver() {
                         )
                     }
                     val app = context.applicationContext as? MyAssistantApp
-                    if (runCatching { app?.container?.settings?.dailyDigestEnabled?.first() == true }.getOrDefault(false)) {
+                    val digestEnabled = try { app?.container?.settings?.dailyDigestEnabled?.first() == true } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+                    if (digestEnabled) {
                         DailyDigestScheduler.schedule(context)
                     }
                 }

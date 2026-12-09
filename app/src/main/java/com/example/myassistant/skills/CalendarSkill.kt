@@ -24,6 +24,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -87,6 +88,8 @@ internal class CalendarSkill(private val now: () -> Long = System::currentTimeMi
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: RuntimeException) {
                 null
             }
@@ -208,6 +211,8 @@ internal class CalendarSkill(private val now: () -> Long = System::currentTimeMi
                     put(Events.EVENT_TIMEZONE, ZoneId.systemDefault().id)
                 }
                 context.contentResolver.insert(Events.CONTENT_URI, values) != null
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: RuntimeException) {
                 false
             }

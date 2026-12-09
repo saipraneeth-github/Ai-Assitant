@@ -176,7 +176,12 @@ class ContactResolver(private val context: Context) {
         val country = runCatching { context.getSystemService(TelephonyManager::class.java)?.simCountryIso }
             .getOrNull().orEmpty().ifBlank { Locale.getDefault().country }.uppercase(Locale.ROOT)
         val byId = LinkedHashMap<Long, Pair<String, MutableList<ContactNumber>>>()
-        context.contentResolver.query(Phone.CONTENT_URI, projection, null, null, null)?.use { cursor ->
+        val queryCursor = try {
+            context.contentResolver.query(Phone.CONTENT_URI, projection, null, null, null)
+        } catch (_: SecurityException) {
+            throw PermissionNeeded(Manifest.permission.READ_CONTACTS)
+        }
+        queryCursor?.use { cursor ->
             val idIdx = cursor.getColumnIndex(Phone.CONTACT_ID)
             val nameIdx = cursor.getColumnIndex(Phone.DISPLAY_NAME)
             val numberIdx = cursor.getColumnIndex(Phone.NUMBER)

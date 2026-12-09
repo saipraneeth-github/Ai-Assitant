@@ -66,15 +66,19 @@ class NavigationSkill(
         try {
             ctx.appContext.startActivity(navigation)
             return AssistantResponse("Starting navigation to $destination.")
-        } catch (e: ActivityNotFoundException) {
+        } catch (_: ActivityNotFoundException) {
             // Google Maps not installed — fall back to a generic geo search.
+        } catch (_: SecurityException) {
+            // Fall back to generic geo intent.
         }
 
         val geo = Intent(Intent.ACTION_VIEW, Uri.parse("geo:0,0?q=$encoded")).addFlags(flags).setPackage(pkg)
         return try {
             ctx.appContext.startActivity(geo)
             AssistantResponse("Opening maps for $destination.")
-        } catch (e: ActivityNotFoundException) {
+        } catch (_: ActivityNotFoundException) {
+            AssistantResponse(Spoken.failed("open a maps app"))
+        } catch (_: SecurityException) {
             AssistantResponse(Spoken.failed("open a maps app"))
         }
     }

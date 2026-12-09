@@ -51,7 +51,13 @@ class VoiceForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
-        if (action == ACTION_STOP) cancelActiveMicrophone()
+        if (action == ACTION_STOP) {
+            cancelActiveMicrophone()
+            monitor?.cancel()
+            monitor = null
+            stopSelf()
+            return START_NOT_STICKY
+        }
         val valid = action == ACTION_START ||
             action == ACTION_CAPTURE ||
             action == ACTION_TRIGGER_HEADSET ||
@@ -66,6 +72,13 @@ class VoiceForegroundService : Service() {
         } catch (_: SecurityException) {
             if (action == ACTION_START) {
                 fail("Android couldn't start the microphone. Check microphone permission and try again.", "permission")
+            } else if (monitor == null) {
+                stopSelf()
+            }
+            return START_NOT_STICKY
+        } catch (_: IllegalStateException) {
+            if (action == ACTION_START) {
+                fail("Android blocked background microphone start. Open the app and try again.", "fgs_blocked")
             } else if (monitor == null) {
                 stopSelf()
             }

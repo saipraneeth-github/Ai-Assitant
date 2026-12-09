@@ -160,7 +160,7 @@ class SaarasV4WebSocketClient(
         wsRequest: Request,
     ) : StreamingAsrSession {
 
-        private val eventChannel = Channel<SaarasStreamEvent>(capacity = 64)
+        private val eventChannel = Channel<SaarasStreamEvent>(capacity = Channel.UNLIMITED)
         private val readyDeferred = CompletableDeferred<Boolean>()
         private val closed = AtomicBoolean(false)
         private val failed = AtomicBoolean(false)
@@ -246,8 +246,14 @@ class SaarasV4WebSocketClient(
 
         override fun close() {
             if (closed.compareAndSet(false, true)) {
-                runCatching { ws.send("""{"event":"end"}""") }
-                runCatching { ws.close(1000, "done") }
+                val handshakeDone = readyDeferred.isCompleted
+                readyDeferred.complete(false)
+                if (handshakeDone && !failed.get()) {
+                    runCatching { ws.send("""{"event":"end"}""") }
+                    runCatching { ws.close(1000, "done") }
+                } else {
+                    runCatching { ws.cancel() }
+                }
                 eventChannel.close()
             }
         }

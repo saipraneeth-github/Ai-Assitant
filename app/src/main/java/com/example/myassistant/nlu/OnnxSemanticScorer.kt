@@ -59,6 +59,7 @@ class OnnxSemanticScorer(
         val env = OrtEnvironment.getEnvironment()
 
         return synchronized(lock) {
+            if (session !== ortSession) return@synchronized null
             try {
                 OnnxTensor.createTensor(env, LongBuffer.wrap(encoded.inputIds), shape).use { idsTensor ->
                     OnnxTensor.createTensor(env, LongBuffer.wrap(encoded.attentionMask), shape).use { maskTensor ->
@@ -147,12 +148,11 @@ class OnnxSemanticScorer(
                         return@synchronized null
                     }
                 val env = OrtEnvironment.getEnvironment()
-                val opts = OrtSession.SessionOptions().apply {
-                    setIntraOpNumThreads(2)
-                    setInterOpNumThreads(1)
+                val loadedSession = OrtSession.SessionOptions().use { opts ->
+                    opts.setIntraOpNumThreads(2)
+                    opts.setInterOpNumThreads(1)
+                    env.createSession(modelFile.absolutePath, opts)
                 }
-                val loadedSession = env.createSession(modelFile.absolutePath, opts)
-                opts.close()
                 tokenizer = loadedTok
                 session = loadedSession
                 Log.i(TAG, "Loaded Phase 2 ONNX semantic encoder: ${modelFile.name}")

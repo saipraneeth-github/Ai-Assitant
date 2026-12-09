@@ -103,7 +103,15 @@ class PersonalDocumentStore(private val baseDir: File) {
                 }
             }
         } catch (_: Exception) {
+            quarantineCorruptFile()
             emptyList()
+        }
+    }
+
+    private fun quarantineCorruptFile() {
+        runCatching {
+            val backup = File(baseDir, "$FILE_NAME.corrupt.${System.currentTimeMillis()}")
+            LocalFileCrypto.atomicMoveWithFallback(file.toPath(), backup.toPath())
         }
     }
 
@@ -122,8 +130,12 @@ class PersonalDocumentStore(private val baseDir: File) {
             )
         }
         val tmp = File(baseDir, "$FILE_NAME.tmp")
-        tmp.writeBytes(LocalFileCrypto.encryptToBytes(array.toString()))
-        LocalFileCrypto.atomicMoveWithFallback(tmp.toPath(), file.toPath())
+        try {
+            tmp.writeBytes(LocalFileCrypto.encryptToBytes(array.toString()))
+            LocalFileCrypto.atomicMoveWithFallback(tmp.toPath(), file.toPath())
+        } finally {
+            if (tmp.exists()) tmp.delete()
+        }
     }
 
     companion object {

@@ -36,21 +36,21 @@ class AudioSessionManager(private val context: Context) : AudioSession {
         }
         if (audio.mode == AudioManager.MODE_IN_CALL) return
         savedMode = audio.mode
+        var activated = false
         try {
             audio.mode = AudioManager.MODE_IN_COMMUNICATION
             routed = audio.setCommunicationDevice(device)
-            val active = routed && withTimeoutOrNull(900L) {
+            activated = routed && withTimeoutOrNull(900L) {
                 while (audio.communicationDevice?.id != device.id) delay(50)
                 true
             } == true
-            Log.d(TAG, "route request accepted=$routed active=$active type=${device.type}")
-            if (!active) release()
+            Log.d(TAG, "route request accepted=$routed active=$activated type=${device.type}")
         } catch (_: SecurityException) {
-            release()
             throw PermissionNeeded(Manifest.permission.BLUETOOTH_CONNECT)
         } catch (_: IllegalStateException) {
             Log.w(TAG, "Communication route unavailable")
-            release()
+        } finally {
+            if (!activated) release()
         }
     }
 

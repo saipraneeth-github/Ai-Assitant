@@ -97,6 +97,7 @@ class PersonalMemoryStore(directory: File) {
         text.lowercase().replace(Regex("[^\\p{L}\\p{N}\\s]"), "").replace(Regex("\\s+"), " ").trim()
 
     private fun writeEntries(entries: List<String>) {
+        file.parent?.let { Files.createDirectories(it) }
         val content = buildString {
             appendLine("# MyAssistant memory")
             entries.forEach { appendLine("- $it") }

@@ -156,6 +156,7 @@ class ChatHistoryStore(filesDir: File) {
     }
 
     private fun writeAllLocked(sessions: List<SavedChatSession>) {
+        file.parentFile?.mkdirs()
         val array = JSONArray()
         sessions.forEach { session ->
             val msgsArray = JSONArray()

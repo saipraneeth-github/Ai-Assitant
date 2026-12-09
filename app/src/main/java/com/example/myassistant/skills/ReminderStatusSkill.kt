@@ -104,9 +104,10 @@ internal class ReminderStatusSkill(
             return AssistantResponse(
                 "Delete all ${saved.size} saved reminders?",
                 pending = Confirm(onYes = {
-                    saved.forEach { cancelReminder(it.id) }
+                    val current = reminders.all()
+                    current.forEach { cancelReminder(it.id) }
                     reminders.deleteAll()
-                    AssistantResponse("Deleted all ${saved.size} reminders.")
+                    AssistantResponse("Deleted all ${current.size} reminders.")
                 }),
             )
         }

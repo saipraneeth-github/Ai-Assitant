@@ -48,8 +48,9 @@ internal class PolicyEnforcedSkill(
         }
 
         fun selfConfirming(id: String, match: Match): Boolean = when (id) {
-            "call", "whatsapp_reply", "web", "weather", "create_calendar_event" -> true
-            "sms" -> true
+            "call", "whatsapp_reply", "weather" -> true
+            "create_calendar_event" -> !match.slots.containsKey("agenda")
+            "sms" -> match.slots["send"] == "true"
             "whatsapp" -> match.slots["draft"] == "true"
             "list", "memory" -> match.slots["op"] == "clear"
             else -> false

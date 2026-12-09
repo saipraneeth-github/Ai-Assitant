@@ -34,7 +34,6 @@ internal class LocalIntentFallback(
     private var lastToolName: String? = null
     private var lastToolRequest: String? = null
     private var lastToolAtMs: Long = 0L
-    private var lastIsRevision = false
 
     private val registry = LocalToolRegistry(
         LocalTool(
@@ -44,7 +43,7 @@ internal class LocalIntentFallback(
             keywords = setOf("timer", "countdown", "minutes", "seconds", "hours", "wake"),
             example = """Give me five minutes to stretch → {"intent":"set_timer","duration":"five minutes"}""",
             decode = { IntentProposal.Timer(it.slot("duration")) },
-            verify = { utterance, proposal -> validTimer(normalize(utterance.raw), proposal, allowInstead = lastIsRevision) },
+            verify = { utterance, proposal -> validTimer(normalize(utterance.raw), proposal, allowInstead = revisionHint.containsMatchIn(utterance.raw)) },
             handler = { ctx, utterance, _, proposal -> handleTimer(ctx, utterance, proposal) },
         ),
         LocalTool(
@@ -87,11 +86,11 @@ internal class LocalIntentFallback(
             clearContext()
             return AssistantResponse("Conversation context cleared.")
         }
-        if (request.length !in 1..400 || cancelled.containsMatchIn(request) || simpleGreeting.matches(request)) return null
+        if (request.length !in 1..400 || simpleGreeting.matches(request)) return null
         val isFollowUpRevision = promptInputOverride == null && lastToolName != null &&
             (nowMillis() - lastToolAtMs) in 0..90_000L &&
             revisionHint.containsMatchIn(request)
-        lastIsRevision = isFollowUpRevision
+        if (!isFollowUpRevision && cancelled.containsMatchIn(request)) return null
         val effectiveRequest = if (isFollowUpRevision && lastToolRequest != null) {
             "$lastToolRequest $request"
         } else {
@@ -143,8 +142,6 @@ internal class LocalIntentFallback(
             }
         } catch (_: LlmException) {
             null
-        } finally {
-            lastIsRevision = false
         } ?: return null
         val response = action() ?: return null
         if (matchedIntent != null) {

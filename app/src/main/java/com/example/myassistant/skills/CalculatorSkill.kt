@@ -114,7 +114,7 @@ internal class CalculatorSkill(
     private companion object {
         val leadIn = Regex("""^(?:please\s+)?(?:(?:what is|what's|how much is|can you)\s+)?""")
         val calculationVerb = Regex("""^(?:calculate|compute|solve|multiply|divide)\b\s*""")
-        val mathInput = Regex("""[0-9.\s()+*/^%-]+""")
+        val mathInput = Regex("""[0-9.\s()+*/^-]+""")
         val supported = Regex("""[0-9.\s()+*/^-]+""")
         val binaryOperator = Regex("""[\d.)]\s*[+*/^-]""")
         val splitNumber = Regex("""[0-9.]\s+[0-9.]""")

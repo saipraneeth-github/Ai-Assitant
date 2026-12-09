@@ -161,14 +161,14 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     val lensBusy by viewModel.lensBusy.collectAsState()
     val screenContext = LocalContext.current
     var showLensDialog by rememberSaveable { mutableStateOf(false) }
-    var pendingLensPrompt by remember { mutableStateOf("") }
-    var pendingLensSave by remember { mutableStateOf(true) }
+    var pendingLensPrompt by rememberSaveable { mutableStateOf("") }
+    var pendingLensSave by rememberSaveable { mutableStateOf(true) }
 
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
         if (bitmap != null) viewModel.analyzeCameraBitmap(bitmap, pendingLensPrompt, pendingLensSave)
     }
     val cameraPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) cameraLauncher.launch(null)
+        if (granted) runCatching { cameraLauncher.launch(null) }
     }
     val imagePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) viewModel.analyzeImageUri(uri, pendingLensPrompt, pendingLensSave)
@@ -260,6 +260,8 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
             streamingResponse = streamingResponse,
             bargeInTriggered = bargeInTriggered,
             lastResponse = lastAssistantReply,
+            approval = approval,
+            onApproval = { approved -> approval?.let { viewModel.onApproval(it.id, approved) } },
             onInterrupt = viewModel::onTalk,
             onEndLive = viewModel::stopLiveVoice,
         )
@@ -450,20 +452,20 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                     screenContext,
                     Manifest.permission.CAMERA,
                 ) == PackageManager.PERMISSION_GRANTED
-                if (hasCamera) cameraLauncher.launch(null)
+                if (hasCamera) runCatching { cameraLauncher.launch(null) }
                 else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
             },
             onPickImage = { prompt, save ->
                 showLensDialog = false
                 pendingLensPrompt = prompt
                 pendingLensSave = save
-                imagePickerLauncher.launch("image/*")
+                runCatching { imagePickerLauncher.launch("image/*") }
             },
             onPickDocument = { prompt, save ->
                 showLensDialog = false
                 pendingLensPrompt = prompt
                 pendingLensSave = save
-                docPickerLauncher.launch(arrayOf("application/pdf", "text/plain", "text/markdown", "text/csv"))
+                runCatching { docPickerLauncher.launch(arrayOf("application/pdf", "text/plain", "text/markdown", "text/csv")) }
             },
         )
     }

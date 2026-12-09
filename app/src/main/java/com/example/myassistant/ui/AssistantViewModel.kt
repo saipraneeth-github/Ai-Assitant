@@ -43,6 +43,7 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.util.UUID
 import kotlin.time.TimeSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import com.example.myassistant.skills.PatternSuggestion
@@ -159,6 +160,8 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _memoryEntries.value = try {
                 container.personalMemoryStore.all().mapIndexed { index, text -> MemoryEntry(index, text) }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 _memoryMessage.value = "I couldn't read your saved memory."
                 emptyList()
@@ -174,6 +177,8 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
                 container.personalMemoryStore.remember(clean)
                 container.personalKnowledgeIndex.invalidate()
                 refreshMemory()
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 _memoryMessage.value = "I couldn't save that memory."
             }
@@ -184,6 +189,8 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val ok = try {
                 container.personalMemoryStore.replaceAt(index, text)
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 false
             }
@@ -198,6 +205,8 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 container.personalMemoryStore.deleteAt(index)
                 container.personalKnowledgeIndex.invalidate()
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 _memoryMessage.value = "I couldn't delete that memory."
             }
@@ -210,6 +219,8 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 container.personalMemoryStore.clear()
                 container.personalKnowledgeIndex.invalidate()
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 _memoryMessage.value = "I couldn't clear your saved memory."
             }
@@ -227,8 +238,20 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshSecondBrain() {
         viewModelScope.launch(Dispatchers.IO) {
-            _secondBrainDocs.value = runCatching { container.personalDocumentStore.all() }.getOrDefault(emptyList())
-            _secondBrainStats.value = runCatching { container.personalKnowledgeIndex.stats() }.getOrNull()
+            _secondBrainDocs.value = try {
+                container.personalDocumentStore.all()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+            _secondBrainStats.value = try {
+                container.personalKnowledgeIndex.stats()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
         }
     }
 
@@ -438,6 +461,8 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
                     getApplication<Application>().cacheDir,
                 )
                 _gateL.value = GateL.interpret(outcome)
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: OutOfMemoryError) {
                 _gateL.value = GateL.interpret(com.example.myassistant.llm.GateLOutcome.MODEL_ERROR)
             } catch (_: Exception) {
@@ -758,18 +783,26 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
-            val logs = runCatching { container.database.actionLogDao().latest(256) }.getOrDefault(emptyList())
+            val logs = try {
+                container.database.actionLogDao().latest(256)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
             _patternSuggestion.value = ActivityPatternsSkill.detectSuggestions(logs).firstOrNull()
         }
         viewModelScope.launch {
-            val sessions = container.chatHistoryStore.loadSessions()
-            _chatSessions.value = sessions
-            sessions.firstOrNull()?.let { latest ->
-                if (_transcript.value.isEmpty()) {
-                    _activeSessionId.value = latest.id
-                    val restored = latest.messages.map { it.toTranscriptEntry() }
-                    _transcript.value = restored
-                    container.hydrateConversationContext(extractTurns(restored))
+            historyWrites.withLock {
+                val sessions = container.chatHistoryStore.loadSessions()
+                _chatSessions.value = sessions
+                sessions.firstOrNull()?.let { latest ->
+                    if (_transcript.value.isEmpty()) {
+                        _activeSessionId.value = latest.id
+                        val restored = latest.messages.map { it.toTranscriptEntry() }
+                        _transcript.value = restored
+                        container.hydrateConversationContext(extractTurns(restored))
+                    }
                 }
             }
         }

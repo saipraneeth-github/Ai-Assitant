@@ -62,7 +62,9 @@ class AndroidIrTransmitter(context: Context) : IrHardware {
             val base = wave.patternUs
             if (base.isEmpty()) return intArrayOf(560, 40_000)
             val evenBase = if (base.size % 2 != 0) {
-                base + 40_000
+                val totalUs = base.sumOf { it.toLong() }
+                val pad = minOf(40_000L, (2_000_000L - totalUs).coerceAtLeast(1L)).toInt()
+                base + pad
             } else {
                 base
             }
@@ -80,13 +82,14 @@ class AndroidIrTransmitter(context: Context) : IrHardware {
         }
 
         internal fun fitFrequency(desiredHz: Int, supportedRanges: List<IntRange>): Int {
-            if (supportedRanges.isEmpty()) return desiredHz
-            if (supportedRanges.any { desiredHz in it }) return desiredHz
-            var closest = supportedRanges.first().first
-            var minDistance = kotlin.math.abs(desiredHz - closest)
-            for (range in supportedRanges) {
+            val validRanges = supportedRanges.filterNot { it.isEmpty() }
+            if (validRanges.isEmpty()) return desiredHz
+            if (validRanges.any { desiredHz in it }) return desiredHz
+            var closest = validRanges.first().first
+            var minDistance = kotlin.math.abs(desiredHz.toLong() - closest.toLong())
+            for (range in validRanges) {
                 val clamped = desiredHz.coerceIn(range.first, range.last)
-                val dist = kotlin.math.abs(desiredHz - clamped)
+                val dist = kotlin.math.abs(desiredHz.toLong() - clamped.toLong())
                 if (dist < minDistance) {
                     minDistance = dist
                     closest = clamped

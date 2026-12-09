@@ -2,6 +2,7 @@ package com.example.myassistant.data
 
 import com.example.myassistant.nlu.SemanticEmbeddingEngine
 import kotlin.math.ln
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -59,12 +60,16 @@ class PersonalKnowledgeIndex(
     )
 
     private val cacheLock = Mutex()
+    @Volatile
     private var cachedAtMs: Long = 0L
+    @Volatile
+    private var generation: Long = 0L
     private var cachedDocs: List<IndexedDoc> = emptyList()
     private var cachedStats: IndexStats = IndexStats(0, 0, 0, 0, 0, 0, 0, 0, false)
 
     /** Forces the next query to rebuild the in-memory corpus and neural vectors. */
     fun invalidate() {
+        generation++
         cachedAtMs = 0L
     }
 
@@ -182,16 +187,17 @@ class PersonalKnowledgeIndex(
 
     private suspend fun ensureLoaded(): List<IndexedDoc> = cacheLock.withLock {
         val now = clockMs()
+        val startGen = generation
         if (cachedAtMs > 0L && (now - cachedAtMs) < CACHE_TTL_MS && cachedDocs.isNotEmpty()) {
             return cachedDocs
         }
-        val notes = runCatching { loadNotes() }.getOrDefault(emptyList())
-        val reminders = runCatching { loadReminders() }.getOrDefault(emptyList())
-        val memories = runCatching { loadMemories() }.getOrDefault(emptyList())
-        val chats = runCatching { loadChats() }.getOrDefault(emptyList())
-        val lists = runCatching { loadLists() }.getOrDefault(emptyList())
-        val places = runCatching { loadPlaces() }.getOrDefault(emptyMap())
-        val documents = runCatching { loadDocuments() }.getOrDefault(emptyList())
+        val notes = loadSafely(emptyList()) { loadNotes() }
+        val reminders = loadSafely(emptyList()) { loadReminders() }
+        val memories = loadSafely(emptyList()) { loadMemories() }
+        val chats = loadSafely(emptyList()) { loadChats() }
+        val lists = loadSafely(emptyList()) { loadLists() }
+        val places = loadSafely(emptyMap()) { loadPlaces() }
+        val documents = loadSafely(emptyList()) { loadDocuments() }
 
         val engine = embeddingEngine?.takeIf { it.isAvailable }
         val built = withContext(Dispatchers.Default) {
@@ -236,7 +242,7 @@ class PersonalKnowledgeIndex(
         }
 
         cachedDocs = built
-        cachedAtMs = now
+        cachedAtMs = if (generation == startGen) now else 0L
         cachedStats = IndexStats(
             totalChunks = built.size,
             notes = notes.size,
@@ -250,6 +256,15 @@ class PersonalKnowledgeIndex(
         )
         return built
     }
+
+    private suspend inline fun <T> loadSafely(default: T, block: suspend () -> T): T =
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            default
+        }
 
     private fun addDoc(
         out: MutableList<IndexedDoc>,
@@ -291,14 +306,14 @@ class PersonalKnowledgeIndex(
 
         /** Lightweight zero-RAM concept groups so queries match semantically related personal records even without ONNX. */
         private val SYNONYM_GROUPS = listOf(
-            setOf("car", "vehicl", "park", "garag", "spot", "level", "pillar"),
-            setOf("doctor", "clinic", "hospit", "medic", "dentist", "prescript", "health"),
+            setOf("car", "vehicle", "vehicl", "park", "garage", "garag", "spot", "level", "pillar"),
+            setOf("doctor", "clinic", "hospital", "hospit", "medical", "medic", "dentist", "prescription", "prescript", "health"),
             setOf("flight", "airport", "board", "pnr", "ticket", "travel", "trip", "hotel"),
-            setOf("monei", "budget", "expens", "cost", "invoic", "receipt", "bill", "paid", "price"),
-            setOf("password", "wifi", "pin", "code", "login", "passcod", "key"),
-            setOf("home", "hous", "address", "apart", "flat", "locat"),
-            setOf("work", "offic", "meet", "client", "project", "deadlin"),
-            setOf("groceri", "shop", "buy", "milk", "list", "supermarket"),
+            setOf("money", "budget", "expense", "expens", "cost", "invoice", "invoic", "receipt", "bill", "paid", "price"),
+            setOf("password", "wifi", "pin", "code", "login", "passcode", "passcod", "key"),
+            setOf("home", "house", "hous", "address", "apartment", "apart", "flat", "location", "locat"),
+            setOf("work", "office", "offic", "meet", "client", "project", "deadline", "deadlin"),
+            setOf("grocery", "groceri", "shop", "buy", "milk", "list", "supermarket"),
             setOf("passport", "aadhaar", "license", "document", "pdf", "id", "drawer"),
         )
 

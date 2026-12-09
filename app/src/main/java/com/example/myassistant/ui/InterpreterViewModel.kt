@@ -10,6 +10,7 @@ import com.example.myassistant.data.NoteEntity
 import com.example.myassistant.llm.LocalTranslator
 import com.example.myassistant.service.VoiceForegroundService
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
@@ -85,7 +86,7 @@ class InterpreterViewModel(app: Application) : AndroidViewModel(app) {
             }
         }.trim()
         viewModelScope.launch {
-            val ok = runCatching {
+            val ok = try {
                 withContext(Dispatchers.IO) {
                     container.database.withTransaction {
                         val rowId = container.database.noteDao().insert(
@@ -102,7 +103,12 @@ class InterpreterViewModel(app: Application) : AndroidViewModel(app) {
                         )
                     }
                 }
-            }.isSuccess
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
             onResult(ok)
         }
     }

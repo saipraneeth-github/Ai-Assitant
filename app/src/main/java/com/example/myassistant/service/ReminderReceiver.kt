@@ -18,6 +18,7 @@ import com.example.myassistant.R
 import com.example.myassistant.data.ReminderEntity
 import com.example.myassistant.nlu.ReminderParser
 import com.example.myassistant.ui.ReminderReplyActivity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -63,12 +64,12 @@ class ReminderReceiver : BroadcastReceiver() {
                             ContextCompat.startForegroundService(app, service)
                         } catch (_: IllegalStateException) {
                             // An inexact alarm may be unable to start a foreground service.
-                            val userName = runCatching { app.container.settings.userDisplayName.first() }.getOrDefault("")
+                            val userName = try { app.container.settings.userDisplayName.first() } catch (e: CancellationException) { throw e } catch (_: Exception) { "" }
                             withTimeoutOrNull(4_500L) {
                                 app.container.voicePlayback.speakReminder(announcement(reminder, userName))
                             }
                         } catch (_: SecurityException) {
-                            val userName = runCatching { app.container.settings.userDisplayName.first() }.getOrDefault("")
+                            val userName = try { app.container.settings.userDisplayName.first() } catch (e: CancellationException) { throw e } catch (_: Exception) { "" }
                             withTimeoutOrNull(4_500L) {
                                 app.container.voicePlayback.speakReminder(announcement(reminder, userName))
                             }

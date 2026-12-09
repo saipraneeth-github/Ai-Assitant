@@ -117,6 +117,11 @@ class ReminderReplyActivity : ComponentActivity() {
 
     override fun onPause() {
         job?.cancel()
+        container.stt.cancel()
+        container.voicePlayback.stop()
+        if (status == "Listening…") {
+            status = if (awaitingTime) "Say or type the new time." else "Tap Speak reply, Postpone, or Close."
+        }
         if (reminder == null) initial = true
         super.onPause()
     }

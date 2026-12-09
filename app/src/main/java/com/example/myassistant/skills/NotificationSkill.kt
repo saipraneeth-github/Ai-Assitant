@@ -52,7 +52,7 @@ internal class NotificationSkill : Skill {
                 }
                 if (filter.isNotEmpty() && !normalizeAppLabel(label).contains(filter) &&
                     !normalizeAppLabel(entry.packageName).endsWith(filter)) return@mapNotNull null
-                val extras = entry.notification.extras
+                val extras = entry.notification.extras ?: return@mapNotNull null
                 val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
                 val text = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: extras.getCharSequence(Notification.EXTRA_TEXT))
                     ?.toString().orEmpty()

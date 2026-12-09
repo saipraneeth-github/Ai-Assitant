@@ -87,12 +87,18 @@ internal class IndicVoiceEngine(private val directory: File) {
             .setBufferSizeInBytes(samples.size * Short.SIZE_BYTES)
             .setTransferMode(AudioTrack.MODE_STATIC)
             .build()
-        val enhancer = runCatching {
-            LoudnessEnhancer(track.audioSessionId).apply {
-                setTargetGain(800) // +8 dB hardware loudness boost for vocoder TTS clarity on speakerphone
-                enabled = true
+        val enhancer = run {
+            var created: LoudnessEnhancer? = null
+            try {
+                created = LoudnessEnhancer(track.audioSessionId)
+                created.setTargetGain(800) // +8 dB hardware loudness boost for vocoder TTS clarity on speakerphone
+                created.enabled = true
+                created
+            } catch (_: Exception) {
+                runCatching { created?.release() }
+                null
             }
-        }.getOrNull()
+        }
         try {
             track.setVolume(AudioTrack.getMaxVolume())
             if (track.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING) != samples.size) return false

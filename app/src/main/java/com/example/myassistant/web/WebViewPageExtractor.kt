@@ -16,6 +16,8 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Dns
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -27,18 +29,19 @@ import org.json.JSONObject
  * storage isolation, and extracts clean visible text for Gemma summarization.
  */
 internal class WebViewPageExtractor(private val context: Context) {
-    private val hostSafetyCache = ConcurrentHashMap<String, Boolean>()
+    private val extractMutex = Mutex()
+    private val hostSafetyCache = ConcurrentHashMap<String, Pair<Boolean, Long>>()
 
     @SuppressLint("SetJavaScriptEnabled")
-    suspend fun extract(url: String, timeoutMs: Long = 9_000L): Article? = withTimeoutOrNull(timeoutMs) {
-        val safeUrl = withContext(Dispatchers.IO) { isPublicHttpsUrl(url) }
-        if (!safeUrl) return@withTimeoutOrNull null
-        withContext(Dispatchers.Main) {
+    suspend fun extract(url: String, timeoutMs: Long = 9_000L): Article? = extractMutex.withLock {
+        withTimeoutOrNull(timeoutMs) {
+            val safeUrl = withContext(Dispatchers.IO) { isPublicHttpsUrl(url) }
+            if (!safeUrl) return@withTimeoutOrNull null
+            val article = withContext(Dispatchers.Main) {
             val loaded = CompletableDeferred<Boolean>()
             val webView = runCatching { WebView(context.applicationContext) }.getOrNull()
                 ?: return@withContext null
             try {
-                clearEphemeralState(webView)
                 with(webView.settings) {
                     javaScriptEnabled = true
                     domStorageEnabled = false
@@ -110,19 +113,22 @@ internal class WebViewPageExtractor(private val context: Context) {
                 if (cleanText.length < 80) null else Article(url, title.ifBlank { url }, cleanText)
             } finally {
                 runCatching {
+                    webView.webViewClient = WebViewClient()
                     webView.stopLoading()
-                    webView.loadUrl("about:blank")
-                    clearEphemeralState(webView)
+                    webView.clearCache(true)
+                    webView.clearHistory()
+                    webView.clearFormData()
+                    webView.removeAllViews()
                     webView.destroy()
                 }
             }
         }
+            withContext(Dispatchers.IO) { clearGlobalEphemeralState() }
+            article
+        }
     }
 
-    private fun clearEphemeralState(webView: WebView) {
-        runCatching { webView.clearCache(true) }
-        runCatching { webView.clearHistory() }
-        runCatching { webView.clearFormData() }
+    private fun clearGlobalEphemeralState() {
         runCatching {
             val cookies = CookieManager.getInstance()
             cookies.removeAllCookies(null)
@@ -135,19 +141,24 @@ internal class WebViewPageExtractor(private val context: Context) {
         val parsed = raw.toHttpUrlOrNull() ?: return false
         if (parsed.scheme != "https" || parsed.port != 443) return false
         if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
-        return hostSafetyCache[parsed.host] != false
+        val cached = hostSafetyCache[parsed.host]
+        return cached == null || (System.currentTimeMillis() - cached.second >= 60_000L) || cached.first
     }
 
     private fun isPublicHttpsUrl(raw: String): Boolean {
         val parsed = raw.toHttpUrlOrNull() ?: return false
         if (parsed.scheme != "https" || parsed.port != 443) return false
         if (parsed.username.isNotEmpty() || parsed.password.isNotEmpty()) return false
-        hostSafetyCache[parsed.host]?.let { return it }
+        val now = System.currentTimeMillis()
+        hostSafetyCache[parsed.host]?.let { (safe, at) ->
+            if (now - at < 60_000L) return safe
+        }
         val safe = runCatching {
             val addresses = Dns.SYSTEM.lookup(parsed.host)
             addresses.isNotEmpty() && addresses.all(::isPublicPageAddress)
         }.getOrDefault(false)
-        hostSafetyCache[parsed.host] = safe
+        if (hostSafetyCache.size > 128) hostSafetyCache.clear()
+        hostSafetyCache[parsed.host] = safe to now
         return safe
     }
 

@@ -239,7 +239,7 @@ class AndroidTtsEngine(
 
     private fun isOfflineVoice(voice: Voice, locale: Locale): Boolean =
         voice.locale.language == locale.language && !voice.isNetworkConnectionRequired &&
-            TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in voice.features
+            TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in voice.features.orEmpty()
 
     private suspend fun speakChunk(engine: TextToSpeech, text: String, rate: Float): Boolean {
         val current = Playback("utt_${utteranceCounter++}")

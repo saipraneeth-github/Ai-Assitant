@@ -132,7 +132,9 @@ class SmsSkill(private val resolver: ContactResolver) : Skill {
         return try {
             ctx.appContext.startActivity(intent)
             AssistantResponse("Opening a draft to $name. Tap Send in Messages when you're ready.")
-        } catch (e: ActivityNotFoundException) {
+        } catch (_: ActivityNotFoundException) {
+            AssistantResponse(Spoken.failed("open your messaging app"))
+        } catch (_: SecurityException) {
             AssistantResponse(Spoken.failed("open your messaging app"))
         }
     }

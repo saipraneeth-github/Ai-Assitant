@@ -13,6 +13,7 @@ import com.example.myassistant.MyAssistantApp
 import com.example.myassistant.core.SttResult
 import com.example.myassistant.core.SttFailure
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -42,7 +43,14 @@ class ReminderAnnouncementService : Service() {
                         coroutineScope {
                             val playback = launch {
                                 withTimeoutOrNull(30_000) {
-                                    app.voicePlayback.speakReminder(ReminderReceiver.announcement(reminder, runCatching { app.settings.userDisplayName.first() }.getOrDefault("")))
+                                    val displayName = try {
+                                        app.settings.userDisplayName.first()
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (_: Exception) {
+                                        ""
+                                    }
+                                    app.voicePlayback.speakReminder(ReminderReceiver.announcement(reminder, displayName))
                                 }
                             }
                             val watch = launch {
@@ -83,6 +91,10 @@ class ReminderAnnouncementService : Service() {
                             }
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.w("ReminderAnnouncement", "Reminder failed (${e.javaClass.simpleName})")
                 } finally {
                     activeCount = (activeCount - 1).coerceAtLeast(0)
                     if (activeCount == 0) stopSelfResult(latestStartId)
@@ -100,9 +112,21 @@ class ReminderAnnouncementService : Service() {
                 startForeground(8901, notification, media or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
             } catch (_: SecurityException) {
                 voiceReply = false
+            } catch (_: IllegalStateException) {
+                voiceReply = false
             }
         }
-        if (!voiceReply) startForeground(8901, notification, media)
+        if (!voiceReply) {
+            try {
+                startForeground(8901, notification, media)
+            } catch (_: SecurityException) {
+                stopSelfResult(startId)
+                return START_NOT_STICKY
+            } catch (_: IllegalStateException) {
+                stopSelfResult(startId)
+                return START_NOT_STICKY
+            }
+        }
         latestStartId = startId
         val id = intent?.getLongExtra(ReminderReceiver.EXTRA_ID, -1) ?: -1
         val time = intent?.getLongExtra(ReminderReceiver.EXTRA_TRIGGER_AT, -1) ?: -1

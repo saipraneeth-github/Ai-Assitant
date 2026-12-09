@@ -30,7 +30,7 @@ import kotlin.random.Random
  * - Local parking spot memory ("I parked at B2 pillar 14" / "where did I park?")
  * - Quick clipboard read / clear
  */
-internal class QuickUtilitySkill : Skill {
+internal class QuickUtilitySkill(private val isFocused: () -> Boolean = { true }) : Skill {
     override val id = "quick_utility"
 
     @Volatile
@@ -128,7 +128,7 @@ internal class QuickUtilitySkill : Skill {
                 else {
                     val lo = minOf(a, b)
                     val hi = maxOf(a, b)
-                    "Picked ${Random.nextInt(lo, hi + 1)}."
+                    "Picked ${Random.nextLong(lo.toLong(), hi.toLong() + 1L)}."
                 }
             }
             "park_save" -> {
@@ -143,8 +143,16 @@ internal class QuickUtilitySkill : Skill {
                 if (spot.isBlank()) "I don't have a saved parking spot yet. Say 'I parked at B2 pillar 14' to save one."
                 else "You parked at $spot."
             }
-            "clip_read" -> readClipboardText(ctx.appContext)
-            "clip_clear" -> clearClipboardText(ctx.appContext)
+            "clip_read" -> if (utterance.origin != com.example.myassistant.core.InputOrigin.DIRECT_USER || !isFocused()) {
+                "Open MyAssistant on screen to read your clipboard."
+            } else {
+                readClipboardText(ctx.appContext)
+            }
+            "clip_clear" -> if (utterance.origin != com.example.myassistant.core.InputOrigin.DIRECT_USER || !isFocused()) {
+                "Open MyAssistant on screen to clear your clipboard."
+            } else {
+                clearClipboardText(ctx.appContext)
+            }
             "world_clock" -> formatWorldClock(match.slots.getValue("city"))
             "days_until" -> formatDaysUntil(
                 match.slots.getValue("month"),
@@ -248,7 +256,8 @@ internal class QuickUtilitySkill : Skill {
     private companion object {
         const val PREFS = "quick_utility"
         const val KEY_PARKING = "parking_spot"
-        val fmt = DecimalFormat("#,##0.##")
+        private val fmtThreadLocal = ThreadLocal.withInitial { DecimalFormat("#,##0.##") }
+        val fmt: DecimalFormat get() = fmtThreadLocal.get() ?: DecimalFormat("#,##0.##")
 
         val startStopwatch = Regex("""^(?:start|begin)\s+(?:a\s+|the\s+)?stopwatch$""", RegexOption.IGNORE_CASE)
         val lapStopwatch = Regex("""^(?:lap|stopwatch\s+lap|mark\s+lap)$""", RegexOption.IGNORE_CASE)

@@ -28,6 +28,7 @@ import com.example.myassistant.core.Spoken
 import com.example.myassistant.core.Utterance
 import com.example.myassistant.nlu.DeviceAction
 import com.example.myassistant.nlu.DeviceParser
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -105,8 +106,12 @@ class DeviceSkill(private val llm: LlmEngine? = null) : Skill {
     private fun maxVolume(context: Context): AssistantResponse {
         val audio = context.getSystemService(AudioManager::class.java)
             ?: return AssistantResponse(Spoken.failed("change the media volume"))
-        audio.setStreamVolume(AudioManager.STREAM_MUSIC, audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC), 0)
-        return AssistantResponse("Volume at maximum.")
+        return try {
+            audio.setStreamVolume(AudioManager.STREAM_MUSIC, audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC), 0)
+            AssistantResponse("Volume at maximum.")
+        } catch (_: SecurityException) {
+            AssistantResponse(Spoken.failed("change the media volume"))
+        }
     }
 
     private fun batteryStatus(context: Context): AssistantResponse {
@@ -275,9 +280,13 @@ class DeviceSkill(private val llm: LlmEngine? = null) : Skill {
             Installed apps:
             $catalog
         """.trimIndent()
-        val raw = runCatching {
+        val raw = try {
             withTimeoutOrNull(8_000L) { engine.generate(prompt, maxTokens = 24) }
-        }.getOrNull()?.trim()?.trim('"', '\'', '.') ?: return null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }?.trim()?.trim('"', '\'', '.') ?: return null
         if (raw.isBlank() || raw.equals("NONE", ignoreCase = true)) return null
         val norm = normalizeAppLabel(raw)
         return installed.firstOrNull {

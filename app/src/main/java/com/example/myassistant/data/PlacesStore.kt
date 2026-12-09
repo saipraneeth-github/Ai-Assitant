@@ -39,7 +39,7 @@ class PlacesStore(private val context: Context) {
 
     suspend fun lookup(label: String): String? {
         val normalized = PlacesCodec.normalizeLabel(label) ?: return null
-        return PlacesCodec.decode(context.placesDataStore.data.first()[PLACES_JSON])[normalized]
+        return places.first()[normalized]
     }
 
     suspend fun remove(label: String): Boolean {

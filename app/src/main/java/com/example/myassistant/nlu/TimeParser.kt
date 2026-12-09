@@ -21,15 +21,15 @@ object TimeParser {
         "thirty" to 30, "forty" to 40,
     )
 
-    private val colonPattern = Regex("""\b(\d{1,2}):(\d{2})\b""")
+    private val colonPattern = Regex("""\b(\d{1,2}):(\d{2})(?:\s*(am|pm))?\b""")
     private val spacedPattern = Regex("""\b(\d{1,2})\s+(\d{2})\s*(am|pm)\b""")
     private val ampmPattern = Regex("""\b(\d{1,2})\s*(am|pm)\b""")
-    private val atPattern = Regex("""\bat\s+(\d{1,2})\b""")
-    private val halfPast = Regex("""\bhalf\s+past\s+(\w+)\b""")
-    private val quarterPast = Regex("""\bquarter\s+past\s+(\w+)\b""")
-    private val quarterTo = Regex("""\bquarter\s+to\s+(\w+)\b""")
+    private val atPattern = Regex("""\bat\s+(\d{1,2})(?:\s*(am|pm))?\b""")
+    private val halfPast = Regex("""\bhalf\s+past\s+(\w+)(?:\s*(am|pm))?\b""")
+    private val quarterPast = Regex("""\bquarter\s+past\s+(\w+)(?:\s*(am|pm))?\b""")
+    private val quarterTo = Regex("""\bquarter\s+to\s+(\w+)(?:\s*(am|pm))?\b""")
     private val wordTime = Regex(
-        """\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+(thirty|fifteen|twenty|forty|five|ten)\b""",
+        """\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+(thirty|fifteen|twenty|forty|five|ten)(?:\s*(am|pm))?\b""",
     )
     private val meridiemPattern = Regex("""\b(am|pm)\b""")
     private val tomorrowPattern = Regex("""\btomorrow\b""")
@@ -39,49 +39,67 @@ object TimeParser {
     fun parse(text: String): ParsedTime? {
         val t = ReminderClock.normalizePeriod(text.lowercase())
         val dayOffset = if (tomorrowPattern.containsMatchIn(t)) 1 else 0
-        val meridiem = meridiemPattern.find(t)?.groupValues?.get(1)
+        val fallbackMeridiem = meridiemPattern.findAll(t).lastOrNull()?.groupValues?.get(1)
 
-        fun result(hour: Int, minute: Int): ParsedTime? {
+        fun result(hour: Int, minute: Int, localMeridiem: String? = null): ParsedTime? {
+            val m = localMeridiem?.takeIf { it.isNotEmpty() } ?: fallbackMeridiem
             if (hour !in 0..23 || minute !in 0..59) return null
-            return ParsedTime(to24(hour, meridiem), minute, dayOffset)
+            if (m != null && hour !in 1..12) return null
+            return ParsedTime(to24(hour, m), minute, dayOffset)
         }
-
-        if (noonPattern.containsMatchIn(t)) return ParsedTime(12, 0, dayOffset)
-        if (midnightPattern.containsMatchIn(t)) return ParsedTime(0, 0, dayOffset)
 
         colonPattern.find(t)?.let { m ->
-            return result(m.groupValues[1].toInt(), m.groupValues[2].toInt())
+            return result(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3])
         }
         spacedPattern.find(t)?.let { m ->
-            return result(m.groupValues[1].toInt(), m.groupValues[2].toInt())
+            return result(m.groupValues[1].toInt(), m.groupValues[2].toInt(), m.groupValues[3])
         }
         halfPast.find(t)?.let { m ->
-            val h = wordOrDigitHour(m.groupValues[1]) ?: return null
-            return result(h, 30)
+            val token = m.groupValues[1]
+            val h = wordOrDigitHour(token) ?: return null
+            if (token == "noon" || token == "midnight") return ParsedTime(h, 30, dayOffset)
+            return result(h, 30, m.groupValues[2])
         }
         quarterPast.find(t)?.let { m ->
-            val h = wordOrDigitHour(m.groupValues[1]) ?: return null
-            return result(h, 15)
+            val token = m.groupValues[1]
+            val h = wordOrDigitHour(token) ?: return null
+            if (token == "noon" || token == "midnight") return ParsedTime(h, 15, dayOffset)
+            return result(h, 15, m.groupValues[2])
         }
         quarterTo.find(t)?.let { m ->
-            val h = wordOrDigitHour(m.groupValues[1]) ?: return null
-            return result(if (h == 1) 12 else h - 1, 45)
+            val token = m.groupValues[1]
+            val h = wordOrDigitHour(token) ?: return null
+            val target24 = if (token == "noon" || token == "midnight") {
+                h
+            } else {
+                val mer = m.groupValues[2].takeIf { it.isNotEmpty() } ?: fallbackMeridiem
+                if (h !in 0..23) return null
+                if (mer != null && h !in 1..12) return null
+                to24(h, mer)
+            }
+            return ParsedTime((target24 + 23) % 24, 45, dayOffset)
         }
+        if (noonPattern.containsMatchIn(t)) return ParsedTime(12, 0, dayOffset)
+        if (midnightPattern.containsMatchIn(t)) return ParsedTime(0, 0, dayOffset)
         wordTime.find(t)?.let { m ->
             val h = hourWords[m.groupValues[1]] ?: return null
             val min = minuteWords[m.groupValues[2]] ?: return null
-            return result(h, min)
+            return result(h, min, m.groupValues[3])
         }
         ampmPattern.find(t)?.let { m ->
-            return result(m.groupValues[1].toInt(), 0)
+            return result(m.groupValues[1].toInt(), 0, m.groupValues[2])
         }
         atPattern.find(t)?.let { m ->
-            return result(m.groupValues[1].toInt(), 0)
+            return result(m.groupValues[1].toInt(), 0, m.groupValues[2])
         }
         return null
     }
 
-    private fun wordOrDigitHour(s: String): Int? = hourWords[s] ?: s.toIntOrNull()
+    private fun wordOrDigitHour(s: String): Int? = when (s) {
+        "noon" -> 12
+        "midnight" -> 0
+        else -> hourWords[s] ?: s.toIntOrNull()
+    }
 
     private fun to24(hour: Int, meridiem: String?): Int = when {
         meridiem == "pm" && hour < 12 -> hour + 12

@@ -90,7 +90,9 @@ class AssistantRecognitionService : RecognitionService() {
     }
 
     override fun onStopListening(listener: Callback) {
-        (application as? MyAssistantApp)?.container?.stt?.finishListening()
+        if (activeJob?.isActive == true) {
+            (application as? MyAssistantApp)?.container?.stt?.finishListening()
+        }
     }
 
     override fun onCancel(listener: Callback) {

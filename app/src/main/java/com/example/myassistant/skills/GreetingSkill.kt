@@ -6,6 +6,7 @@ import com.example.myassistant.core.Skill
 import com.example.myassistant.core.SkillContext
 import com.example.myassistant.core.Utterance
 import java.time.LocalTime
+import kotlinx.coroutines.CancellationException
 
 /**
  * Instant (< 1ms) local handler for conversational greetings so simple openers like
@@ -27,8 +28,8 @@ internal class GreetingSkill(
 
     override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match): AssistantResponse {
         val raw = match.slots["raw"].orEmpty()
-        val userName = runCatching { userDisplayName().trim() }.getOrDefault("")
-        val botName = runCatching { assistantName().trim() }.getOrDefault("").ifEmpty { "MyAssistant" }
+        val userName = try { userDisplayName().trim() } catch (e: CancellationException) { throw e } catch (_: Exception) { "" }
+        val botName = try { assistantName().trim() } catch (e: CancellationException) { throw e } catch (_: Exception) { "" }.ifEmpty { "MyAssistant" }
         val hour = LocalTime.now().hour
         val reply = when {
             raw.contains("how are you") ->

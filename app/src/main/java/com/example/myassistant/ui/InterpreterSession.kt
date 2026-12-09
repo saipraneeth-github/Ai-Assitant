@@ -72,18 +72,21 @@ class InterpreterSession(
     }
 
     fun setTopLanguage(lang: InterpreterLanguage) {
+        lastSpeaker = null
         if (_phase.value != Phase.IDLE) return
         val current = _pair.value
         _pair.value = if (lang == current.b) LanguagePair(lang, current.a) else LanguagePair(lang, current.b)
     }
 
     fun setBottomLanguage(lang: InterpreterLanguage) {
+        lastSpeaker = null
         if (_phase.value != Phase.IDLE) return
         val current = _pair.value
         _pair.value = if (lang == current.a) LanguagePair(current.b, lang) else LanguagePair(current.a, lang)
     }
 
     fun swapLanguages() {
+        lastSpeaker = null
         if (_phase.value != Phase.IDLE) return
         val current = _pair.value
         _pair.value = LanguagePair(current.b, current.a)

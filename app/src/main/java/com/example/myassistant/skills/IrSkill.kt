@@ -182,9 +182,9 @@ internal class IrSkill(
     private fun resolveProfile(targetQuery: String, saved: List<IrRemoteProfile>): IrRemoteProfile? {
         val needle = normalizeTarget(targetQuery)
         val combined = saved + IrDatabase.builtInProfiles
-        return combined.firstOrNull { needle == it.name.lowercase() }
-            ?: combined.firstOrNull { needle.contains(it.name.lowercase()) }
-            ?: combined.firstOrNull { needle.contains(it.brand.lowercase()) }
+        return combined.firstOrNull { it.name.isNotBlank() && needle == it.name.lowercase() }
+            ?: combined.firstOrNull { it.name.isNotBlank() && needle.contains(it.name.lowercase()) }
+            ?: combined.firstOrNull { it.brand.isNotBlank() && needle.contains(it.brand.lowercase()) }
             ?: combined.firstOrNull { it.category.equals(normalizeCategory(needle), ignoreCase = true) }
     }
 

@@ -1,5 +1,7 @@
 package com.example.myassistant.nlu
 
+import java.util.concurrent.atomic.AtomicReference
+
 /**
  * 60-second short-term working memory for Stage 1.5 human-like follow-ups.
  * Resolves elliptical follow-ups ("and storage?"), relative repeats ("a bit more", "again"),
@@ -15,23 +17,22 @@ class WorkingMemory(
         val timestampMs: Long,
     )
 
-    @Volatile
-    private var last: Frame? = null
+    private val last = AtomicReference<Frame?>(null)
 
     fun record(skillId: String, canonicalCommand: String) {
         val cmd = canonicalCommand.trim().lowercase()
         if (skillId.isBlank() || cmd.isBlank()) return
-        last = Frame(skillId, cmd, nowMillis())
+        last.set(Frame(skillId, cmd, nowMillis()))
     }
 
     fun clear() {
-        last = null
+        last.set(null)
     }
 
     fun resolveFollowUp(rawText: String): String? {
-        val frame = last ?: return null
+        val frame = last.get() ?: return null
         if (nowMillis() - frame.timestampMs !in 0L..ttlMs) {
-            last = null
+            last.compareAndSet(frame, null)
             return null
         }
         val t = rawText.trim().trimEnd('?', '!', '.').lowercase()

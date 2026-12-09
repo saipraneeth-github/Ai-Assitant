@@ -129,7 +129,7 @@ class SpeechSessionTest {
     }
 
     @Test
-    fun a_failed_continuation_discards_the_earlier_segment() = runTest {
+    fun a_failed_continuation_preserves_the_earlier_segment() = runTest {
         val recognizer = FakeRecognizer()
         val turn = async { recognizer.session.listen(confirmation = false) }
         runCurrent()
@@ -139,18 +139,18 @@ class SpeechSessionTest {
         second.emit(RecognitionEvent.Ready)
         second.emit(RecognitionEvent.SpeechStarted)
         second.emit(RecognitionEvent.Error(SttFailure.NO_MATCH))
-        assertEquals(SttResult.Failure(SttFailure.NO_MATCH), turn.await())
+        assertEquals(SttResult.Text("echo first"), turn.await())
         assertEquals(0, recognizer.active)
     }
 
     @Test
-    fun continuation_that_never_arms_does_not_submit_an_incomplete_command() = runTest {
+    fun continuation_that_never_arms_returns_the_finalized_segment() = runTest {
         val recognizer = FakeRecognizer()
         val turn = async { recognizer.session.listen(confirmation = false) }
         runCurrent()
         recognizer.arms.single().emit(RecognitionEvent.Final("echo first"))
         advanceUntilIdle()
-        assertEquals(SttResult.Failure(SttFailure.BUSY), turn.await())
+        assertEquals(SttResult.Text("echo first"), turn.await())
         assertEquals(4, recognizer.arms.size)
         assertEquals(0, recognizer.active)
     }

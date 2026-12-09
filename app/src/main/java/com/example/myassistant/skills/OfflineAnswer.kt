@@ -11,6 +11,7 @@ import com.example.myassistant.core.Utterance
 import com.example.myassistant.nlu.WebQueryParser
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
@@ -67,11 +68,11 @@ internal class OfflineAnswer(
         val hasHistory = recent.isNotEmpty()
         val need = KnowledgeNeed.detect(question.text, hasHistory = hasHistory)
 
-        val name = runCatching { assistantName().trim() }.getOrDefault("").ifEmpty { "MyAssistant" }
-        val memories = runCatching { personalMemories() }.getOrDefault(emptyList()).takeLast(12)
-        val reminders = runCatching { upcomingReminders() }.getOrDefault(emptyList()).take(6)
-        val city = runCatching { homeCity().trim() }.getOrDefault("")
-        val personalContext = runCatching { retrievePersonalContext(question.raw) }.getOrDefault(emptyList())
+        val name = safeLoad("") { assistantName().trim() }.ifEmpty { "MyAssistant" }
+        val memories = safeLoad(emptyList()) { personalMemories() }.takeLast(12)
+        val reminders = safeLoad(emptyList()) { upcomingReminders() }.take(6)
+        val city = safeLoad("") { homeCity().trim() }
+        val personalContext = safeLoad(emptyList()) { retrievePersonalContext(question.raw) }
         val nowStamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("EEEE, MMM d, yyyy HH:mm"))
 
         // STAGE 2: Always consult the AI model first (no pre-AI web bypass).
@@ -146,6 +147,15 @@ internal class OfflineAnswer(
         question: Utterance,
         offlineMessage: String,
     ): AssistantResponse = if (lookupsEnabled()) lookup(ctx, question) else AssistantResponse(offlineMessage)
+
+    private suspend inline fun <T> safeLoad(default: T, block: suspend () -> T): T =
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            default
+        }
 
     private fun buildDialoguePrompt(
         name: String,

@@ -22,8 +22,9 @@ import com.example.myassistant.ui.MainActivity
  */
 class HeadsetTrigger(context: Context, private val onTrigger: () -> Unit) {
 
-    private val audioManager = context.applicationContext.getSystemService(AudioManager::class.java)
-    private val session = MediaSession(context, "MyAssistantHeadset")
+    private val appContext = context.applicationContext
+    private val audioManager = appContext.getSystemService(AudioManager::class.java)
+    private val session = MediaSession(appContext, "MyAssistantHeadset")
 
     init {
         @Suppress("DEPRECATION")
@@ -50,10 +51,10 @@ class HeadsetTrigger(context: Context, private val onTrigger: () -> Unit) {
             runCatching { session.setMediaButtonBroadcastReceiver(mbrComponent) }
         } else {
             val pending = PendingIntent.getBroadcast(
-                context,
+                appContext,
                 0,
                 Intent(Intent.ACTION_MEDIA_BUTTON).setComponent(mbrComponent),
-                PendingIntent.FLAG_IMMUTABLE,
+                PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
             )
             @Suppress("DEPRECATION")
             session.setMediaButtonReceiver(pending)
@@ -108,6 +109,8 @@ class HeadsetTrigger(context: Context, private val onTrigger: () -> Unit) {
     }
 
     fun release() {
+        session.isActive = false
+        session.setCallback(null)
         session.release()
     }
 }

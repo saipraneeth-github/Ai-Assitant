@@ -14,7 +14,7 @@ object MediaParser {
         RegexOption.IGNORE_CASE,
     )
     private val pause = Regex("""pause(?:\s+(?:the\s+|this\s+|my\s+)?(?:music|playback|song|track|audio|player))?""", RegexOption.IGNORE_CASE)
-    private val stop = Regex("""s?top(?:\s+(?:the\s+|this\s+|my\s+)?(?:music|playback|song|track|audio|player|playing))""", RegexOption.IGNORE_CASE)
+    private val stop = Regex("""stop(?:\s+(?:the\s+|this\s+|my\s+)?(?:music|playback|song|track|audio|player|playing))""", RegexOption.IGNORE_CASE)
     private val resume = Regex("""(?:resume(?:\s+(?:the\s+)?(?:music|playback|song|track))?|continue(?:\s+(?:the\s+)?(?:music|song|playback))?)""", RegexOption.IGNORE_CASE)
     private val anyMusic = Regex("""(?:(?:some|the|any|a)\s+)?(?:music|songs?|tracks?|something)""", RegexOption.IGNORE_CASE)
     private val politePrefix = Regex("""^(?:(?:please|could you|can you|would you) )+""", RegexOption.IGNORE_CASE)

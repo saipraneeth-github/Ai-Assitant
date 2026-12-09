@@ -36,44 +36,47 @@ object MultimodalGate {
         } catch (e: Exception) {
             return@withContext GateLOutcome.MODEL_ERROR
         }
-        var engine: Engine? = null
-        try {
-            engine = Engine(
-                EngineConfig(
-                    modelPath = modelFile.absolutePath,
-                    backend = Backend.CPU(),
-                    maxNumTokens = 512,
-                    cacheDir = cacheDir.absolutePath,
-                    visionBackend = Backend.CPU(),
-                ),
-            )
-            Engine.setNativeMinLogSeverity(LogSeverity.ERROR)
+        LiteRtLlmEngine.withNativeLifecycleLock {
+            val rtCacheDir = File(cacheDir, "gate_l_rt").apply { mkdirs() }
+            var engine: Engine? = null
             try {
-                engine.initialize()
-            } finally {
-                Engine.setNativeMinLogSeverity(LogSeverity.INFINITY)
-            }
-            val conversation = engine.createConversation(ConversationConfig(automaticToolCalling = false))
-            try {
-                val reply = conversation.sendMessage(
-                    Contents.of(
-                        Content.ImageFile(image.absolutePath),
-                        Content.Text("Describe this image in one short sentence."),
+                engine = Engine(
+                    EngineConfig(
+                        modelPath = modelFile.absolutePath,
+                        backend = Backend.CPU(),
+                        maxNumTokens = 2048,
+                        cacheDir = rtCacheDir.absolutePath,
+                        visionBackend = Backend.CPU(),
                     ),
                 )
-                if (reply.toString().trim().isNotEmpty()) GateLOutcome.ACCEPTED else GateLOutcome.MODEL_ERROR
+                Engine.setNativeMinLogSeverity(LogSeverity.ERROR)
+                try {
+                    engine.initialize()
+                } finally {
+                    Engine.setNativeMinLogSeverity(LogSeverity.INFINITY)
+                }
+                val conversation = engine.createConversation(ConversationConfig(automaticToolCalling = false))
+                try {
+                    val reply = conversation.sendMessage(
+                        Contents.of(
+                            Content.ImageFile(image.absolutePath),
+                            Content.Text("Describe this image in one short sentence."),
+                        ),
+                    )
+                    if (reply.toString().trim().isNotEmpty()) GateLOutcome.ACCEPTED else GateLOutcome.MODEL_ERROR
+                } finally {
+                    runCatching { conversation.close() }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: LinkageError) {
+                GateLOutcome.RUNTIME_UNAVAILABLE
+            } catch (e: Exception) {
+                GateL.classifyError(e.message)
             } finally {
-                runCatching { conversation.close() }
+                runCatching { engine?.close() }
+                runCatching { image.delete() }
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: LinkageError) {
-            GateLOutcome.RUNTIME_UNAVAILABLE
-        } catch (e: Exception) {
-            GateL.classifyError(e.message)
-        } finally {
-            runCatching { engine?.close() }
-            runCatching { image.delete() }
         }
     }
 

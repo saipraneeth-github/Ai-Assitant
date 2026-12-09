@@ -81,7 +81,7 @@ internal class SpeechSession(
                         event.reason in setOf(SttFailure.NO_MATCH, SttFailure.TIMEOUT)
                     ) return SttResult.Text(finalized)
                     if (!event.retryable || segment.speechStarted || retries >= 2) {
-                        return SttResult.Failure(event.reason)
+                        return if (finalized.isNotEmpty()) SttResult.Text(finalized) else SttResult.Failure(event.reason)
                     }
                     delay(300L * ++retries)
                 }

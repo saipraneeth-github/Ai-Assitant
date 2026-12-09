@@ -57,6 +57,7 @@ internal class IrRemoteController(
     val openIrRemoteEvent: StateFlow<String?> = _openIrRemoteEvent
 
     private var irSweepJob: Job? = null
+    private var irMacroJob: Job? = null
     private var sweepRevision = 0
     private var lastSentProbe: IrDiscoveryProbe? = null
     private var matchedProbe: IrDiscoveryProbe? = null
@@ -109,7 +110,11 @@ internal class IrRemoteController(
             _irStatusMessage.value = "No IR blaster hardware detected on this device."
             return
         }
-        scope.launch {
+        if (irMacroJob?.isActive == true || irSweepJob?.isActive == true) {
+            _irStatusMessage.value = "Wait for the current IR action to finish."
+            return
+        }
+        irMacroJob = scope.launch {
             val allProfiles = irRemoteStore.list() + IrDatabase.builtInProfiles
             var sent = 0
             for ((idx, step) in macro.steps.withIndex()) {

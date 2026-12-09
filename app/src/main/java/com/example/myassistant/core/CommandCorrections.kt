@@ -1,5 +1,7 @@
 package com.example.myassistant.core
 
+import kotlinx.coroutines.CancellationException
+
 /** Explicit, exact-phrase corrections. Storage is local and each replay requires approval. */
 class CommandCorrections(
     private val load: suspend () -> Map<String, String>,
@@ -43,7 +45,13 @@ class CommandCorrections(
         val target = canonicalCommand.trim()
         if (key.isBlank() || key.length > 80 || target.isBlank() || target.length > 240) return false
         if (key == normalize(target) || YesNo.isStandaloneReply(Utterance(key).text)) return false
-        return runCatching { update(key, target) }.getOrDefault(false)
+        return try {
+            update(key, target)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun normalize(value: String) = value.trim().lowercase().replace(Regex("\\s+"), " ")

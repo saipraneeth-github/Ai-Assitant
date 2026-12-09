@@ -58,7 +58,7 @@ class LiteRtLlmEngine(
 
     override fun generateStream(prompt: String, maxTokens: Int): Flow<String> = flow {
         if (prompt.isBlank()) throw LlmException("Enter a prompt first.")
-        if (maxTokens !in 1 until activeContextTokens || prompt.length > MAX_PROMPT_LENGTH) {
+        if (maxTokens < 1 || prompt.length > MAX_PROMPT_LENGTH) {
             throw LlmException("prompt too long")
         }
         mutex.withLock {
@@ -66,6 +66,9 @@ class LiteRtLlmEngine(
                 throw LlmException("The local model is still stopping. Reopen the app if it stays unavailable.")
             }
             val loaded = loadIfNeeded()
+            if (maxTokens >= activeContextTokens) {
+                throw LlmException("prompt too long")
+            }
             try {
                 val conversation = loaded.createConversation(ConversationConfig(automaticToolCalling = false))
                 var cleanupDeferred = false
@@ -94,25 +97,28 @@ class LiteRtLlmEngine(
     }.flowOn(worker)
 
     override fun unload() {
-        val target = engine ?: return
         cleanupScope.launch(Dispatchers.IO) {
-            unloadTarget(target)
+            unloadCurrent()
         }
     }
 
     /** Suspends until any active conversation drains and the native Engine is fully closed. */
     internal suspend fun unloadAndAwait() = withContext(Dispatchers.IO) {
-        val target = engine ?: return@withContext
-        unloadTarget(target)
+        unloadCurrent()
     }
 
-    private suspend fun unloadTarget(target: Engine) {
+    private suspend fun unloadCurrent() {
         mutex.withLock {
             // Wait for any cancelled stream's conversation to drain so teardown isn't dropped.
-            runCatching { draining?.await() }
+            try {
+                draining?.await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
             // Serialize native teardown against any subsequent engine initialization across instances.
             nativeLifecycleLock.withLock release@{
-                if (engine !== target) return@release
+                val target = engine ?: return@release
                 try {
                     target.close()
                 } catch (_: Exception) {

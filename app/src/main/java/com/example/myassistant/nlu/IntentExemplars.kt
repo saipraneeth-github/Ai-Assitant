@@ -18,7 +18,7 @@ internal object IntentExemplars {
         RegexOption.IGNORE_CASE,
     )
     private val nearbyPlaceLead = Regex(
-        """^(?:any|is there a|is there any|where(?:'s| is)\s+(?:a|the)?|find\s+(?:a|me\s+a)?)\s+(.+?)\s+(?:around here|near here|nearby|close by|around)$""",
+        """^(?:any|is there an?|is there any|where(?:'s| is)\s+(?:an?|the)?|find\s+(?:an?|me\s+an?)?)\s+(.+?)\s+(?:around here|near here|nearby|close by|around)$""",
         RegexOption.IGNORE_CASE,
     )
 

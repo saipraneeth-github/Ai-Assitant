@@ -114,6 +114,7 @@ class AppContainer(application: Context) {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     val database: AppDatabase by lazy { AppDatabase.get(appContext) }
+    @Volatile
     internal var openDueReminder: ((com.example.myassistant.data.ReminderEntity) -> Boolean)? = null
 
     private val _openIrRemoteEvents = MutableSharedFlow<String>(replay = 1, extraBufferCapacity = 4)
@@ -420,9 +421,11 @@ class AppContainer(application: Context) {
             customRoutineStore = customRoutineStore,
             executeRoutedStep = { ctx, step ->
                 val utterance = com.example.myassistant.core.Utterance(step)
-                val target = skills.firstOrNull { it.id != "routine" && it.match(utterance) != null }
-                val match = target?.match(utterance)
-                if (target != null && match != null) target.run(ctx, utterance, match).display
+                val hit = skills.asSequence()
+                    .filter { it.id != "routine" }
+                    .mapNotNull { skill -> skill.match(utterance)?.let { skill to it } }
+                    .firstOrNull()
+                if (hit != null) hit.first.run(ctx, utterance, hit.second).display
                 else "Skipped: $step"
             },
         )
@@ -434,7 +437,7 @@ class AppContainer(application: Context) {
             guarded(com.example.myassistant.skills.GreetingSkill({ settings.userDisplayName.first() }, { settings.assistantName.first() })),
             irSkill,
             guarded(com.example.myassistant.skills.TimeDateSkill()),
-            guarded(com.example.myassistant.skills.QuickUtilitySkill()),
+            guarded(com.example.myassistant.skills.QuickUtilitySkill(isFocused = { clipboardFocused })),
             guarded(
                 com.example.myassistant.skills.ReminderStatusSkill(database.reminderDao()) { id ->
                     com.example.myassistant.service.ReminderScheduler.cancel(appContext, id)

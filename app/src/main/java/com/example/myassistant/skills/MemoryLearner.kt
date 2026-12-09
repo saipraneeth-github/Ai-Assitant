@@ -2,6 +2,7 @@ package com.example.myassistant.skills
 
 import com.example.myassistant.core.LlmEngine
 import com.example.myassistant.data.PersonalMemoryStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -39,9 +40,13 @@ internal class MemoryLearner(
             Message: $text
             Fact:
         """.trimIndent()
-        val raw = runCatching {
+        val raw = try {
             withTimeoutOrNull(6_000L) { engine.generate(prompt, maxTokens = 40) }
-        }.getOrNull()?.lineSequence()?.firstOrNull()?.trim()?.trim('-', '*', '"', ' ') ?: return false
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }?.lineSequence()?.firstOrNull()?.trim()?.trim('-', '*', '"', ' ') ?: return false
         if (raw.isBlank() || raw.equals("NONE", ignoreCase = true) || sensitivePattern.containsMatchIn(raw)) {
             return false
         }

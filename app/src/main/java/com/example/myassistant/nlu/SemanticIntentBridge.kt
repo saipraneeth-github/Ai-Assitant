@@ -129,10 +129,10 @@ class SemanticIntentBridge(
 
         if (topScore < confirmThreshold) return null
 
-        val resolvedCmd = proto.slotBuilder?.invoke(trimmed) ?: proto.canonicalCommand
-        // If a slotted intent matched semantically but couldn't extract a slot, don't run a placeholder command.
-        if (proto.slotBuilder != null && proto.slotBuilder.invoke(trimmed) == null && resolvedCmd.contains("item")) {
-            return null
+        val resolvedCmd = if (proto.slotBuilder != null) {
+            proto.slotBuilder.invoke(trimmed) ?: return null
+        } else {
+            proto.canonicalCommand
         }
 
         return if (topScore >= autoThreshold && margin >= minMargin && proto.safeAutoRun) {

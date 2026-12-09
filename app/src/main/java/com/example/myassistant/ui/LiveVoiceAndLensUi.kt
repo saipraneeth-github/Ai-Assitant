@@ -54,6 +54,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.myassistant.core.ApprovalPrompt
 import com.example.myassistant.core.AssistantState
 
 /**
@@ -70,6 +71,8 @@ internal fun LiveVoiceOverlay(
     streamingResponse: String,
     bargeInTriggered: Boolean,
     lastResponse: String?,
+    approval: ApprovalPrompt? = null,
+    onApproval: (Boolean) -> Unit = {},
     onInterrupt: () -> Unit,
     onEndLive: () -> Unit,
 ) {
@@ -232,6 +235,42 @@ internal fun LiveVoiceOverlay(
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center,
                     )
+                }
+            }
+
+            if (approval != null) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.surfaceVariant,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = approval.preview,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.onSurface,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = { onApproval(false) },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Cancel")
+                            }
+                            Button(
+                                onClick = { onApproval(true) },
+                                modifier = Modifier.weight(1f),
+                            ) {
+                                Text("Approve")
+                            }
+                        }
+                    }
                 }
             }
 

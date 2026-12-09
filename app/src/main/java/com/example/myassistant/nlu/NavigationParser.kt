@@ -30,11 +30,11 @@ object NavigationParser {
                 return NavigationCommand(target, "Google Maps", trafficOnly = true)
             }
         }
-        return parse(text.lowercase())?.let(::NavigationCommand)
+        return parse(cleaned.lowercase())?.let(::NavigationCommand)
     }
 
     fun parse(text: String): String? {
-        val destination = pattern.find(text.trim())?.groupValues?.get(1)?.trim() ?: return null
+        val destination = pattern.find(text.trim().trimEnd('?', '.', '!'))?.groupValues?.get(1)?.trim() ?: return null
         // Bare preposition with no target must not treat "to" as a destination.
         if (destination.equals("to", ignoreCase = true)) return null
         return destination.takeIf { it.isNotEmpty() }

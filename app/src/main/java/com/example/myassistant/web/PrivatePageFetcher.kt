@@ -67,8 +67,7 @@ internal class PrivatePageFetcher(
     }
 
     private suspend fun isSafePublicUrl(url: String): Boolean = withContext(Dispatchers.IO) {
-        val parsed = url.toHttpUrlOrNull() ?: return@withContext false
-        if (parsed.scheme != "https") return@withContext false
+        val parsed = PublicPageReader.parseUrl(url) ?: return@withContext false
         runCatching {
             val addresses = Dns.SYSTEM.lookup(parsed.host)
             addresses.isNotEmpty() && addresses.all(::isPublicPageAddress)
@@ -76,8 +75,10 @@ internal class PrivatePageFetcher(
     }
 
     private suspend fun fetchViaJinaReader(url: String): Article? = withContext(Dispatchers.IO) {
-        val sanitizedUrl = url.toHttpUrlOrNull()
+        val sanitizedUrl = PublicPageReader.parseUrl(url)
             ?.newBuilder()
+            ?.username("")
+            ?.password("")
             ?.query(null)
             ?.fragment(null)
             ?.build()
@@ -91,7 +92,7 @@ internal class PrivatePageFetcher(
         runCatching {
             publicClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@withContext null
-                val body = response.body?.string().orEmpty().take(MAX_JINA_CHARS)
+                val body = response.peekBody(MAX_JINA_CHARS.toLong() * 4L).string().take(MAX_JINA_CHARS)
                 if (body.isBlank()) return@withContext null
                 val title = Regex("""^Title:\s*(.+)$""", RegexOption.MULTILINE)
                     .find(body)?.groupValues?.getOrNull(1)?.trim().orEmpty()

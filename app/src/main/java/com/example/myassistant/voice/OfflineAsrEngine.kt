@@ -70,7 +70,7 @@ class OfflineAsrEngine(
         transcribe(samples16k, request, skipMoonshine = false)
 
     internal suspend fun recoverEnglishCommand(samples: FloatArray): String? {
-        val pcm = ShortArray(samples.size) { (samples[it] * 32768f).toInt().toShort() }
+        val pcm = ShortArray(samples.size) { (samples[it] * 32768f).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort() }
         return transcribe(pcm, SpeechRequest(languageCode = "en"), skipMoonshine = true)
     }
 

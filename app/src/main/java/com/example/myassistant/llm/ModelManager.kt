@@ -96,7 +96,7 @@ class ModelManager(
     }
 
     init {
-        scope.launch { idleTimeout.collect { idleTimeoutMs = it } }
+        scope.launch { idleTimeout.collect { synchronized(lock) { idleTimeoutMs = it; scheduleIdleUnload() } } }
         scope.launch {
             unlockRamRestriction.collect { unlocked ->
                 unlockRam = unlocked
@@ -131,16 +131,24 @@ class ModelManager(
      * Unloads the active engine (when idle) and awaits full native teardown so another
      * LiteRT-LM instance (such as Private Lens vision) can initialize safely without cache/RAM collision.
      */
-    suspend fun unloadAndAwait() {
+    suspend fun unloadAndAwait(): Boolean {
         val target = synchronized(lock) {
-            if (busy != 0) return
+            if (busy != 0) return false
+            busy++
             idleJob?.cancel()
             engine
         }
-        if (target is LiteRtLlmEngine) {
-            target.unloadAndAwait()
-        } else {
-            target.unload()
+        try {
+            if (target is LiteRtLlmEngine) {
+                target.unloadAndAwait()
+            } else {
+                target.unload()
+            }
+            return true
+        } finally {
+            synchronized(lock) {
+                busy = (busy - 1).coerceAtLeast(0)
+            }
         }
     }
 

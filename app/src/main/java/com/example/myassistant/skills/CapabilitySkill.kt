@@ -120,8 +120,12 @@ class CapabilitySkill(private val contactResolver: ContactResolver) : Skill {
         }
     }
 
-    private fun lookupContact(name: String): AssistantResponse {
-        val matches = contactResolver.resolve(name)
+    private suspend fun lookupContact(name: String): AssistantResponse {
+        val matches = try {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { contactResolver.resolve(name) }
+        } catch (e: com.example.myassistant.core.PermissionNeeded) {
+            return AssistantResponse("I need permission to read your contacts first.", needsPermission = e.permission)
+        }
         if (matches.isEmpty()) {
             return AssistantResponse(
                 "I searched your contacts, but couldn't find anyone matching $name.",

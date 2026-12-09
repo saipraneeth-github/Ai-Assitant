@@ -89,6 +89,7 @@ internal class CaptureSkill(
             val period = m.groupValues[4].ifEmpty { null }
             val task = m.groupValues[5].trim()
             if (task.isEmpty() || task.length > 160 || hour !in 0..23 || minute !in 0..59) return null
+            if (period != null && hour !in 1..12) return null
             if (period == null && hour in 1..12) {
                 return ReminderDraft(task, 0L, question = PeriodQuestion(hour, minute, day))
             }
@@ -147,7 +148,7 @@ internal class CaptureSkill(
             val time = obj.optString("reminder_time").trim()
             if (note.length !in 3..350 || task.isEmpty() || task.length > 160 || time.isEmpty()) return null
             val spoken = raw.lowercase()
-            if (!spoken.contains(note.lowercase()) || !spoken.contains(task.lowercase())) return null
+            if (!spoken.contains(note.lowercase()) || !spoken.contains(task.lowercase()) || !spoken.contains(time.lowercase())) return null
             val trigger = resolveTimePhrase(time) ?: return null
             CaptureProposal(note, task, trigger, question = null)
         } catch (e: Exception) {
@@ -220,6 +221,7 @@ internal class CaptureSkill(
                         spoken = listOfNotNull(noteResult.spoken.takeIf { it.isNotBlank() }, reminderResult.spoken.takeIf { it.isNotBlank() }).joinToString(" "),
                         display = "Capture partial",
                         keyPoints = listOf("Note: ${noteResult.display}", "Reminder: ${reminderResult.display}"),
+                        pending = reminderResult.pending ?: noteResult.pending,
                     )
                     else -> AssistantResponse(
                         spoken = "Saved the note and set the reminder.",

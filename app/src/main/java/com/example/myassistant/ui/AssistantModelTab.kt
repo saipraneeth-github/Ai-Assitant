@@ -1,6 +1,8 @@
 package com.example.myassistant.ui
 
 import android.Manifest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -86,6 +88,9 @@ internal fun ModelTabContent(
     val container = (context.applicationContext as MyAssistantApp).container
     val run by viewModel.modelRun.collectAsState()
     val wakeStatus by VoiceForegroundService.wakeStatus.collectAsState()
+    val wakeMicPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) VoiceForegroundService.enable(context)
+    }
     var prompt by remember { mutableStateOf("") }
     var loaded by remember { mutableStateOf(viewModel.isModelLoaded) }
     var memory by remember { mutableLongStateOf(0L) }
@@ -286,8 +291,15 @@ internal fun ModelTabContent(
                             Switch(
                                 checked = wakeEnabled,
                                 onCheckedChange = { enable ->
-                                    if (enable) VoiceForegroundService.enable(context)
-                                    else VoiceForegroundService.disable(context)
+                                    if (enable) {
+                                        if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                            VoiceForegroundService.enable(context)
+                                        } else {
+                                            wakeMicPermission.launch(Manifest.permission.RECORD_AUDIO)
+                                        }
+                                    } else {
+                                        VoiceForegroundService.disable(context)
+                                    }
                                 },
                             )
                         }
