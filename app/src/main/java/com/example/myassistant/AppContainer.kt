@@ -495,6 +495,9 @@ class AppContainer(application: Context) {
             onContextCleared = offlineAnswer::clearContext,
         )
     }
+    private val semanticIntentBridge by lazy {
+        com.example.myassistant.nlu.SemanticIntentBridge()
+    }
     val router: SkillRouter by lazy {
         SkillRouter(
             skills,
@@ -507,6 +510,7 @@ class AppContainer(application: Context) {
             },
             isCapture = ::looksLikeCapture,
             corrections = com.example.myassistant.core.CommandCorrections(settings::commandCorrections, settings::updateCorrection),
+            semanticBridge = semanticIntentBridge,
             onFailure = { reason ->
                 database.actionLogDao().insert(
                     com.example.myassistant.data.ActionLogEntity(
@@ -550,6 +554,7 @@ class AppContainer(application: Context) {
     /** Clears in-memory conversational context when starting a fresh chat thread. */
     fun resetConversationContext() {
         localIntentFallback.clearContext()
+        semanticIntentBridge.clearWorkingMemory()
     }
 
     /** Restores recent user/assistant turns into Gemma's context when resuming a saved chat. */

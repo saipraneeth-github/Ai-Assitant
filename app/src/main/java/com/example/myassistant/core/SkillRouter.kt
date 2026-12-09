@@ -1,6 +1,7 @@
 package com.example.myassistant.core
 
 import android.util.Log
+import com.example.myassistant.nlu.SemanticIntentBridge
 import kotlinx.coroutines.CancellationException
 
 class SkillRouter(
@@ -20,6 +21,7 @@ class SkillRouter(
      */
     private val onTurnCompleted: ((userText: String, response: AssistantResponse) -> Unit)? = null,
     private val corrections: CommandCorrections? = null,
+    private val semanticBridge: SemanticIntentBridge? = null,
     private val onFailure: suspend (String) -> Unit = {},
 ) {
     suspend fun handle(ctx: SkillContext, u: Utterance, pending: PendingAction? = null): AssistantResponse =
@@ -75,7 +77,39 @@ class SkillRouter(
         }
         val best = candidates.maxByOrNull { it.second.score }
         if (best == null) {
-            Log.i(TAG, "route stage=1_on_device result=no_match -> stage=2_ai")
+            // STAGE 1.5: Human-like semantic middleware (working memory + paraphrase matching)
+            val resolved = if (useCorrections) semanticBridge?.resolve(ruleUtterance.raw) else null
+            when (resolved) {
+                is SemanticIntentBridge.Resolution.AutoExecute -> {
+                    val canonical = Utterance(resolved.canonicalCommand, u.origin)
+                    val target = matchStage1(canonical)
+                    if (target != null) {
+                        Log.i(TAG, "route stage=1.5_semantic result=auto_matched intent=${resolved.intentId} skill=${target.first.id} score=${"%.2f".format(resolved.score)}")
+                        semanticBridge?.recordExecuted(target.first.id, resolved.canonicalCommand)
+                        onExecute()
+                        return target.first.run(ctx, canonical, target.second)
+                    }
+                }
+                is SemanticIntentBridge.Resolution.ConfirmCommand -> {
+                    val canonical = Utterance(resolved.canonicalCommand, u.origin)
+                    val target = matchStage1(canonical)
+                    if (target != null) {
+                        Log.i(TAG, "route stage=1.5_semantic result=confirm intent=${resolved.intentId} skill=${target.first.id} score=${"%.2f".format(resolved.score)}")
+                        return AssistantResponse(
+                            spoken = "Did you mean: ${resolved.canonicalCommand}?",
+                            display = "Did you mean: ${resolved.canonicalCommand}?",
+                            pending = Confirm(onYes = {
+                                // Auto-learn confirmed paraphrase so next time Stage 1 matches in <1 ms
+                                corrections?.learn(ruleUtterance.raw, resolved.canonicalCommand)
+                                semanticBridge?.recordExecuted(target.first.id, resolved.canonicalCommand)
+                                target.first.run(ctx, canonical, target.second)
+                            }),
+                        )
+                    }
+                }
+                null -> Unit
+            }
+            Log.i(TAG, "route stage=1.5_semantic result=no_match -> stage=2_ai")
             return fallback(ctx, u, onExecute)
         }
         val tied = candidates.filter { it.second.score == best.second.score }
@@ -90,8 +124,14 @@ class SkillRouter(
             return fallback(ctx, u, onExecute)
         }
         Log.i(TAG, "route stage=1_on_device result=matched skill=${best.first.id} score=${best.second.score}")
+        semanticBridge?.recordExecuted(best.first.id, ruleUtterance.text)
         onExecute()
         return best.first.run(ctx, u, best.second)
+    }
+
+    private fun matchStage1(u: Utterance): Pair<Skill, Match>? {
+        val candidates = skills.mapNotNull { skill -> skill.match(u)?.let { skill to it } }
+        return candidates.maxByOrNull { it.second.score }
     }
 
     private suspend fun fallback(ctx: SkillContext, u: Utterance, onExecute: () -> Unit): AssistantResponse {

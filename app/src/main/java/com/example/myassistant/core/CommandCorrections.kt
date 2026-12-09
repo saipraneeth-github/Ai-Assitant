@@ -37,6 +37,15 @@ class CommandCorrections(
         }))
     }
 
+    /** Saves a confirmed Stage 1.5 paraphrase so future identical speech hits Stage 1 in <1 ms. */
+    suspend fun learn(phrase: String, canonicalCommand: String): Boolean {
+        val key = normalize(phrase)
+        val target = canonicalCommand.trim()
+        if (key.isBlank() || key.length > 80 || target.isBlank() || target.length > 240) return false
+        if (key == normalize(target) || YesNo.isStandaloneReply(Utterance(key).text)) return false
+        return runCatching { update(key, target) }.getOrDefault(false)
+    }
+
     private fun normalize(value: String) = value.trim().lowercase().replace(Regex("\\s+"), " ")
     private val definition = Regex("""when i say (.{1,80}?),? i mean (.{1,240})""", RegexOption.IGNORE_CASE)
 }
