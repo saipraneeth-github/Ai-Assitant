@@ -423,6 +423,7 @@ class AppContainer(application: Context) {
     // Order matters: specific skills before the web catch-all (ARCHITECTURE §7).
     val skills: List<Skill> by lazy {
         listOf(
+            guarded(com.example.myassistant.skills.GreetingSkill({ settings.userDisplayName.first() }, { settings.assistantName.first() })),
             irSkill,
             guarded(com.example.myassistant.skills.TimeDateSkill()),
             guarded(

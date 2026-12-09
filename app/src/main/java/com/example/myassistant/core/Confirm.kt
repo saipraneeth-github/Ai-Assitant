@@ -4,8 +4,10 @@ object YesNo {
     private val yes = setOf(
         "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "go ahead",
         "yes please", "okay yes", "yes go ahead", "okay go ahead", "yes do it", "please do it",
+        "do it", "send it", "send", "call", "call him", "call her", "go", "proceed",
+        "haan", "haa", "yes yes", "ok ok", "okay okay",
     )
-    private val yesLead = Regex("""^(?:yes|yeah|yep|yup|sure|ok|okay|confirm|definitely|absolutely|affirmative)\b""")
+    private val yesLead = Regex("""^(?:yes|yeah|yep|yup|sure|ok|okay|confirm|definitely|absolutely|affirmative|send|call|proceed|haan)\b""")
     private val no = setOf("no", "nope", "nah", "cancel", "stop", "don't", "dont", "never mind")
     private val rejection = Regex("""\b(?:no|nope|nah|cancel|stop|don't|dont|do not|never mind)\b""")
 

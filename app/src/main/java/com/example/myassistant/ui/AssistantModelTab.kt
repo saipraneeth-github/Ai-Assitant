@@ -384,8 +384,18 @@ internal fun ModelTabContent(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text("OFFLINE SPEECH & VOICE PACKS", style = MaterialTheme.typography.labelSmall, color = colors.primary)
-                TextButton(onClick = onOpenVoiceSettings, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
-                    Text("Manage", fontSize = 11.sp)
+                Surface(
+                    onClick = onOpenVoiceSettings,
+                    shape = CircleShape,
+                    color = colors.primaryContainer,
+                ) {
+                    Text(
+                        text = "Manage",
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onPrimaryContainer,
+                    )
                 }
             }
             EngineCheckRow("English (IN) · Android + Moonshine", "READY", true)
@@ -427,7 +437,7 @@ internal fun ModelTabContent(
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(12.dp),
                 ) {
-                    Text("Assistant Role", fontSize = 11.sp)
+                    Text("Assistant Role", fontSize = 11.sp, maxLines = 1, softWrap = false)
                 }
                 OutlinedButton(
                     onClick = {
@@ -438,7 +448,7 @@ internal fun ModelTabContent(
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(12.dp),
                 ) {
-                    Text("Notif Access", fontSize = 11.sp)
+                    Text("Notif Access", fontSize = 11.sp, maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -468,14 +478,14 @@ internal fun ModelTabContent(
                     modifier = Modifier.weight(1f).heightIn(min = 44.dp),
                     shape = RoundedCornerShape(14.dp),
                 ) {
-                    Text("Open Settings", fontSize = 12.sp)
+                    Text("Open Settings", fontSize = 12.sp, maxLines = 1, softWrap = false)
                 }
                 OutlinedButton(
                     onClick = onOpenDiagnostics,
                     modifier = Modifier.weight(1f).heightIn(min = 44.dp),
                     shape = RoundedCornerShape(14.dp),
                 ) {
-                    Text("Full Diagnostics", fontSize = 12.sp)
+                    Text("Full Diagnostics", fontSize = 12.sp, maxLines = 1, softWrap = false)
                 }
             }
         }

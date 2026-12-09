@@ -163,7 +163,7 @@ class SpeechSessionTest {
         recognizer.arms.single().emit(RecognitionEvent.Ready)
         recognizer.arms.single().emit(RecognitionEvent.SpeechStarted)
         advanceUntilIdle()
-        assertEquals(7_000L, testScheduler.currentTime)
+        assertEquals(5_000L, testScheduler.currentTime)
         assertEquals(SttResult.Failure(SttFailure.TIMEOUT), timed.await())
         assertEquals(0, recognizer.active)
 

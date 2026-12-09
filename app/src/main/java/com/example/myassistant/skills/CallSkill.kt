@@ -111,7 +111,8 @@ class CallSkill(private val resolver: ContactResolver, private val llm: LlmEngin
             ?: return AssistantResponse("${contact.name} has no phone number.")
         val ending = if (includeEnding) " ending in ${number.number.filter(Char::isDigit).takeLast(4)}" else ""
         return AssistantResponse(
-            spoken = "Call ${contact.name} on ${number.type}$ending?",
+            spoken = "Call ${contact.name}?",
+            display = "Call ${contact.name} on ${number.type}$ending?",
             pending = Confirm(onYes = {
                 if (hasCallPermission(ctx)) {
                     placeCall(ctx, contact.name, number.number)

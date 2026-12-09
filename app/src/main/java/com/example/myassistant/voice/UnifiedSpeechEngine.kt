@@ -130,11 +130,11 @@ class UnifiedSpeechEngine(
             request = SpeechRequest(
                 mode = AsrMode.TRANSCRIBE,
                 languageCode = "en-IN",
-                silenceDurationMs = 800,
-                startTimeoutMs = 6_000,
-                maxUtteranceMs = 7_000,
+                silenceDurationMs = 650,
+                startTimeoutMs = 4_500,
+                maxUtteranceMs = 4_500,
                 confirmation = true,
-                keyterms = listOf("yes", "no", "cancel", "confirm", "stop"),
+                keyterms = listOf("yes", "no", "cancel", "confirm", "stop", "send", "call"),
             ),
         ).sttResult
 

@@ -256,7 +256,7 @@ class Orchestrator(
             val keepListening = continuousVoice()
             while (again) {
                 if (confirmationExpired()) clearPending()
-                if (completedTurns > 0) delay(250L)
+                if (completedTurns > 0) delay(200L)
                 onVoicePhase(VoicePhase.LISTENING_STT)
                 val isConfirming = pending is Confirm
                 val afterWake = wakeCommand && !isConfirming

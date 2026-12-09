@@ -2,6 +2,8 @@ package com.example.myassistant.voice
 
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -103,6 +105,20 @@ class AndroidTtsEngine(
                 val engine = ensureReady() ?: return@withLock false
                 if (!configurePlayback(engine, configuration)) return@withLock false
                 val chunks = chunkText(text)
+                val audioManager = context.getSystemService(AudioManager::class.java)
+                val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(configuration.audioUsage)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                            .build(),
+                    )
+                    .setAcceptsDelayedFocusGain(false)
+                    .setOnAudioFocusChangeListener {}
+                    .build()
+                val focusGranted = runCatching {
+                    audioManager?.requestAudioFocus(focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+                }.getOrDefault(false)
                 onPlaybackStart()
                 try {
                     for (chunk in chunks) {
@@ -113,7 +129,12 @@ class AndroidTtsEngine(
                     }
                     true
                 } finally {
-                    withContext(NonCancellable) { onPlaybackEnd() }
+                    withContext(NonCancellable) {
+                        onPlaybackEnd()
+                        if (focusGranted) {
+                            runCatching { audioManager?.abandonAudioFocusRequest(focusRequest) }
+                        }
+                    }
                 }
             }
         }

@@ -19,7 +19,9 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -48,6 +50,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -67,9 +70,9 @@ import com.example.myassistant.ir.IrMacro
 import com.example.myassistant.ir.IrSignal
 
 private enum class IrLabTab(val label: String) {
-    PAD("Remote Pad"),
-    SWEEP("Auto-Sweep"),
-    FLIPPER("Flipper .ir"),
+    PAD("Remote"),
+    SWEEP("Sweep"),
+    FLIPPER(".ir File"),
     SAVED("Saved"),
 }
 
@@ -163,16 +166,36 @@ internal fun IrRemoteScreen(
                     }
                 }
             }
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+            Surface(
+                shape = CircleShape,
+                color = colors.surfaceContainerHigh,
+                border = BorderStroke(1.dp, colors.outlineVariant),
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                IrLabTab.entries.forEach { tab ->
-                    FilterChip(
-                        selected = activeTab == tab,
-                        onClick = { activeTab = tab },
-                        label = { Text(tab.label, fontSize = 12.sp) },
-                    )
+                Row(Modifier.padding(3.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    IrLabTab.entries.forEach { tab ->
+                        val active = activeTab == tab
+                        Surface(
+                            onClick = { activeTab = tab },
+                            shape = CircleShape,
+                            color = if (active) colors.primary else Color.Transparent,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Box(
+                                modifier = Modifier.height(32.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = tab.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (active) colors.onPrimary else colors.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -382,30 +405,47 @@ private fun RemotePadTab(
 
             HorizontalDivider(color = colors.outlineVariant)
 
-            FlowRow(
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                selected.signals.forEach { signal ->
-                    val isPower = signal.name.contains("power", ignoreCase = true)
-                    Button(
-                        onClick = { onTransmit(signal) },
-                        shape = RoundedCornerShape(12.dp),
-                        colors = if (isPower) {
-                            ButtonDefaults.buttonColors(containerColor = colors.error, contentColor = colors.onError)
-                        } else {
-                            ButtonDefaults.buttonColors(containerColor = colors.primaryContainer, contentColor = colors.onPrimaryContainer)
-                        },
-                        modifier = Modifier.heightIn(min = 46.dp),
+                selected.signals.chunked(3).forEach { rowSignals ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(signal.name, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                            Text(
-                                "${signal.protocol.wireName} ${signal.frequency / 1000}k",
-                                fontSize = 9.sp,
-                                fontFamily = PrototypeMono,
-                            )
+                        rowSignals.forEach { signal ->
+                            val isPower = signal.name.contains("power", ignoreCase = true)
+                            Button(
+                                onClick = { onTransmit(signal) },
+                                shape = RoundedCornerShape(14.dp),
+                                colors = if (isPower) {
+                                    ButtonDefaults.buttonColors(containerColor = colors.error, contentColor = colors.onError)
+                                } else {
+                                    ButtonDefaults.buttonColors(containerColor = colors.primaryContainer, contentColor = colors.onPrimaryContainer)
+                                },
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 6.dp, vertical = 8.dp),
+                                modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        text = signal.name,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 12.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "${signal.protocol.wireName} ${signal.frequency / 1000}k",
+                                        fontSize = 9.sp,
+                                        fontFamily = PrototypeMono,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                        repeat(3 - rowSignals.size) {
+                            Spacer(Modifier.weight(1f))
                         }
                     }
                 }
@@ -528,7 +568,7 @@ private fun AutoSweepTab(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
                     shape = RoundedCornerShape(12.dp),
                 ) {
-                    Text("Universal 1-Tap Blast ($selectedCategory Power All Brands)", fontSize = 12.sp)
+                    Text("Universal 1-Tap Blast ($selectedCategory All Brands)", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
 

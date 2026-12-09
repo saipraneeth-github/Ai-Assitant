@@ -87,7 +87,7 @@ internal class LocalIntentFallback(
             clearContext()
             return AssistantResponse("Conversation context cleared.")
         }
-        if (request.length !in 1..400 || cancelled.containsMatchIn(request)) return null
+        if (request.length !in 1..400 || cancelled.containsMatchIn(request) || simpleGreeting.matches(request)) return null
         val isFollowUpRevision = promptInputOverride == null && lastToolName != null &&
             (nowMillis() - lastToolAtMs) in 0..90_000L &&
             revisionHint.containsMatchIn(request)
@@ -265,6 +265,9 @@ internal class LocalIntentFallback(
         val revisionHint = Regex("""\b(?:instead|actually|make it|change (?:it|that)|move (?:it|that)|update (?:it|that)|no,?\s+make)\b""", RegexOption.IGNORE_CASE)
         val cancelled = Regex("""^(?:please )?(?:no|never|cancel|don't (?:set|start|remind|send|call|text)|dont (?:set|start|remind|send|call|text)|do not (?:set|start|remind|send|call|text))\b""")
         val negativeTimerWords = Regex("""\b(?:not|don't|dont|never|cancel|stop|instead)\b""")
+        val simpleGreeting = Regex(
+            """^(?:hi|hello|hellow|hey|heyy|yo|good morning|good afternoon|good evening)(?:\s+(?:there|jarvis|jarivs|myassistant|my assistant|assistant|echo|buddy|bro|friend))?(?:\s+how are you(?:\s+doing)?)?$""",
+        )
         const val politeLead = """^(?:(?:please|hey|can you|could you|would you|will you|help me|i need you to)\s+)*"""
         val timerRequest = Regex("""(?:${politeLead}(?:give me|set|start|count down|timer|wake me in)|(?:in \d+|for \d+).*\b(?:minutes?|seconds?|hours?)\b)""")
         val reminderRequest = Regex("""(?:${politeLead}(?:remind|nudge) me\b|\b(?:don't let me forget|dont let me forget|make sure i|i need to)\b)""")

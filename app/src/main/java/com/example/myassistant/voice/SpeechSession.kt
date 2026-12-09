@@ -36,7 +36,7 @@ internal class SpeechSession(
         onPartial: (String) -> Unit = {},
         onRmsChanged: (Float) -> Unit = {},
     ): SttResult = try {
-        withTimeoutOrNull(if (confirmation) 7_000L else 30_000L) {
+        withTimeoutOrNull(if (confirmation) 5_000L else 30_000L) {
             collectTurn(confirmation, onPartial, onRmsChanged)
         } ?: SttResult.Failure(SttFailure.TIMEOUT)
     } finally {

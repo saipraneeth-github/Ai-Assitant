@@ -152,6 +152,12 @@ class AndroidSttEngine(
                 val online = runSession(confirmation, locale, interpreter, onPartial, onRmsChanged, replyHints, allowOnline = true)
                 if (online is SttResult.Text) return@withMicrophone online
             }
+            if (confirmation && primary is SttResult.Failure && primary.reason in setOf(SttFailure.NO_MATCH, SttFailure.TIMEOUT)) {
+                offlineSpeech?.invoke(locale, true, onPartial, onRmsChanged)?.let { if (it is SttResult.Text) return@withMicrophone it }
+                if (locale.language == "en") {
+                    englishCommandSpeech(onRmsChanged)?.let { if (it is SttResult.Text) return@withMicrophone it }
+                }
+            }
             if (!primary.needsRegionalFallback()) {
                 if (!wakeCommand && primary is SttResult.Failure &&
                     primary.reason in setOf(SttFailure.BUSY, SttFailure.UNAVAILABLE)
@@ -394,7 +400,7 @@ class AndroidSttEngine(
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale.toLanguageTag())
             putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, !allowOnline)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, if (confirmation) 2 else 3)
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, !confirmation)
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             if (!confirmation && replyHints == null) {
                 // Offline on-device SpeechRecognizer endpoints aggressively on short pauses;
                 // allow natural pauses between clauses so complete sentences are captured.

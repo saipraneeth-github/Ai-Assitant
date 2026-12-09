@@ -1,6 +1,6 @@
 package com.example.myassistant.nlu
 
-internal data class NavigationCommand(val destination: String, val app: String = "")
+internal data class NavigationCommand(val destination: String, val app: String = "", val trafficOnly: Boolean = false)
 
 /** Pure parser for navigation and driving phrases (no Android types). Returns the destination, or null. */
 object NavigationParser {
@@ -14,9 +14,21 @@ object NavigationParser {
 
     internal fun isAppHandoff(text: String): Boolean = openAndNavigate.matches(text.trim())
 
+    private val trafficPattern = Regex(
+        """^(?:(?:please|could you|can you)\s+)?(?:check|how is|how's|whats|what's|is there|any)?\s*(?:live\s+|heavy\s+)?traffic(?:\s+(?:ahead|on the way|condition|report|status))?(?:\s+(?:to|towards|for|on|in)\s+(.+?))?$""",
+        RegexOption.IGNORE_CASE,
+    )
+
     internal fun command(text: String): NavigationCommand? {
-        openAndNavigate.matchEntire(text.trim().trimEnd('?', '.', '!'))?.let {
+        val cleaned = text.trim().trimEnd('?', '.', '!')
+        openAndNavigate.matchEntire(cleaned)?.let {
             return NavigationCommand(it.groupValues[2].trim(), it.groupValues[1].trim())
+        }
+        trafficPattern.matchEntire(cleaned)?.let { m ->
+            if (cleaned.contains("traffic", ignoreCase = true)) {
+                val target = m.groupValues[1].trim()
+                return NavigationCommand(target, "Google Maps", trafficOnly = true)
+            }
         }
         return parse(text.lowercase())?.let(::NavigationCommand)
     }

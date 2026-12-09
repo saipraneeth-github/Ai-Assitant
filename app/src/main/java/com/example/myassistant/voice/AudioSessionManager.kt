@@ -39,7 +39,7 @@ class AudioSessionManager(private val context: Context) : AudioSession {
         try {
             audio.mode = AudioManager.MODE_IN_COMMUNICATION
             routed = audio.setCommunicationDevice(device)
-            val active = routed && withTimeoutOrNull(1_800L) {
+            val active = routed && withTimeoutOrNull(900L) {
                 while (audio.communicationDevice?.id != device.id) delay(50)
                 true
             } == true

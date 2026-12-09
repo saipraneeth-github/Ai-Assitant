@@ -206,9 +206,9 @@ internal fun HistoryTabContent(
             ) {
                 Row(Modifier.padding(3.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                     listOf(
-                        MemoryVaultSegment.MEMORY to "Memory (${memoryEntries.size})",
-                        MemoryVaultSegment.REMINDERS to "Tasks (${reminders.size})",
-                        MemoryVaultSegment.CHATS to "Chats (${chatSessions.size})",
+                        MemoryVaultSegment.MEMORY to "Memory",
+                        MemoryVaultSegment.REMINDERS to "Tasks",
+                        MemoryVaultSegment.CHATS to "Chats",
                         MemoryVaultSegment.POLICIES to "Safety",
                     ).forEach { (tab, label) ->
                         val active = segment == tab
@@ -228,7 +228,7 @@ internal fun HistoryTabContent(
                                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                                     color = if (active) colors.onPrimary else colors.onSurfaceVariant,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    softWrap = false,
                                 )
                             }
                         }
@@ -557,18 +557,16 @@ internal fun HistoryTabContent(
                             )
                             toolPolicies.forEach { setting ->
                                 HorizontalDivider(color = colors.outlineVariant)
-                                Row(
+                                Column(
                                     modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     Text(
                                         text = setting.label,
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Medium,
-                                        modifier = Modifier.weight(1f).padding(end = 8.dp),
                                     )
-                                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         ToolPermission.entries.forEach { permission ->
                                             FilterChip(
                                                 selected = setting.policy == permission,
