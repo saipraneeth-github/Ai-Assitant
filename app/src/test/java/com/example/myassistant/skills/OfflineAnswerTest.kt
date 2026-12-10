@@ -158,7 +158,7 @@ class OfflineAnswerTest {
 
     @Test
     fun time_sensitive_and_uncertain_questions_require_confirmation() = runTest {
-        for ((input, usesModel) in listOf("What is the current exchange rate?" to true, "What is this obscure term?" to true)) {
+        for ((input, usesModel) in listOf("What is the current exchange rate?" to false, "What is this obscure term?" to true)) {
             val model = FakeLlmEngine(listOf("NEED_WEB"))
             var lookups = 0
             val local = OfflineAnswer(model, lookup = { _, _ ->
@@ -282,6 +282,50 @@ class OfflineAnswerTest {
         val webReply = router.handle(stubContext, Utterance("What are the most purchased items in 2025?"))
         assertEquals("Web search result.", webReply.spoken)
         assertEquals(1, webCalls)
+    }
+
+    @Test
+    fun conversational_yes_go_ahead_continues_dialogue_instead_of_no_action_error() = runTest {
+        val model = FakeLlmEngine(listOf("Unused"))
+        val lookupQueries = mutableListOf<String>()
+        val localOnline = OfflineAnswer(
+            model,
+            lookupsEnabled = { true },
+            lookup = { _, u ->
+                lookupQueries += u.raw
+                AssistantResponse("Live gold rate result.")
+            },
+        )
+        localOnline.recordTurn("I need the 2 days price", "I can check for current gold rates in Hyderabad if you need that updated.")
+        val onlineRouter = SkillRouter(
+            skills = emptyList(),
+            offlineAnswer = localOnline::answer,
+            hasConversationContext = localOnline::hasContext,
+        )
+        val reply = onlineRouter.handle(stubContext, Utterance("Yes, go ahead"))
+        assertEquals("Live gold rate result.", reply.spoken)
+        assertEquals(1, lookupQueries.size)
+        assertTrue(lookupQueries.single().contains("gold rates in Hyderabad", ignoreCase = true))
+    }
+
+    @Test
+    fun polite_llm_refusal_escalates_to_web_with_contextual_followup_anchoring() = runTest {
+        val model = FakeLlmEngine(listOf("I do not have access to real-time feeds right now."))
+        val queries = mutableListOf<String>()
+        val local = OfflineAnswer(
+            model,
+            lookupsEnabled = { true },
+            lookup = { _, u ->
+                queries += u.raw
+                AssistantResponse("Anchored web answer.")
+            },
+        )
+        local.recordTurn("Check today's gold price in Hyderabad", "Today's rate was shown.")
+        val reply = local.answer(stubContext, Utterance("What about yesterday?"))
+        assertEquals("Anchored web answer.", reply.spoken)
+        assertEquals(1, queries.size)
+        assertTrue(queries.single().contains("gold", ignoreCase = true))
+        assertTrue(queries.single().contains("yesterday", ignoreCase = true))
     }
 
     private class WebMatch : Skill {

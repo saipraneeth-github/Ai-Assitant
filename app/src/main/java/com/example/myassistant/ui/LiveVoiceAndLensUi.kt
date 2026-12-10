@@ -15,7 +15,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,6 +30,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -56,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.myassistant.core.ApprovalPrompt
 import com.example.myassistant.core.AssistantState
+import com.example.myassistant.llm.PrivateLensEngine
 
 /**
  * Full-duplex "Live Voice" overlay (On-Device Gemini Live).
@@ -348,11 +352,30 @@ internal fun PrivateLensDialog(
                     onValueChange = { prompt = it.take(300) },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("Question (optional)") },
-                    placeholder = { Text("e.g. Extract total & date, or summarize") },
+                    placeholder = { Text("e.g. Translate Telugu sign, or extract total & date") },
                     singleLine = false,
                     maxLines = 3,
                     shape = RoundedCornerShape(12.dp),
                 )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    AssistChip(
+                        onClick = { prompt = PrivateLensEngine.TRANSLATE_TO_ENGLISH_PROMPT },
+                        label = { Text("Translate → English") },
+                    )
+                    AssistChip(
+                        onClick = { prompt = PrivateLensEngine.TRANSLATE_TO_TELUGU_PROMPT },
+                        label = { Text("Translate → Telugu") },
+                    )
+                    AssistChip(
+                        onClick = { prompt = PrivateLensEngine.EXTRACT_TEXT_PROMPT },
+                        label = { Text("Extract text") },
+                    )
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

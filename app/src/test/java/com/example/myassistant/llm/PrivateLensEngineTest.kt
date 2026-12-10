@@ -30,6 +30,16 @@ class PrivateLensEngineTest {
     }
 
     @Test
+    fun `buildVisionPrompt adds strict OCR and translation rules for Telugu translation prompts`() {
+        val translated = PrivateLensEngine.buildVisionPrompt(PrivateLensEngine.TRANSLATE_TO_TELUGU_PROMPT)
+        assertTrue(translated.contains("Strict OCR & Translation Rules"))
+        assertTrue(translated.contains("[unclear]"))
+
+        val plain = PrivateLensEngine.buildVisionPrompt("What color is the building?")
+        assertEquals("What color is the building?", plain)
+    }
+
+    @Test
     fun `buildDocumentPrompt embeds document title and question`() {
         val prompt = PrivateLensEngine.buildDocumentPrompt("Receipt.pdf", "Total: 450 INR", "What is the total?")
         assertTrue(prompt.contains("Receipt.pdf"))

@@ -182,6 +182,15 @@ class LocalIntentFallbackTest {
         assertEquals("300", timer.calls.last().slots["seconds"])
     }
 
+    @Test fun pre_gate_skips_llm_for_informational_and_live_queries_without_tool_keywords() {
+        assertTrue(LocalIntentFallback.shouldSkipToolClassification("can you brief me about today's news", hasKeywordMatch = false))
+        assertTrue(LocalIntentFallback.shouldSkipToolClassification("explain photosynthesis", hasKeywordMatch = false))
+        assertTrue(LocalIntentFallback.shouldSkipToolClassification("yes go ahead", hasKeywordMatch = false))
+        assertFalse(LocalIntentFallback.shouldSkipToolClassification("the milk is already in my basket", hasKeywordMatch = false))
+        assertFalse(LocalIntentFallback.shouldSkipToolClassification("what is on my calendar today", hasKeywordMatch = false))
+        assertFalse(LocalIntentFallback.shouldSkipToolClassification("give me five minutes to stretch", hasKeywordMatch = true))
+    }
+
     private class QueuedLlm(vararg replies: String) : LlmEngine {
         private val queue = ArrayDeque(replies.toList())
         val prompts = mutableListOf<String>()

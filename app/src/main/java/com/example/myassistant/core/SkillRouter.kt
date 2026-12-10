@@ -23,6 +23,12 @@ class SkillRouter(
     private val corrections: CommandCorrections? = null,
     private val semanticBridge: SemanticIntentBridge? = null,
     private val onFailure: suspend (String) -> Unit = {},
+    /**
+     * Returns true when an active multi-turn dialogue exists, allowing standalone replies
+     * like "Yes, go ahead" or "No thanks" to continue the conversation instead of aborting
+     * with "There is no action waiting for confirmation."
+     */
+    private val hasConversationContext: () -> Boolean = { false },
 ) {
     suspend fun handle(ctx: SkillContext, u: Utterance, pending: PendingAction? = null): AssistantResponse =
         handle(ctx, u, pending) {}
@@ -57,6 +63,11 @@ class SkillRouter(
 
     private suspend fun route(ctx: SkillContext, u: Utterance, onExecute: () -> Unit, useCorrections: Boolean = true): AssistantResponse {
         if (YesNo.isStandaloneReply(u.text)) {
+            if (hasConversationContext() && offlineAnswer != null) {
+                Log.i(TAG, "route stage=conversational_reply -> stage=2b_ai_answer")
+                onExecute()
+                return offlineAnswer.invoke(ctx, u)
+            }
             return AssistantResponse("There is no action waiting for confirmation.")
         }
         if (promptOverride.containsMatchIn(u.text)) return AssistantResponse("Tell me the action you want in your own words.")

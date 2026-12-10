@@ -87,7 +87,7 @@ class PrivateLensEngine(
                 runVisionInference(
                     modelFile = modelFile,
                     imageFile = prepared,
-                    prompt = cleanPrompt,
+                    prompt = buildVisionPrompt(cleanPrompt),
                     sourceTitle = sourceTitle,
                     mode = mode,
                 )
@@ -249,7 +249,7 @@ class PrivateLensEngine(
                 canvas.drawColor(Color.WHITE)
                 canvas.drawBitmap(finalBitmap, 0f, 0f, null)
                 FileOutputStream(outFile).use { out ->
-                    canvasBitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
+                    canvasBitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
                 }
             } finally {
                 finalBitmap.recycle()
@@ -295,13 +295,38 @@ class PrivateLensEngine(
         private const val TAG = "PrivateLensEngine"
         private const val LENS_CACHE_DIR = "private_lens"
         private const val LENS_RT_CACHE_DIR = "private_lens_rt"
-        private const val MAX_VISION_EDGE_PX = 512
+        private const val MAX_VISION_EDGE_PX = 1024
         private const val VISION_TIMEOUT_MS = 45_000L
 
         const val DEFAULT_IMAGE_PROMPT =
             "Describe what you see concisely and extract any important text, numbers, dates, or action items."
+        const val TRANSLATE_TO_ENGLISH_PROMPT =
+            "Read all visible text in this image (including Telugu or any Indian language script), transcribe it accurately, and translate it into clear English."
+        const val TRANSLATE_TO_TELUGU_PROMPT =
+            "Read all visible text in this image and translate it into natural Telugu script (తెలుగు), keeping names, numbers, and dates exact."
+        const val EXTRACT_TEXT_PROMPT =
+            "Extract all visible text, numbers, addresses, and dates from this image cleanly without guessing blurry letters."
         const val DEFAULT_DOCUMENT_PROMPT =
             "Summarize this document in 3 to 5 clear bullet points and highlight any dates, amounts, or action items."
+
+        private val translationRequestRegex = Regex(
+            """\b(?:translate|translation|telugu|తెలుగు|hindi|odia|tamil|kannada|english|transcribe|read\s+(?:the\s+)?(?:sign|text|board|script))\b""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        internal fun buildVisionPrompt(userPrompt: String): String {
+            val clean = userPrompt.trim().ifBlank { DEFAULT_IMAGE_PROMPT }
+            if (!translationRequestRegex.containsMatchIn(clean)) return clean
+            return buildString {
+                appendLine(clean)
+                appendLine()
+                appendLine("Strict OCR & Translation Rules:")
+                appendLine("1. Examine all visible signs, headers, and printed text carefully.")
+                appendLine("2. Transcribe visible text verbatim in its original script. If any word is too blurry or small to read reliably, write [unclear] instead of guessing or inventing characters.")
+                appendLine("3. Provide a clear, natural translation in the requested language and preserve all numbers, measurements, and dates exactly.")
+                append("Format clearly as Original Text followed by Translation.")
+            }
+        }
 
         /** Saves a camera preview [Bitmap] to a temporary PNG file in [cacheDir]. */
         fun saveBitmapToCache(bitmap: Bitmap, cacheDir: File): File {

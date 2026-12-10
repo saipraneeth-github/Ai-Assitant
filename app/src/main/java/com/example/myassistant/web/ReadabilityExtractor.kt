@@ -14,14 +14,9 @@ import org.jsoup.nodes.Document
 
 /**
  * Fetches a page and extracts the article body (T-053):
- * OkHttp (browser UA, 8 s connect/read timeouts, 2 MB cap, follows redirects)
- * → Readability4J → title + clean text; falls back to Jsoup `body().text()` when
- * Readability4J finds no article. Returns null on fetch/HTTP failure, non-HTML content,
- * or a page with no text — callers (T-055) treat null as "try the next source".
- *
- * Coordinates verified 2026-11-29 from dankito/Readability4J v1.0.8 build.gradle:
- * `net.dankito.readability4j:readability4j:1.0.8`. The library was built against jsoup 1.11.2;
- * the app pins jsoup 1.24.1 — runtime-compatible (the Jsoup APIs it calls are unchanged).
+ * OkHttp (browser UA, 6 s connect/read timeouts, 2 MB cap, follows redirects)
+ * → Readability4J + preserved HTML data tables → title + clean text; falls back to Jsoup
+ * `body().text()` when Readability4J finds no article.
  */
 class ReadabilityExtractor(client: OkHttpClient, followRedirects: Boolean = true) {
 
@@ -71,20 +66,55 @@ class ReadabilityExtractor(client: OkHttpClient, followRedirects: Boolean = true
     }
 
     private fun parseDocument(document: Document, url: String): Article? {
+        // Extract structured HTML table rows before Readability4J mutates/strips tables
+        // (critical for price tables, scoreboards, schedules, and comparison pages).
+        val tableSummary = extractCompactTables(document)
         val article = try {
-            Readability4J(url, document).parse()
+            Readability4J(url, document.clone()).parse()
         } catch (e: Exception) {
             null // a malformed page must not crash the pipeline; fall back below
         }
         val text = article?.textContent?.trim().orEmpty()
         if (text.isNotEmpty()) {
             val title = article?.title?.trim()?.takeIf { it.isNotEmpty() } ?: document.title()
-            return Article(url, title, text)
+            val combined = if (tableSummary.isNotEmpty() && !text.contains(tableSummary.take(40))) {
+                "$tableSummary\n\n$text"
+            } else {
+                text
+            }
+            return Article(url, title, combined)
         }
         // Fallback: whole-body text (better than nothing for pages Readability4J cannot score).
         val fallback = document.body()?.text()?.trim().orEmpty()
-        if (fallback.isEmpty()) return null
-        return Article(url, document.title(), fallback)
+        val combinedFallback = when {
+            tableSummary.isNotEmpty() && fallback.isNotEmpty() -> "$tableSummary\n\n$fallback"
+            tableSummary.isNotEmpty() -> tableSummary
+            else -> fallback
+        }
+        if (combinedFallback.isEmpty()) return null
+        return Article(url, document.title(), combinedFallback)
+    }
+
+    /** Extracts concise, data-bearing HTML table rows as clean sentences. */
+    private fun extractCompactTables(document: Document): String {
+        val rows = mutableListOf<String>()
+        for (table in document.select("table")) {
+            val trs = table.select("tr")
+            if (trs.size < 2) continue
+            for (tr in trs.take(12)) {
+                val cells = tr.select("th, td")
+                    .map { it.text().replace(Regex("\\s+"), " ").trim() }
+                    .filter { it.isNotEmpty() && it.length <= 80 }
+                if (cells.size < 2) continue
+                val line = cells.joinToString(": ")
+                if (line.length in 8..220 && line !in rows) {
+                    rows += if (line.endsWith('.')) line else "$line."
+                }
+                if (rows.size >= MAX_TABLE_ROWS) break
+            }
+            if (rows.size >= MAX_TABLE_ROWS) break
+        }
+        return rows.joinToString("\n")
     }
 
     /** Reads at most [cap] bytes; longer pages are truncated (article text fits well inside 2 MB). */
@@ -102,8 +132,9 @@ class ReadabilityExtractor(client: OkHttpClient, followRedirects: Boolean = true
     }
 
     companion object {
-        private const val TIMEOUT_SECONDS = 8L
+        private const val TIMEOUT_SECONDS = 6L
         private const val MAX_BYTES = 2 * 1024 * 1024
+        private const val MAX_TABLE_ROWS = 20
 
         // Desktop-browser UA: some sites serve degraded or blocked pages to unknown agents.
         private const val USER_AGENT =

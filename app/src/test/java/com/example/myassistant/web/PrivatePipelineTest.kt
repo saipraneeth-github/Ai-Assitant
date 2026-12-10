@@ -116,6 +116,29 @@ class PrivatePipelineTest {
         assertTrue(tts.spoken.any { it.contains("railway station") })
     }
 
+    @Test fun answer_with_onStreamTts_false_returns_spoken_text_and_includes_query_in_prompt() = runTest {
+        val tts = FakeTts()
+        var capturedPrompt = ""
+        val llm = object : LlmEngine {
+            override val isLoaded = true
+            override suspend fun load() = Unit
+            override fun unload() = Unit
+            override fun generateStream(prompt: String, maxTokens: Int): Flow<String> = flow {
+                capturedPrompt = prompt
+                emit("SUMMARY: 24K gold is 98,500 INR per 10g today.\nKEY POINTS:\n- 24K: 98,500 INR per 10g")
+            }
+        }
+        val hits = listOf(
+            WebHit("Gold Rate Today", "https://example.org/gold", "Today 24K gold rate is ₹98,500 per 10 grams."),
+        )
+        val pipeline = pipeline(tts = tts, llm = llm, searchHits = hits)
+        val result = pipeline.answer("today gold price", hits, onStreamTts = false)
+        assertTrue(tts.spoken.isEmpty())
+        assertTrue(result.spoken.contains("98,500"))
+        assertTrue(capturedPrompt.contains("User question: today gold price"))
+        assertTrue(capturedPrompt.contains("98,500"))
+    }
+
     private fun pipeline(
         tts: FakeTts = FakeTts(),
         events: MutableList<String> = mutableListOf(),

@@ -336,7 +336,7 @@ class AppContainer(application: Context) {
                     val hits = result.sources.mapIndexed { index, source ->
                         WebHit(source.title, source.url, result.keyPoints.getOrNull(index)?.substringAfter('\n', "").orEmpty())
                     }
-                    privatePipeline.answer(query, hits)
+                    privatePipeline.answer(query, hits, onStreamTts = false)
                 } else {
                     null
                 }
@@ -535,6 +535,7 @@ class AppContainer(application: Context) {
                     ),
                 )
             },
+            hasConversationContext = offlineAnswer::hasContext,
             onTurnCompleted = { userText, response ->
                 if (response.origin != com.example.myassistant.core.AnswerOrigin.GEMMA &&
                     response.display != "Conversation context cleared."

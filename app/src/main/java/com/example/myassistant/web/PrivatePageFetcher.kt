@@ -8,7 +8,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Dns
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
@@ -112,11 +111,11 @@ internal class PrivatePageFetcher(
     }
 
     private companion object {
-        const val FETCH_TIMEOUT_SECONDS = 8L
-        const val STATIC_TIMEOUT_MS = 7_000L
-        const val WEBVIEW_TIMEOUT_MS = 9_000L
-        const val JINA_TIMEOUT_MS = 8_000L
-        const val MIN_READABLE_CHARS = 220
+        const val FETCH_TIMEOUT_SECONDS = 5L
+        const val STATIC_TIMEOUT_MS = 4_500L
+        const val WEBVIEW_TIMEOUT_MS = 5_500L
+        const val JINA_TIMEOUT_MS = 6_000L
+        const val MIN_READABLE_CHARS = 180
         const val MIN_FALLBACK_CHARS = 80
         const val MAX_JINA_CHARS = 24_000
     }

@@ -9,15 +9,18 @@ import com.example.myassistant.core.TtsEngine
 import com.example.myassistant.core.speakStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Local private summarization (T-055 / T-057). Fetches public pages, ranks sentences with TextRank,
- * and streams a Gemma summary through [speakStream]. Never calls GeminiGroundedSearch; the only
- * network inputs are the approved search provider and the fetched public article.
+ * Local private summarization (T-055 / T-057). Fetches public pages concurrently, combines
+ * search snippets with query-aware TextRank sentences, and streams a grounded Gemma summary.
+ * Never calls GeminiGroundedSearch; the only network inputs are the approved search provider
+ * and fetched public pages.
  */
 internal class PrivatePipeline(
     private val llm: LlmEngine,
@@ -29,7 +32,7 @@ internal class PrivatePipeline(
     private val parseUrl: (String) -> String?,
     private val maxPromptTokens: Int = 800,
     private val watchdogMs: Long = 3_000L,
-    private val fetchTimeoutMs: Long = 18_000L,
+    private val fetchTimeoutMs: Long = 8_000L,
     private val maxOutputTokens: Int = 250,
 ) {
     suspend fun summarizeUrl(url: String, onStreamTts: Boolean = true): AssistantResponse {
@@ -40,7 +43,7 @@ internal class PrivatePipeline(
             val article = withTimeoutOrNull(fetchTimeoutMs) { fetchArticle(parsed) }
                 ?: return@withWatchdog AssistantResponse("I couldn't read that page. Try the final HTTPS link to a public article.")
             val sentences = SentenceSplitter.split(article.text.take(24_000)).take(80)
-            val ranked = rankWithinBudget(sentences)
+            val ranked = rankWithinBudget(sentences, query = null)
             if (ranked.isEmpty()) return@withWatchdog AssistantResponse("I couldn't find readable text on that page.")
             generateSummary(
                 ranked = ranked,
@@ -48,6 +51,7 @@ internal class PrivatePipeline(
                 onStreamTts = onStreamTts,
                 firstToken = firstToken,
                 fallbackSentences = TextRank.topSentences(sentences, 2),
+                query = null,
             )
         }
     }
@@ -58,7 +62,7 @@ internal class PrivatePipeline(
         val cleaned = text.trim().take(24_000)
         if (cleaned.isEmpty()) return AssistantResponse("There's no text to summarize.")
         val sentences = SentenceSplitter.split(cleaned).take(80)
-        val ranked = rankWithinBudget(sentences)
+        val ranked = rankWithinBudget(sentences, query = null)
         if (ranked.isEmpty()) return AssistantResponse("There's no readable text to summarize.")
         return withWatchdog(onStreamTts) { firstToken ->
             generateSummary(
@@ -67,46 +71,60 @@ internal class PrivatePipeline(
                 onStreamTts = onStreamTts,
                 firstToken = firstToken,
                 fallbackSentences = TextRank.topSentences(sentences, 2),
+                query = null,
             )
         }
     }
 
-    suspend fun answer(query: String): AssistantResponse {
+    suspend fun answer(query: String, onStreamTts: Boolean = true): AssistantResponse {
         preload()
-        return synthesizeHits(query, search(query))
+        return synthesizeHits(query, search(query), onStreamTts = onStreamTts)
     }
 
     /** Synthesizes already-approved search hits without sending the query to a second provider. */
-    suspend fun answer(query: String, hits: List<WebHit>): AssistantResponse {
+    suspend fun answer(query: String, hits: List<WebHit>, onStreamTts: Boolean = true): AssistantResponse {
         preload()
-        return synthesizeHits(query, hits)
+        return synthesizeHits(query, hits, onStreamTts = onStreamTts)
     }
 
-    private suspend fun synthesizeHits(query: String, hits: List<WebHit>): AssistantResponse {
+    private suspend fun synthesizeHits(
+        query: String,
+        hits: List<WebHit>,
+        onStreamTts: Boolean,
+    ): AssistantResponse {
         if (hits.isEmpty()) return AssistantResponse("I couldn't find readable sources for that query.")
         if (!isModelInstalled()) return snippetCards(hits)
-        val candidates = hits.mapNotNull { parseUrl(it.url) }.distinct().take(3)
-        if (candidates.isEmpty()) return snippetCards(hits)
-        return withWatchdog(onStreamTts = true) { firstToken ->
-            var ranked = emptyList<String>()
-            var fallbackSentences = emptyList<String>()
-            for (url in candidates) {
-                val article = withTimeoutOrNull(fetchTimeoutMs) { fetchArticle(url) } ?: continue
-                val sentences = SentenceSplitter.split(article.text.take(24_000)).take(80)
-                val scored = rankWithinBudget(sentences)
-                if (scored.isNotEmpty()) {
-                    ranked = scored
-                    fallbackSentences = TextRank.topSentences(sentences, 2)
-                    break
-                }
+        val candidates = hits.mapNotNull { parseUrl(it.url) }.distinct().take(2)
+        val snippetEvidence = hits.mapNotNull { hit ->
+            val combined = listOf(hit.title.trim(), hit.snippet.trim()).filter { it.isNotEmpty() }.joinToString(": ")
+            combined.takeIf { it.length >= 16 }
+        }
+        if (candidates.isEmpty() && snippetEvidence.isEmpty()) return snippetCards(hits)
+        return withWatchdog(onStreamTts = onStreamTts) { firstToken ->
+            // Fetch top candidate pages concurrently so slow sites never serialize latency.
+            val fetchedArticles = coroutineScope {
+                candidates.map { url ->
+                    async { withTimeoutOrNull(fetchTimeoutMs) { fetchArticle(url) } }
+                }.awaitAll().filterNotNull()
             }
+            val articleSentences = fetchedArticles.flatMap { article ->
+                SentenceSplitter.split(article.text.take(18_000)).take(60)
+            }
+            val combinedPool = buildList {
+                // Keep search-engine snippets first: they already surface exact live figures/headlines.
+                addAll(snippetEvidence)
+                addAll(articleSentences)
+            }.distinct()
+            val ranked = rankWithinBudget(combinedPool, query = query)
             if (ranked.isEmpty()) return@withWatchdog snippetCards(hits)
+            val fallbackSentences = TextRank.topSentences(combinedPool, 2, query = query)
             generateSummary(
                 ranked = ranked,
                 sources = hits.map { Source(it.title, it.url) },
-                onStreamTts = true,
+                onStreamTts = onStreamTts,
                 firstToken = firstToken,
                 fallbackSentences = fallbackSentences,
+                query = query,
             )
         }
     }
@@ -138,8 +156,9 @@ internal class PrivatePipeline(
         onStreamTts: Boolean,
         firstToken: CompletableDeferred<Unit>,
         fallbackSentences: List<String>,
+        query: String?,
     ): AssistantResponse {
-        val prompt = summaryPrompt(ranked)
+        val prompt = summaryPrompt(ranked, query)
         val speech = if (onStreamTts) tts else SilentTts
         suspend fun attempt(extra: String): SummaryStreamParser.Result? = try {
             val tokens = llm.generateStream(prompt + extra, maxOutputTokens).onEach {
@@ -158,9 +177,9 @@ internal class PrivatePipeline(
         }
         if (result == null || result.summary.isBlank()) {
             val fallback = fallbackSentences.take(2).joinToString(" ").ifBlank { ranked.take(2).joinToString(" ") }
-            if (fallback.isNotBlank()) speech.speak(fallback)
+            if (fallback.isNotBlank() && onStreamTts) speech.speak(fallback)
             return AssistantResponse(
-                spoken = "",
+                spoken = if (onStreamTts) "" else fallback,
                 display = fallback,
                 keyPoints = fallbackSentences.take(2),
                 sources = sources,
@@ -168,7 +187,7 @@ internal class PrivatePipeline(
             )
         }
         return AssistantResponse(
-            spoken = "",
+            spoken = if (onStreamTts) "" else result.summary,
             display = result.summary,
             keyPoints = result.keyPoints,
             sources = sources,
@@ -176,9 +195,9 @@ internal class PrivatePipeline(
         )
     }
 
-    private fun rankWithinBudget(sentences: List<String>): List<String> {
+    private fun rankWithinBudget(sentences: List<String>, query: String?): List<String> {
         if (sentences.isEmpty()) return emptyList()
-        val scored = TextRank.score(sentences).sortedByDescending { it.score }
+        val scored = TextRank.score(sentences, query).sortedByDescending { it.score }
         val chosen = mutableListOf<TextRank.ScoredSentence>()
         var tokens = 0
         for (sentence in scored) {
@@ -204,21 +223,25 @@ internal class PrivatePipeline(
         )
     }
 
-    private fun summaryPrompt(ranked: List<String>): String = """
-        You summarize web text for a voice assistant.
-        Use ONLY the text between <text> and </text>. If the text lacks the answer, say so.
-        Do not add facts. Keep it short.
-
-        <text>
-        ${ranked.joinToString("\n")}
-        </text>
-
-        Reply in EXACTLY this format:
-        SUMMARY: <2 to 3 plain sentences, readable aloud>
-        KEY POINTS:
-        - <most important first>
-        - <3 to 5 points, each under 20 words>
-    """.trimIndent()
+    private fun summaryPrompt(ranked: List<String>, query: String?): String = buildString {
+        appendLine("You summarize web search evidence for a voice assistant.")
+        if (!query.isNullOrBlank()) {
+            appendLine("User question: $query")
+            appendLine("Answer the user's exact question directly first using concrete numbers, dates, or facts from <text>. Ignore generic background advice or filler.")
+        }
+        appendLine("Use ONLY the text between <text> and </text>. If the text lacks the exact answer, say so briefly.")
+        appendLine("Do not add facts. Keep it concise.")
+        appendLine()
+        appendLine("<text>")
+        appendLine(ranked.joinToString("\n"))
+        appendLine("</text>")
+        appendLine()
+        appendLine("Reply in EXACTLY this format:")
+        appendLine("SUMMARY: <2 to 3 plain sentences directly answering the question, readable aloud>")
+        appendLine("KEY POINTS:")
+        appendLine("- <most important concrete fact first>")
+        append("- <3 to 5 points, each under 20 words>")
+    }
 
     private object SilentTts : TtsEngine {
         override suspend fun speak(text: String) = Unit

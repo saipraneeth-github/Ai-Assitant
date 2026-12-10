@@ -8,6 +8,7 @@ import com.example.myassistant.core.PendingAction
 import com.example.myassistant.core.Skill
 import com.example.myassistant.core.SkillContext
 import com.example.myassistant.core.Utterance
+import com.example.myassistant.core.YesNo
 import com.example.myassistant.nlu.IntentProposal
 import com.example.myassistant.nlu.ReminderClock
 import com.example.myassistant.nlu.ReminderParser
@@ -96,6 +97,12 @@ internal class LocalIntentFallback(
         } else {
             request
         }
+        // Fast architectural pre-gate: avoid burning an entire 2B LLM tool-classification pass
+        // on general knowledge, live-web, creative, or conversational replies that have no local-tool signal.
+        if (promptInputOverride == null && !isFollowUpRevision) {
+            val hasKeywordMatch = registry.hasKeywordMatch(effectiveRequest)
+            if (shouldSkipToolClassification(request, hasKeywordMatch)) return null
+        }
         val verifyUtterance = if (isFollowUpRevision && lastToolRequest != null) {
             Utterance("$lastToolRequest ${utterance.raw}")
         } else {
@@ -119,7 +126,7 @@ internal class LocalIntentFallback(
             } ?: return null
             return { AssistantResponse(question, pending = object : PendingAction {
                 override suspend fun onReply(reply: Utterance): AssistantResponse {
-                    if (com.example.myassistant.core.YesNo.isNo(reply.text)) return AssistantResponse("Cancelled.")
+                    if (YesNo.isNo(reply.text)) return AssistantResponse("Cancelled.")
                     val cleanCombined = "${utterance.raw} ${reply.raw}".trim()
                     val promptContext = "Request: ${utterance.raw}\nClarifying question asked: $question\nUser reply: ${reply.raw}"
                     return interpret(ctx, Utterance(cleanCombined), false, promptInputOverride = promptContext)
@@ -129,7 +136,7 @@ internal class LocalIntentFallback(
         }
         var matchedIntent: String? = null
         val action = try {
-            withTimeoutOrNull(if (llm.isLoaded) 45_000L else 120_000L) {
+            withTimeoutOrNull(if (llm.isLoaded) 20_000L else 60_000L) {
                 refinement.prepare(prompt) { proposal ->
                     val prepared = prepareQuestion(proposal)
                         ?: registry.prepare(proposal, ctx, verifyUtterance, normalize(verifyUtterance.raw), allowed)
@@ -257,18 +264,35 @@ internal class LocalIntentFallback(
 
     private fun JSONObject.slot(key: String): String? = (opt(key) as? String)?.trim()
 
-    private companion object {
+    companion object {
         // Keep "don't let me forget" allowed while still blocking "don't set..." / "cancel..."
-        val revisionHint = Regex("""\b(?:instead|actually|make it|change (?:it|that)|move (?:it|that)|update (?:it|that)|no,?\s+make)\b""", RegexOption.IGNORE_CASE)
-        val cancelled = Regex("""^(?:please )?(?:no|never|cancel|don't (?:set|start|remind|send|call|text)|dont (?:set|start|remind|send|call|text)|do not (?:set|start|remind|send|call|text))\b""")
-        val negativeTimerWords = Regex("""\b(?:not|don't|dont|never|cancel|stop|instead)\b""")
-        val simpleGreeting = Regex(
+        private val revisionHint = Regex("""\b(?:instead|actually|make it|change (?:it|that)|move (?:it|that)|update (?:it|that)|no,?\s+make)\b""", RegexOption.IGNORE_CASE)
+        private val cancelled = Regex("""^(?:please )?(?:no|never|cancel|don't (?:set|start|remind|send|call|text)|dont (?:set|start|remind|send|call|text)|do not (?:set|start|remind|send|call|text))\b""")
+        private val negativeTimerWords = Regex("""\b(?:not|don't|dont|never|cancel|stop|instead)\b""")
+        private val simpleGreeting = Regex(
             """^(?:hi|hello|hellow|hey|heyy|yo|good morning|good afternoon|good evening)(?:\s+(?:there|jarvis|jarivs|myassistant|my assistant|assistant|echo|buddy|bro|friend))?(?:\s+how are you(?:\s+doing)?)?$""",
         )
-        const val politeLead = """^(?:(?:please|hey|can you|could you|would you|will you|help me|i need you to)\s+)*"""
-        val timerRequest = Regex("""(?:${politeLead}(?:give me|set|start|count down|timer|wake me in)|(?:in \d+|for \d+).*\b(?:minutes?|seconds?|hours?)\b)""")
-        val reminderRequest = Regex("""(?:${politeLead}(?:remind|nudge) me\b|\b(?:don't let me forget|dont let me forget|make sure i|i need to)\b)""")
-        val calendarWords = Regex("""\b(?:today|tonight|tomorrow|next|every|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b""")
+        private const val politeLead = """^(?:(?:please|hey|can you|could you|would you|will you|help me|i need you to)\s+)*"""
+        private val timerRequest = Regex("""(?:${politeLead}(?:give me|set|start|count down|timer|wake me in)|(?:in \d+|for \d+).*\b(?:minutes?|seconds?|hours?)\b)""")
+        private val reminderRequest = Regex("""(?:${politeLead}(?:remind|nudge) me\b|\b(?:don't let me forget|dont let me forget|make sure i|i need to)\b)""")
+        private val calendarWords = Regex("""\b(?:today|tonight|tomorrow|next|every|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b""")
+
+        private val personalDeviceHint = Regex(
+            """\b(?:my\s+(?:reminders?|notes?|calendar|schedule|list|shopping|groceries|messages?|calls?|commute|alarm|timer|phone|battery|storage|notifications?|routine|places?)|whatsapp|sms|flashlight|torch|volume|brightness|bluetooth|wifi|wi-fi|dnd|do not disturb|navigate|directions?|play\s+music|open\s+app)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+        private val informationalOrCreative = Regex(
+            """^(?:(?:please|can you|could you|would you)\s+)*(?:what\s+(?:is|are|was|were|happened|does|do)|who\s+(?:is|was|are|were)|why\s+(?:is|are|does|do|did)|how\s+(?:does|do|did|is|are|to|much|many)|when\s+(?:is|was|did)|where\s+(?:is|are)|which\s+(?:is|are)|explain|define|compare|describe|summarize|translate|brief\s+me|tell\s+me\s+about|write\s+(?:a|an|me)|compose|draft|imagine|brainstorm|give\s+(?:me\s+)?(?:an?\s+)?(?:analogy|example|summary|overview)|make\s+it\s+(?:shorter|longer|simpler)|check\s+(?:for\s+)?(?:the\s+)?(?:price|rate|cost|news|score|status|update|weather))\b""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        internal fun shouldSkipToolClassification(request: String, hasKeywordMatch: Boolean): Boolean {
+            if (YesNo.isStandaloneReply(request)) return true
+            if (hasKeywordMatch) return false
+            if (personalDeviceHint.containsMatchIn(request)) return false
+            if (KnowledgeNeed.detect(request) != KnowledgeNeed.LOCAL) return true
+            return informationalOrCreative.containsMatchIn(request)
+        }
     }
 }
 

@@ -27,7 +27,7 @@ class SemanticIntentBridge(
     private val workingMemory: WorkingMemory = WorkingMemory(),
     private val prototypes: List<IntentPrototype> = IntentExemplars.all,
     private val autoThreshold: Float = 0.72f,
-    private val confirmThreshold: Float = 0.52f,
+    private val confirmThreshold: Float = 0.60f,
     private val minMargin: Float = 0.08f,
     private val scorer: SemanticScorer? = null,
     private val embeddingEngine: SemanticEmbeddingEngine? = null,
@@ -237,7 +237,7 @@ class SemanticIntentBridge(
         val nonWord = Regex("""[^a-z0-9'\s]""")
         val whitespace = Regex("""\s+""")
         val openEndedQuestion = Regex(
-            """^(?:explain|define|compare|write|compose|draft|summarize|what are the|who is|who was|why does|why is|how does|tell me about)\b""",
+            """^(?:(?:please|can you|could you|would you)\s+)*(?:explain|define|compare|write|compose|draft|summarize|translate|brief\s+me|what\s+(?:is|are|was|were|happened)|who\s+(?:is|was)|why\s+(?:does|is|do)|how\s+(?:does|do|to|much|many)|tell\s+me\s+about|check\s+(?:for\s+)?(?:the\s+)?(?:price|rate|news|cost|score))\b""",
             RegexOption.IGNORE_CASE,
         )
         val stopWords = setOf(

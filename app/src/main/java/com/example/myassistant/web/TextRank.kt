@@ -5,17 +5,11 @@ import kotlin.math.ln
 import kotlin.math.sqrt
 
 /**
- * Extractive summarizer (T-054): TextRank over a sentence-similarity graph.
+ * Extractive summarizer (T-054): TextRank over a sentence-similarity graph, with optional
+ * query-relevance boosting so factual answers (prices, dates, scores, headlines) beat
+ * generic SEO boilerplate paragraphs.
  *
- * Pipeline: [SentenceSplitter] → TF-IDF-weighted word vectors → cosine similarity graph →
- * PageRank (damping 0.85, at most 30 iterations, stop at max delta < 1e-6) → small multiplicative
- * boosts for position (first three sentences), digits, and capitalized entities.
- *
- * Deterministic: no randomness, index-ordered accumulation, stable sorts — the same input always
- * yields the same output. [topSentences] returns the winners in original document order;
- * [score] exposes the per-sentence scores for ranking/debugging.
- *
- * Pure Kotlin — no LLM, no dependencies. T-055 feeds the result (≤ ~800 tokens) to the LLM.
+ * Pure Kotlin — no LLM, no dependencies.
  */
 object TextRank {
 
@@ -28,6 +22,8 @@ object TextRank {
 
     private val WORD = Regex("[\\p{L}\\p{N}]+")
     private val WHITESPACE = Regex("\\s+")
+    private val NUMERIC_DATA = Regex("""(?:[₹$€£¥]\s*\d|\d[\d,.]*\s*(?:%|rs\.?|inr|usd|eur|gbp|gram|gm|kg|km|°c|°f|am|pm)\b)""", RegexOption.IGNORE_CASE)
+    private val NUMERIC_QUERY = Regex("""\b(?:price|prices|rate|rates|cost|how much|how many|score|scores|weather|temperature|exchange|total|percent|percentage|stats?|today|current|latest|date|time|when)\b""", RegexOption.IGNORE_CASE)
 
     private val STOPWORDS = setOf(
         "a", "an", "the", "is", "are", "was", "were", "be", "been", "being", "am",
@@ -49,10 +45,10 @@ object TextRank {
     fun topSentences(text: String, topN: Int): List<String> = topSentences(SentenceSplitter.split(text), topN)
 
     /** Overload for pre-split sentences (T-055 already has them). */
-    fun topSentences(sentences: List<String>, topN: Int): List<String> {
+    fun topSentences(sentences: List<String>, topN: Int, query: String? = null): List<String> {
         if (sentences.isEmpty() || topN <= 0) return emptyList()
         if (sentences.size <= topN) return sentences.toList()
-        return score(sentences)
+        return score(sentences, query)
             .sortedByDescending { it.score } // stable: ties keep document order
             .take(topN)
             .sortedBy { it.index }
@@ -60,7 +56,10 @@ object TextRank {
     }
 
     /** Per-sentence scores, index-aligned with [sentences]. Deterministic. */
-    fun score(sentences: List<String>): List<ScoredSentence> {
+    fun score(sentences: List<String>): List<ScoredSentence> = score(sentences, query = null)
+
+    /** Query-aware per-sentence scores, index-aligned with [sentences]. Deterministic. */
+    fun score(sentences: List<String>, query: String?): List<ScoredSentence> {
         val n = sentences.size
         if (n == 0) return emptyList()
 
@@ -110,8 +109,19 @@ object TextRank {
             if (delta < EPSILON) break
         }
 
+        val queryTerms = query?.takeIf { it.isNotBlank() }?.let { tokenize(it).toSet() }.orEmpty()
+        val wantsNumeric = query != null && NUMERIC_QUERY.containsMatchIn(query)
+
         return sentences.mapIndexed { i, text ->
-            ScoredSentence(i, text, scores[i] * boost(sentences[i], i))
+            val queryBoost = if (queryTerms.isEmpty()) {
+                1.0
+            } else {
+                val matched = tokens[i].toSet().count { it in queryTerms }
+                val ratio = matched.toDouble() / queryTerms.size.toDouble()
+                val numericBoost = if (wantsNumeric && NUMERIC_DATA.containsMatchIn(text)) 1.65 else 1.0
+                (1.0 + 2.0 * ratio + 0.35 * matched) * numericBoost
+            }
+            ScoredSentence(i, text, scores[i] * boost(sentences[i], i) * queryBoost)
         }
     }
 

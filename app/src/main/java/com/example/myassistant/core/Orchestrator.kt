@@ -208,6 +208,7 @@ class Orchestrator(
             clearPending()
             return
         }
+        val wasLive = _liveVoiceActive.value
         hideApproval()
         val previous = job
         previous?.cancel()
@@ -216,14 +217,26 @@ class Orchestrator(
             tts.stop()
         }
         job = scope.launch {
+            var keepLive = false
             try {
                 previous?.join()
-                if (confirmationExpired()) clearPending()
-                else respond(reply, voice = false)
+                if (confirmationExpired()) {
+                    clearPending()
+                } else if (wasLive) {
+                    _liveVoiceActive.value = true
+                    keepLive = respond(reply, voice = true, keepOpen = true, liveMode = true)
+                    if (keepLive) runConversation(liveMode = true)
+                } else {
+                    respond(reply, voice = false)
+                }
             } finally {
-                _streamingResponse.value = ""
-                _state.value = AssistantState.IDLE
-                onVoicePhase(VoicePhase.IDLE_WAKEWORD)
+                if (!keepLive) {
+                    _liveVoiceActive.value = false
+                    _bargeInTriggered.value = false
+                    _streamingResponse.value = ""
+                    _state.value = AssistantState.IDLE
+                    onVoicePhase(VoicePhase.IDLE_WAKEWORD)
+                }
             }
         }
     }
@@ -497,6 +510,8 @@ class Orchestrator(
         coroutineScope {
             val ttsJob = launch { tts.speakForLive(text) }
             val monitorJob = launch {
+                // Allow TTS playback to start cleanly on loudspeaker before opening AEC barge-in capture.
+                delay(450L)
                 val interrupted = monitor { level -> _voiceLevel.value = level }
                 if (interrupted && ttsJob.isActive) {
                     _bargeInTriggered.value = true

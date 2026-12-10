@@ -93,7 +93,7 @@ class AndroidTtsEngine(
                 preferences.voiceId,
                 preferences.rate,
                 allowDefaultLocale = true,
-                audioUsage = AudioAttributes.USAGE_VOICE_COMMUNICATION,
+                audioUsage = AudioAttributes.USAGE_ASSISTANT,
             ),
         )
     }

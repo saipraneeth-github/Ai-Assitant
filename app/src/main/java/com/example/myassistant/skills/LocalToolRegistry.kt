@@ -74,6 +74,14 @@ internal class LocalToolRegistry(
         require(byName.size == tools.size) { "Tool names must be unique" }
     }
 
+    suspend fun hasKeywordMatch(request: String): Boolean {
+        val words = request.split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }.toSet()
+        if (words.isEmpty()) return false
+        return byName.values.any { tool ->
+            effective(tool) != ToolPermission.DISABLED && tool.keywords.any(words::contains)
+        }
+    }
+
     suspend fun select(request: String): List<LocalTool<*>> {
         val words = request.split(Regex("[^\\p{L}\\p{N}]+")).toSet()
         val enabled = byName.values.filter { effective(it) != ToolPermission.DISABLED }
