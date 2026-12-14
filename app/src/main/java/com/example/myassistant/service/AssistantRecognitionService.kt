@@ -3,6 +3,8 @@ package com.example.myassistant.service
 import android.content.Intent
 import android.os.Bundle
 import android.os.RemoteException
+import android.os.SystemClock
+import android.util.Log
 import android.speech.RecognitionService
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -27,6 +29,7 @@ import kotlinx.coroutines.launch
 class AssistantRecognitionService : RecognitionService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var activeJob: Job? = null
+    private var readyForActiveTurn = false
 
     override fun onStartListening(intent: Intent, listener: Callback) {
         if (activeJob?.isActive == true) {
@@ -38,17 +41,23 @@ class AssistantRecognitionService : RecognitionService() {
         val preferOffline = intent.getBooleanExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
         val wantsPartials = intent.getBooleanExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
 
+        readyForActiveTurn = false
+        val requestedAt = SystemClock.elapsedRealtime()
         activeJob = scope.launch {
             try {
-                runCatching { listener.readyForSpeech(Bundle()) }
                 val turn = engine.listenWithConfig(
                     request = SpeechRequest(
                         mode = AsrMode.CODEMIX,
                         languageCode = lang,
                         preferOffline = preferOffline,
                     ),
+                    onMicReady = {
+                        readyForActiveTurn = true
+                        Log.i("AssistantRecognition", "mic_ready_ms=" + (SystemClock.elapsedRealtime() - requestedAt) + " tier=" + engine.activeTier.value)
+                        runCatching { listener.readyForSpeech(Bundle()) }
+                    },
                     onPartial = { partial ->
-                        if (wantsPartials && partial.isNotBlank()) {
+                        if (readyForActiveTurn && wantsPartials && partial.isNotBlank()) {
                             val b = Bundle().apply {
                                 putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf(partial))
                             }
@@ -56,7 +65,7 @@ class AssistantRecognitionService : RecognitionService() {
                         }
                     },
                     onRmsChanged = { level ->
-                        runCatching { listener.rmsChanged(level * 12f - 2f) }
+                        if (readyForActiveTurn) runCatching { listener.rmsChanged(level * 12f - 2f) }
                     },
                 )
                 when (val res = turn.sttResult) {
@@ -90,8 +99,13 @@ class AssistantRecognitionService : RecognitionService() {
     }
 
     override fun onStopListening(listener: Callback) {
-        if (activeJob?.isActive == true) {
+        if (activeJob?.isActive != true) return
+        if (readyForActiveTurn) {
             (application as? MyAssistantApp)?.container?.stt?.finishListening()
+        } else {
+            // Before ready we may still be queued behind a different mic owner.
+            activeJob?.cancel()
+            runCatching { listener.error(SpeechRecognizer.ERROR_NO_MATCH) }
         }
     }
 

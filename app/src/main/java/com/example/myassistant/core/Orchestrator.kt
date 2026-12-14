@@ -3,7 +3,10 @@ package com.example.myassistant.core
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -11,6 +14,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
@@ -20,6 +24,9 @@ enum class AssistantState { IDLE, LISTENING, THINKING, SPEAKING }
 data class ApprovalPrompt(val id: Long, val preview: String, private val deadline: TimeMark) {
     val remainingMs: Long get() = (-deadline.elapsedNow()).inWholeMilliseconds.coerceAtLeast(0)
 }
+
+/** Latest eligible spoken turn. Kept in memory; it is not a stored chat edit. */
+data class TranscriptCorrection internal constructor(val id: Long, val text: String)
 
 sealed interface AssistantEvent {
     data class Heard(val text: String) : AssistantEvent
@@ -37,7 +44,9 @@ class Orchestrator(
     private val clock: TimeSource = TimeSource.Monotonic,
     private val continuousVoice: suspend () -> Boolean = { false },
     private val userDisplayName: suspend () -> String = { "" },
-    private val bargeInMonitor: (suspend ((Float) -> Unit) -> Boolean)? = null,
+    private val bargeInMonitor: (suspend ((Float) -> Unit, suspend () -> Boolean) -> ShortArray?)? = null,
+    private val decodeInterruption: (suspend (ShortArray) -> SttResult?)? = null,
+    private val allowOverlappingLiveCapture: suspend () -> Boolean = { true },
 ) {
     private val _state = MutableStateFlow(AssistantState.IDLE)
     val state: StateFlow<AssistantState> = _state
@@ -46,6 +55,8 @@ class Orchestrator(
     val approval: StateFlow<ApprovalPrompt?> = _approval
     private val _liveTranscript = MutableStateFlow("")
     val liveTranscript: StateFlow<String> = _liveTranscript
+    private val _captureStage = MutableStateFlow(CaptureStage.PREPARING)
+    internal val captureStage: StateFlow<CaptureStage> = _captureStage
     private val _voiceLevel = MutableStateFlow(0f)
     val voiceLevel: StateFlow<Float> = _voiceLevel
     private val _streamingResponse = MutableStateFlow("")
@@ -54,6 +65,10 @@ class Orchestrator(
     val liveVoiceActive: StateFlow<Boolean> = _liveVoiceActive
     private val _bargeInTriggered = MutableStateFlow(false)
     val bargeInTriggered: StateFlow<Boolean> = _bargeInTriggered
+
+    private val _transcriptCorrection = MutableStateFlow<TranscriptCorrection?>(null)
+    val transcriptCorrection: StateFlow<TranscriptCorrection?> = _transcriptCorrection
+    private var nextTranscriptCorrectionId = 0L
 
     private val _events = MutableSharedFlow<AssistantEvent>(extraBufferCapacity = 32)
     val events: SharedFlow<AssistantEvent> = _events
@@ -65,6 +80,9 @@ class Orchestrator(
     private var approvalExpiry: Job? = null
     private var nextApprovalId = 0L
     private var permissionAction: PermissionAction? = null
+    private data class MicRequest(val owner: Job, val started: TimeMark, val live: Boolean)
+    private var micRequest: MicRequest? = null
+    private var interruptedSpeech: ShortArray? = null
 
     private data class PermissionAction(
         val permission: String,
@@ -78,16 +96,21 @@ class Orchestrator(
 
     /** Trigger button: starts a turn, or cancels if one is already running. */
     fun onTrigger() {
-        permissionAction = null
         val previous = job
+        if (reportVoiceCleanupInProgress(previous)) return
+        permissionAction = null
         if (previous?.isActive == true) {
             cancel()
         } else {
-            job = scope.launch {
-                previous?.join()
-                runConversation()
-            }
+            job = scope.launch { runConversation() }
         }
+    }
+
+    /** Do not silently queue a microphone start behind a cancelled native decode. */
+    private fun reportVoiceCleanupInProgress(previous: Job?): Boolean {
+        if (previous == null || !previous.isCancelled || previous.isCompleted) return false
+        _events.tryEmit(AssistantEvent.Responded(AssistantResponse(Spoken.BUSY)))
+        return true
     }
 
     internal fun onWakeWord(): Job? {
@@ -128,8 +151,9 @@ class Orchestrator(
 
     /** Starts full-duplex Live Voice mode with continuous listening and TTS barge-in. */
     fun startLiveVoice() {
-        permissionAction = null
         val previous = job
+        if (reportVoiceCleanupInProgress(previous)) return
+        permissionAction = null
         if (previous?.isActive == true) {
             previous.cancel()
             stt.cancel()
@@ -143,15 +167,44 @@ class Orchestrator(
 
     /** Ends full-duplex Live Voice mode immediately. */
     fun stopLiveVoice() {
-        cancel()
+        cancelVoice(preserveCorrection = true)
     }
+
+    /** Explicitly pausing Live Voice is the only edit path that stops an active mic turn. */
+    fun beginTranscriptCorrection(id: Long): TranscriptCorrection? {
+        val offered = currentCorrection(id) ?: return null
+        if (_liveVoiceActive.value) {
+            if (_state.value == AssistantState.THINKING) return null
+            cancelVoice(preserveCorrection = true)
+        } else if (_state.value != AssistantState.IDLE) return null
+        return offered
+    }
+
+    /** Runs a new request, never a correction to history, pending approval, or permission. */
+    fun submitTranscriptCorrection(id: Long, text: String): Boolean {
+        if (text.isBlank() || _state.value != AssistantState.IDLE || _liveVoiceActive.value || job?.isActive == true ||
+            currentCorrection(id) == null
+        ) return false
+        _transcriptCorrection.value = null
+        onText(text)
+        return true
+    }
+
+    private fun currentCorrection(id: Long): TranscriptCorrection? =
+        _transcriptCorrection.value?.takeIf {
+            it.id == id && pending == null && _approval.value == null && permissionAction == null
+        }
 
     /** Ends listening early and submits whatever speech was captured so far. */
     fun onFinishSpeaking() {
         if (_state.value == AssistantState.LISTENING) stt.finishListening()
     }
 
-    fun cancel() {
+    fun cancel() = cancelVoice()
+
+    private fun cancelVoice(preserveCorrection: Boolean = false) {
+        micRequest = null
+        if (!preserveCorrection) _transcriptCorrection.value = null
         job?.cancel()
         stt.cancel()
         tts.stop()
@@ -167,6 +220,7 @@ class Orchestrator(
 
     fun onText(text: String) {
         if (text.isBlank()) return
+        _transcriptCorrection.value = null
         _approval.value?.let {
             submitConfirmation(it.id, text)
             return
@@ -244,7 +298,22 @@ class Orchestrator(
     fun onPermissionResult(permission: String, granted: Boolean) {
         val action = permissionAction?.takeIf { it.permission == permission }
         if (action == null) {
-            if (granted && permission == "android.permission.RECORD_AUDIO") onTrigger()
+            if (permission != MIC_PERMISSION) return
+            val request = micRequest ?: return
+            micRequest = null
+            // An Android dialog can outlive its chat, or close while the rationale is still spoken.
+            if (!granted || request.owner !== job || request.owner.isCancelled ||
+                request.started.elapsedNow() >= 45.seconds) return
+            if (request.owner.isActive) {
+                request.owner.cancel()
+                tts.stop()
+            }
+            job = scope.launch {
+                request.owner.join()
+                if (request.started.elapsedNow() < 45.seconds) {
+                    runConversation(liveMode = request.live, resumedAfterGrant = true)
+                }
+            }
             return
         }
         permissionAction = null
@@ -287,6 +356,7 @@ class Orchestrator(
         greeting: String? = null,
         wakeTriggered: Boolean = false,
         liveMode: Boolean = false,
+        resumedAfterGrant: Boolean = false,
     ) {
         if (liveMode) {
             _liveVoiceActive.value = true
@@ -306,24 +376,48 @@ class Orchestrator(
             var retriedWakeCommand = false
             val keepListening = liveMode || continuousVoice()
             while (again) {
+                val isApprovalTurn = pending is Confirm
                 if (confirmationExpired()) clearPending()
-                if (completedTurns > 0) delay(if (_bargeInTriggered.value) 60L else 200L)
+                if (isApprovalTurn) interruptedSpeech?.fill(0)
+                val interruption = interruptedSpeech.takeUnless { isApprovalTurn }
+                interruptedSpeech = null
+                if (completedTurns > 0 && interruption == null && !_bargeInTriggered.value) delay(200L)
                 _bargeInTriggered.value = false
                 onVoicePhase(VoicePhase.LISTENING_STT)
                 val isConfirming = pending is Confirm
                 val afterWake = wakeCommand && !isConfirming
                 wakeCommand = false
+                var needsAudioRelease = false
                 val result = try {
-                    // Keep the wake microphone route so capture can start as soon as "Listening" ends.
-                    if (!afterWake) audio?.prepare()
+                    _captureStage.value = CaptureStage.PREPARING
                     _state.value = AssistantState.LISTENING
-                    when {
-                        isConfirming -> stt.listenForConfirmation()
-                        afterWake -> withContext(WakeCommandCapture) { listenWithTranscript() }
-                        else -> listenWithTranscript()
+                    // Interruption is already recorded. Only prepare another microphone session if
+                    // a continuous recording could not be decoded (e.g., no local ASR pack).
+                    val captured = interruption?.let {
+                        try {
+                            decodeInterruption?.invoke(it)
+                        } finally {
+                            it.fill(0)
+                        }
+                    }
+                    if (captured is SttResult.Text) {
+                        captured
+                    } else {
+                        if (!afterWake) {
+                            needsAudioRelease = true
+                            audio?.prepare()
+                        }
+                        withContext(CaptureCue { _captureStage.value = it }) {
+                            when {
+                                isConfirming -> stt.listenForConfirmation()
+                                afterWake -> withContext(WakeCommandCapture) { listenWithTranscript() }
+                                liveMode -> withContext(LiveVoiceCapture) { listenWithTranscript() }
+                                else -> listenWithTranscript()
+                            }
+                        }
                     }
                 } finally {
-                    if (!afterWake) audio?.release()
+                    if (needsAudioRelease) audio?.release()
                 }
                 if (isConfirming && confirmationExpired()) {
                     clearPending()
@@ -374,7 +468,11 @@ class Orchestrator(
                             break
                         }
                         if (result.reason == SttFailure.NO_PERMISSION) {
-                            _events.emit(AssistantEvent.PermissionNeeded("android.permission.RECORD_AUDIO"))
+                            _transcriptCorrection.value = null
+                            if (!resumedAfterGrant || completedTurns > 0) {
+                                micRequest = MicRequest(currentCoroutineContext().job, clock.markNow(), liveMode)
+                                _events.emit(AssistantEvent.PermissionNeeded(MIC_PERMISSION))
+                            }
                         }
                         speakPrompt(failureMessage(result.reason))
                         clearPending()
@@ -382,14 +480,17 @@ class Orchestrator(
                     }
                     is SttResult.Text -> {
                         retriedPending = false
-                        consecutiveLiveTimeouts = 0
                         if (isNonSpeechNoise(result.text, confirming = isConfirming)) {
-                            if (liveMode) continue
+                            if (liveMode && consecutiveLiveTimeouts < 1) {
+                                consecutiveLiveTimeouts++
+                                continue
+                            }
                             // Ignore wind/music STT hallucination tags like (Music), (whistling), (crickets chirping)
                             // and exit voice mode quietly so background noise never traps the user in a loop.
                             again = false
                             break
                         }
+                        consecutiveLiveTimeouts = 0
                         val normalizedEnd = Utterance(result.text).text
                         if (keepListening && (completedTurns > 0 || liveMode) && pending == null &&
                             normalizedEnd in voiceStopPhrases
@@ -397,7 +498,7 @@ class Orchestrator(
                             speakPrompt("Okay.")
                             again = false
                         } else {
-                            again = respond(result.text, voice = true, keepOpen = keepListening, liveMode = liveMode)
+                            again = respond(result.text, voice = true, keepOpen = keepListening, liveMode = liveMode, fromMic = true)
                             completedTurns++
                         }
                     }
@@ -405,6 +506,7 @@ class Orchestrator(
             }
         } catch (e: PermissionNeeded) {
             clearPending()
+            _transcriptCorrection.value = null
             _events.emit(AssistantEvent.PermissionNeeded(e.permission))
             speak(Spoken.needPermission("use your Bluetooth headset"))
         } finally {
@@ -412,6 +514,8 @@ class Orchestrator(
             _streamingResponse.value = ""
             _liveVoiceActive.value = false
             _bargeInTriggered.value = false
+            interruptedSpeech?.fill(0)
+            interruptedSpeech = null
             _state.value = AssistantState.IDLE
             onVoicePhase(VoicePhase.IDLE_WAKEWORD)
         }
@@ -436,7 +540,9 @@ class Orchestrator(
         voice: Boolean,
         keepOpen: Boolean = false,
         liveMode: Boolean = false,
+        fromMic: Boolean = false,
     ): Boolean {
+        _transcriptCorrection.value = null
         val utterance = Utterance(text)
         val expired = confirmationExpired()
         val toResume = pending.takeUnless { expired }
@@ -453,6 +559,11 @@ class Orchestrator(
         }
         val unclear = toResume is Confirm && !YesNo.isYes(utterance.text) && !YesNo.isNo(utterance.text)
         publishResponse(response, previousConfirmation.takeIf { unclear })
+        if (fromMic && toResume == null && !expired && response.pending == null &&
+            response.needsPermission == null
+        ) {
+            _transcriptCorrection.value = TranscriptCorrection(++nextTranscriptCorrectionId, text)
+        }
         if (voice && response.spoken.isNotBlank()) speak(response.spoken, allowBargeIn = liveMode)
         val stayOpen = voice && keepOpen && !shouldYieldMicAfterResponse(response)
         return (pending != null || stayOpen) && response.needsPermission == null
@@ -463,6 +574,7 @@ class Orchestrator(
         if (pending is Confirm) showApproval(existingApproval ?: Confirmation(response.display, clock.markNow()))
         _events.emit(AssistantEvent.Responded(response))
         response.needsPermission?.let { permission ->
+            _transcriptCorrection.value = null
             permissionAction = response.afterPermissionGranted?.let { PermissionAction(permission, clock.markNow(), it) }
             _events.emit(AssistantEvent.PermissionNeeded(permission))
         }
@@ -503,24 +615,30 @@ class Orchestrator(
         _state.value = AssistantState.SPEAKING
         onVoicePhase(VoicePhase.SPEAKING)
         val monitor = bargeInMonitor
-        if (!allowBargeIn || monitor == null) {
+        // Never recognize an approval from audio that overlaps a spoken approval prompt.
+        // Keep the existing post-prompt hands-free confirmation and on-screen buttons.
+        if (!allowBargeIn || pending is Confirm || monitor == null || decodeInterruption == null ||
+            !allowOverlappingLiveCapture()
+        ) {
             tts.speak(text)
             return
         }
         coroutineScope {
+            val accepted = AtomicBoolean(false)
             val ttsJob = launch { tts.speakForLive(text) }
-            val monitorJob = launch {
-                // Allow TTS playback to start cleanly on loudspeaker before opening AEC barge-in capture.
-                delay(450L)
-                val interrupted = monitor { level -> _voiceLevel.value = level }
-                if (interrupted && ttsJob.isActive) {
+            val monitorJob = async {
+                monitor({ level -> _voiceLevel.value = level }) onInterrupt@{
+                    if (!ttsJob.isActive) return@onInterrupt false
+                    accepted.set(true)
                     _bargeInTriggered.value = true
                     tts.stop()
                     ttsJob.cancel()
+                    true
                 }
             }
             try {
                 ttsJob.join()
+                if (accepted.get()) interruptedSpeech = monitorJob.await()
             } finally {
                 monitorJob.cancel()
                 withContext(NonCancellable) { monitorJob.join() }
@@ -539,6 +657,7 @@ class Orchestrator(
     }
 
     companion object {
+        private const val MIC_PERMISSION = "android.permission.RECORD_AUDIO"
         val retryableSpeechFailures = setOf(SttFailure.NO_MATCH, SttFailure.TIMEOUT, SttFailure.BUSY, SttFailure.OTHER)
         private val nonSpeechTagRegex = Regex("""^(?:\([^)]{1,40}\)|\[[^\]]{1,40}\]|\*[^*]{1,40}\*|<[^>]{1,40}>|[♪♫\s.,!?-]+)+$""")
 

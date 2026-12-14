@@ -9,7 +9,11 @@ data class NoteCommand(val op: Op, val text: String = "") {
 object NoteParser {
     private val readPattern = Regex("""^(?:(read|show|list)\s+(my\s+)?notes?|what\s+was\s+my\s+last\s+note)$""")
     private val deleteLastPattern = Regex("""^delete\s+(my\s+)?last\s+note$""")
-    private val addPattern = Regex("""^(note|take a note|make a note|write a note|save a note|jot down|write down)\s+(.+)$""")
+    // Match the command case-insensitively without modifying the captured note body.
+    private val addPattern = Regex(
+        """^(note|(?:take|make|write|save)\s+a\s+note|jot\s+down|write\s+down)(?:[,:]\s*|\s+)(.+)$""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
+    )
 
     fun parse(text: String): NoteCommand? {
         val t = text.trim()

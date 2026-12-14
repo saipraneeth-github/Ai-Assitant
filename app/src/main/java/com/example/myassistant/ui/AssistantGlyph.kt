@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.unit.dp
 
 internal enum class AssistantIcon {
+    MORE,
     MIC,
     STOP,
     SEND,
@@ -52,6 +53,9 @@ internal fun AssistantGlyph(
         scale(size.width / 24f, size.height / 24f, Offset.Zero) {
             val stroke = Stroke(1.8f, cap = StrokeCap.Round, join = StrokeJoin.Round)
             when (icon) {
+                AssistantIcon.MORE -> {
+                    for (x in 5..19 step 7) drawCircle(color, 1.8f, Offset(x.toFloat(), 12f))
+                }
                 AssistantIcon.MIC -> {
                     drawRoundRect(color, Offset(9f, 2f), Size(6f, 12.5f), CornerRadius(3f), style = stroke)
                     drawArc(color, 0f, 180f, false, Offset(5f, 5f), Size(14f, 13.5f), style = stroke)

@@ -7,6 +7,10 @@
 
 ## 1. Goals and Non-Goals
 
+**Personal-use acceptance (2026-12-12).** Jarvis is a personal assistant first. The owner's iQOO 12 (I2220, observed Android 16/API 36) is the acceptance device; other handsets are best effort. The distribution goal is tunable source on GitHub, not Play Store distribution or a public APK. Before sharing source, verify a clean setup, keep iQOO tuning separate from portable defaults, and exclude keys, recordings, personal settings and local data.
+
+**Current non-mic batch.** Reject one-off day/date or repeating schedules that the Clock handoff cannot represent; preserve approval and outcomes through custom routines; require grounded model suggestions for selected actions and private reads; keep notification readback to unlocked app counts; make passive memory an explicit opt-in. Use fake actions and data in the PC suite, then verify the changes together on the owner's phone. Leave the microphone pipeline and settings unchanged in this batch. See [the combined acceptance checklist](docs/android-personal-safety-batch.md).
+
 **Goals**
 - Voice in / voice out, push-to-talk first.
 - Everyday utilities: timers, alarms, reminders, notes, lists, SMS drafts, navigation, weather.
@@ -444,3 +448,24 @@ Manual script: the "Test" line under each phase.
 3. [ ] Clone and run the `sherpa-onnx` Android demos (ASR and TTS)
 4. [ ] Run Google AI Edge Gallery or the MediaPipe LLM sample, and record tokens/sec for a 1B and a 3B model
 5. [ ] Start P0 using the Master Prompt
+
+---
+
+## 17. Deferred integrations: research toolkit and voice references (2026-12-12)
+
+Status: first source implementation in place for Research, routine previews, and resumable workflows; handset acceptance pending. See [the first-slice acceptance checks](docs/android-preview-resume-research.md). Keep the Android microphone reliability work on its own track. Do not install a desktop CLI or switch the app's speech model based on this review.
+
+### Read-only Research tool (build approved; independent of mic work)
+
+- [Agent Reach](https://github.com/Panniantong/agent-reach) is an MIT-licensed Python CLI that selects tools per source and falls back when one is unavailable. Borrow the provider pattern and clear availability reporting, not its installer, browser sessions, account cookies, or all of its connectors.
+- [x] Add consent-gated, online-only Research over existing search APIs. The first slice lists public GitHub repositories, READMEs, issues and releases, and indexed Reddit threads; no page fetch, no browser fallback, no silent conversion from Offline.
+- [ ] Return source links and dates. Distinguish official project evidence, independent tests and firsthand reports. Say when there is no indexed result, a page cannot be read, or comments could not be checked. Treat retrieved text as evidence, never as permission to perform actions. Do not send audio, chat history, or private records as search context.
+- [ ] Before direct Reddit search or comment retrieval, verify [Reddit's approval policy](https://support.reddithelp.com/hc/en-us/articles/42728983564564-Responsible-Builder-Policy) and [Data API rules](https://support.reddithelp.com/hc/en-us/articles/16160319875092-Reddit-Data-API-Wiki); use approved authentication, limits and retention handling. Public indexed links are the first release scope. No account sign-in or posting is needed for it.
+- Acceptance: a fresh typed query such as "Find firsthand reports of Shruti on Android and show what was tested" returns relevant source links and accurately labels what was and was not verified. Test no results, duplicate results, inaccessible pages, blocked sources and offline operation. Confirm no regression in normal Web Q&A and that a research request cannot trigger device or account actions.
+
+### Voice findings to carry into the speech plan
+
+- [OpenUltron desktop source](https://github.com/codeWithNitish01/OpenUltron/blob/main/src/ultron/ultron_desktop.py#L425-L577) uses faster-whisper tiny.en for the wake check and base.en for the command by default, with English forced. Its short lead-in buffer and silence detection are useful test ideas; its [reply agent](https://github.com/codeWithNitish01/OpenUltron/blob/main/src/ultron/agents/ultron.py) handles text and does not improve recognition. Keep Jarvis's Android wake/capture/ASR/action separation, buffering and Silero VAD. Test soft starts and clipped endings rather than copying desktop thresholds or model hints.
+- [ ] Compare the exact [Shruti Telugu Android-format pack](https://github.com/udgamlabs/shruti/blob/main/onnx/docs/languages.md) (~54 MB) against Jarvis's existing IndicConformer with identical, fresh Telugu-English audio on the PC first. No hints or action dispatch. Score song and artist names, dates, explicit playback vetoes, and false speech on silence; include Telugu-only and English-only controls. Verify the pinned pack and runtime compatibility. The publisher reports better mixed-conversation but worse read-Telugu results for its native model; an independent live-mic result for the Android pack was not found. Retest acoustically on the phone only if the candidate earns it.
+- [ ] Keep [Sarvam Saaras v4](https://docs.sarvam.ai/api/api-guides-tutorials/speech-to-text/rest-api) as a separate opt-in online comparison. [Independent read-Telugu testing](https://github.com/shivanathd/sarvam-field-test) was promising but mixed-language number formatting hurt exact date matching; [another benchmark](https://github.com/Nemukai/logatra-benchmark) found v3 ahead on fresh Hindi/Hinglish, not Telugu-English. Start with synthetic files and no hints if authorized. Verify [workspace retention](https://docs.sarvam.ai/api/platform/data-retention) and [organization training consent](https://docs.sarvam.ai/api/platform/organisations-and-workspaces) before any real recordings.
+- Do not promote Parakeet or remove Moonshine, Whisper fallback packs, or other existing models based on these reviews. See [local microphone trial results](docs/microphone-capture-research.md).

@@ -1,6 +1,7 @@
 package com.example.myassistant.web
 
 import android.content.Context
+import com.example.myassistant.BuildConfig
 import java.net.Proxy
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
@@ -14,7 +15,7 @@ import okhttp3.Request
 /**
  * Free-for-life, SSRF-guarded public article fetcher for PrivatePipeline:
  * 1. Fast OkHttp + Readability4J static HTML extraction (0 cost, ~300ms).
- * 2. On-device Android WebView offscreen JS renderer for React/SPA pages (0 cost, unlimited).
+ * 2. Debug-only offscreen renderer for JavaScript pages. Release uses static extraction only.
  * 3. Optional Jina Reader (`https://r.jina.ai/<url>`) fallback — disabled by default so private or
  *    shared URLs never leave the device without explicit opt-in.
  */
@@ -34,7 +35,7 @@ internal class PrivatePageFetcher(
         .build()
 
     private val extractor = ReadabilityExtractor(publicClient, followRedirects = false)
-    private val webViewExtractor = context?.let { WebViewPageExtractor(it) }
+    private val webViewExtractor = context?.takeIf { BuildConfig.DEBUG }?.let { WebViewPageExtractor(it) }
 
     suspend fun fetch(url: String): Article? {
         if (!isSafePublicUrl(url)) return null
@@ -45,7 +46,7 @@ internal class PrivatePageFetcher(
             return staticArticle
         }
 
-        // Stage 2: On-device Android WebView JS renderer (handles SPAs at $0 forever).
+        // Stage 2: Debug-only renderer; WebView does not bind its connection to our validated DNS results.
         if (webViewExtractor != null) {
             val rendered = webViewExtractor.extract(url, timeoutMs = WEBVIEW_TIMEOUT_MS)
             if (rendered != null && looksReadable(rendered.text)) {

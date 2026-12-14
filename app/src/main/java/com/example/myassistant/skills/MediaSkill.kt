@@ -40,7 +40,13 @@ class MediaSkill(
         val command = MediaParser.parse(utterance.raw) ?: return null
         return Match(
             1.0f,
-            mapOf("action" to command.action.name, "query" to command.query, "app" to command.appName),
+            mapOf(
+                "action" to command.action.name,
+                "query" to command.query,
+                "app" to command.appName,
+                "searchOnly" to command.searchOnly.toString(),
+                "noPlayback" to command.noPlayback.toString(),
+            ),
         )
     }
 
@@ -50,6 +56,7 @@ class MediaSkill(
         return when (action) {
             MediaAction.PLAY -> {
                 val app = match.slots.getValue("app").ifBlank { preferredApp() }
+                if (OpenTuneTarget.isUnclearRequestedName(app)) return unclearOpenTune()
                 val player = try {
                     currentPlayer(context, app)
                 } catch (_: SecurityException) {
@@ -73,8 +80,16 @@ class MediaSkill(
                     else -> playSearch(context, "", app)
                 }
             }
-            MediaAction.SEARCH ->
-                playSearch(context, match.slots.getValue("query"), match.slots.getValue("app").ifBlank { preferredApp() })
+            MediaAction.SEARCH -> {
+                val query = match.slots.getValue("query")
+                val searchOnly = match.slots["searchOnly"].toBoolean()
+                if (query.isBlank()) {
+                    AssistantResponse("Which song should I look up? Say the title, and the artist if you know it.")
+                } else {
+                    playSearch(context, query, match.slots.getValue("app").ifBlank { preferredApp() },
+                        searchOnly, noPlayback = match.slots["noPlayback"].toBoolean())
+                }
+            }
             else -> controlPlayback(context, action)
         }
     }
@@ -88,7 +103,9 @@ class MediaSkill(
     private fun currentPlayer(context: Context, requested: String = ""): MediaController? {
         var players = activePlayers(context)
         if (requested.isNotBlank()) {
-            val packages = findLaunchableApps(context, requested).map { it.packageName }
+            val exactOpenTune = OpenTuneTarget.fromRequestedName(requested)
+            val packages = if (exactOpenTune != null) listOf(exactOpenTune.packageName)
+                else findLaunchableApps(context, requested).map { it.packageName }
             players = players.filter { it.packageName.equals(requested, ignoreCase = true) || it.packageName in packages }
         }
         return players.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
@@ -119,6 +136,7 @@ class MediaSkill(
                 return AssistantResponse(
                     spoken = playbackSpokenFeedback(action),
                     display = playbackSpokenFeedback(action),
+                    panel = com.example.myassistant.core.ResponsePanel.MEDIA,
                 )
             }
             return AssistantResponse("Open a music app and start playback first.")
@@ -135,7 +153,7 @@ class MediaSkill(
         val state = player.playbackState
         if (state == null || (state.actions and supported) == 0L) {
             if (dispatchMediaKey(context, action)) {
-                return AssistantResponse(spoken = playbackSpokenFeedback(action))
+                return AssistantResponse(spoken = playbackSpokenFeedback(action), panel = com.example.myassistant.core.ResponsePanel.MEDIA)
             }
             return AssistantResponse("Your current player doesn't support that command.")
         }
@@ -153,7 +171,7 @@ class MediaSkill(
             MediaAction.RESUME -> player.transportControls.play()
             MediaAction.PLAY, MediaAction.SEARCH -> error("Expected a playback control")
         }
-        return AssistantResponse(spoken = "", display = playbackSpokenFeedback(action))
+        return AssistantResponse(spoken = "", display = playbackSpokenFeedback(action), panel = com.example.myassistant.core.ResponsePanel.MEDIA)
     }
 
     private fun playbackSpokenFeedback(action: MediaAction): String = when (action) {
@@ -183,8 +201,20 @@ class MediaSkill(
         }.getOrDefault(false)
     }
 
-    private suspend fun playSearch(context: Context, query: String, appName: String): AssistantResponse {
-        val intent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH)
+    private suspend fun playSearch(
+        context: Context,
+        query: String,
+        appName: String,
+        searchOnly: Boolean = false,
+        noPlayback: Boolean = false,
+    ): AssistantResponse {
+        if (OpenTuneTarget.isUnclearRequestedName(appName)) return unclearOpenTune()
+        val exactOpenTune = OpenTuneTarget.fromRequestedName(appName)
+        if (query.isNotBlank() && exactOpenTune != null) {
+            return OpenTuneMedia(context, exactOpenTune.packageName).searchAndOffer(query, searchOnly = noPlayback)
+        }
+        val onlySearch = searchOnly || noPlayback
+        val intent = Intent(if (onlySearch) MediaStore.INTENT_ACTION_MEDIA_SEARCH else MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH)
             .putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
             .putExtra(SearchManager.QUERY, query)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -195,12 +225,20 @@ class MediaSkill(
             .distinctBy { it.packageName }
 
         val chosen = if (appName.isNotEmpty()) {
-            val matches = apps.filter { it.loadLabel(pm).toString().equals(appName, ignoreCase = true) }
+            val matches = if (exactOpenTune != null) {
+                (apps + findLaunchableApps(context, exactOpenTune.packageName))
+                    .filter { it.packageName == exactOpenTune.packageName }.distinctBy { it.packageName }
+            } else apps.filter { it.loadLabel(pm).toString().equals(appName, ignoreCase = true) }
                 .ifEmpty { findLaunchableApps(context, appName) }
             if (matches.isEmpty()) return AssistantResponse("I couldn't find $appName on this phone.")
             matches.singleOrNull() ?: return AssistantResponse("More than one app matches $appName. Say its full name.")
         } else {
-            if (apps.isEmpty()) return AssistantResponse("I couldn't find a music app that supports search and play.")
+            if (apps.isEmpty()) {
+                return AssistantResponse(
+                    if (onlySearch) "Which music app should I search in? Say the song title and app name."
+                    else "I couldn't find a music app that supports search and play.",
+                )
+            }
             val active = try {
                 currentPlayer(context)?.packageName
             } catch (_: SecurityException) {
@@ -214,6 +252,23 @@ class MediaSkill(
         }
 
         val pkg = chosen.packageName
+        if (query.isNotBlank() && (pkg == OpenTuneMedia.PACKAGE || pkg == OpenTuneMedia.PROTOTYPE_PACKAGE)) {
+            return OpenTuneMedia(context, pkg).searchAndOffer(query, searchOnly = noPlayback)
+        }
+        if (onlySearch) {
+            val label = chosen.loadLabel(pm)
+            if (context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == true) {
+                return AssistantResponse("Unlock your phone to open the search in $label.")
+            }
+            return try {
+                context.startActivity(intent.setPackage(pkg))
+                AssistantResponse("I opened the search in $label.")
+            } catch (_: ActivityNotFoundException) {
+                AssistantResponse("$label doesn't offer a search-only action from Android.")
+            } catch (_: SecurityException) {
+                AssistantResponse("Android couldn't open the search in $label from here.")
+            }
+        }
         val session = try {
             activePlayers(context).firstOrNull {
                 it.packageName == pkg &&
@@ -263,6 +318,8 @@ class MediaSkill(
             AssistantResponse("Android couldn't open that music app from here.")
         }
     }
+
+    private fun unclearOpenTune() = AssistantResponse("Which music app should I use? Say the full app name. Nothing played.")
 
     private suspend fun resumeFromService(context: Context, packageName: String): AssistantResponse? =
         withContext(Dispatchers.Main.immediate) {

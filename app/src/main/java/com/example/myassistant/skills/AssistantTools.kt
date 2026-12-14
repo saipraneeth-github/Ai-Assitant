@@ -8,6 +8,7 @@ import com.example.myassistant.core.Match
 import com.example.myassistant.core.Skill
 import com.example.myassistant.core.SkillContext
 import com.example.myassistant.core.Spoken
+import com.example.myassistant.core.Utterance
 import java.time.LocalDateTime
 import java.time.ZoneId
 import org.json.JSONObject
@@ -51,7 +52,8 @@ internal fun additionalAssistantTools(notes: Skill, sms: Skill): List<LocalTool<
         keywords = setOf("note", "jot", "capture"),
         example = """Jot down Buy batteries → {"intent":"add_note","text":"Buy batteries"}""",
         decode = { it.textSlot("text", 350) },
-        verify = { utterance, note -> noteCommand.matchEntire(commandBody(utterance.raw))?.groupValues?.get(1) == note },
+        verify = { utterance, note -> groundedNoteText(utterance) == note },
+        preview = { "Save this note? $it" },
         handler = { ctx, utterance, _, note ->
             notes.run(ctx, utterance, Match(1f, mapOf("op" to "add", "text" to note)))
         },
@@ -70,7 +72,14 @@ private val requestLead = Regex("""^(?:(?:please|can you|could you|help me)\s+)+
 private fun containsLiteral(request: String, value: String): Boolean =
     Regex("""(?<![\p{L}\p{N}])${Regex.escape(value)}(?![\p{L}\p{N}])""", RegexOption.IGNORE_CASE)
         .containsMatchIn(request)
-private val noteCommand = Regex("""(?:jot down|capture a note saying) (.+)""", RegexOption.IGNORE_CASE)
+private val noteCommand = Regex("""(?:jot\s+down|capture\s+a\s+note\s+saying)\s+(.+)""", RegexOption.IGNORE_CASE)
+
+/** Only explicit single-note commands qualify; return the exact body, not normalized text. */
+internal fun groundedNoteText(utterance: Utterance): String? {
+    if (looksLikeCapture(utterance.text)) return null
+    return noteCommand.matchEntire(commandBody(utterance.raw))?.groupValues?.get(1)?.trim()
+        ?.takeIf { it.length in 1..350 && it.none(Char::isISOControl) }
+}
 private val exactTime = Regex("""\d{4}-\d{2}-\d{2}T\d{2}:\d{2}""")
 
 private fun calendarDraft(json: JSONObject): CalendarDraft? {

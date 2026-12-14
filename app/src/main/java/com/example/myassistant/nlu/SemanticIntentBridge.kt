@@ -72,7 +72,7 @@ class SemanticIntentBridge(
 
         // 1. Short-term working memory follow-ups ("and storage?", "a bit more", "reverse it")
         workingMemory.resolveFollowUp(trimmed)?.let { followUp ->
-            Log.i(TAG, "stage=1.5_working_memory resolved='$followUp'")
+            Log.i(TAG, "stage=1.5_working_memory resolved=true")
             return Resolution.AutoExecute(followUp, "working_memory.followup", 1.0f)
         }
 
@@ -83,7 +83,7 @@ class SemanticIntentBridge(
         for (proto in prototypes) {
             val built = proto.slotBuilder?.invoke(trimmed)
             if (built != null) {
-                Log.i(TAG, "stage=1.5_slot_template intent=${proto.id} cmd='$built'")
+                Log.i(TAG, "stage=1.5_slot_template intent=${proto.id}")
                 return if (proto.safeAutoRun) {
                     Resolution.AutoExecute(built, proto.id, 0.90f)
                 } else {

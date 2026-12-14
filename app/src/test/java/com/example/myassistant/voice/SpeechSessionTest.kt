@@ -1,5 +1,6 @@
 package com.example.myassistant.voice
 
+import android.speech.SpeechRecognizer
 import com.example.myassistant.core.SttFailure
 import com.example.myassistant.core.SttResult
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -17,6 +18,24 @@ import org.junit.Test
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SpeechSessionTest {
+    @Test
+    fun readiness_requires_real_audio_or_platform_ready_and_resets_on_cancel() = runTest {
+        val stages = mutableListOf<com.example.myassistant.core.CaptureStage>()
+        val cue = com.example.myassistant.core.CaptureCue { stages += it }
+        cue.frame(512, gated = true)
+        cue.frame(0, gated = false)
+        val recognizer = FakeRecognizer()
+        val turn = async(cue) { recognizer.session.listen(confirmation = false) }
+        runCurrent()
+        assertEquals(0, stages.size)
+        recognizer.arms.single().emit(RecognitionEvent.Ready)
+        runCurrent()
+        cue.frame(512, gated = false)
+        assertEquals(listOf("READY"), stages.map { it.name })
+        turn.cancelAndJoin()
+        assertEquals(listOf("READY", "PROCESSING"), stages.map { it.name })
+    }
+
     @Test
     fun stitches_after_a_pause_and_ignores_callbacks_from_the_old_segment() = runTest {
         val recognizer = FakeRecognizer()
@@ -110,7 +129,7 @@ class SpeechSessionTest {
         val recognizer = FakeRecognizer()
         val turn = async { recognizer.session.listen(confirmation = false) }
         runCurrent()
-        val error = RecognitionEvent.Error(SttFailure.BUSY, retryable = true)
+        val error = RecognitionSetupGuard().error(SpeechRecognizer.ERROR_RECOGNIZER_BUSY)
 
         recognizer.arms.last().emit(error)
         advanceTimeBy(300)
@@ -151,7 +170,7 @@ class SpeechSessionTest {
         recognizer.arms.single().emit(RecognitionEvent.Final("echo first"))
         advanceUntilIdle()
         assertEquals(SttResult.Text("echo first"), turn.await())
-        assertEquals(4, recognizer.arms.size)
+        assertEquals(2, recognizer.arms.size)
         assertEquals(0, recognizer.active)
     }
 
@@ -187,6 +206,117 @@ class SpeechSessionTest {
     }
 
     private class Arm(val emit: (RecognitionEvent) -> Boolean)
+
+    @Test fun permission_loss_during_dictation_discards_even_a_finalized_prefix() = runTest {
+        val recognizer = FakeRecognizer()
+        val partials = mutableListOf<String>()
+        val turn = async { recognizer.session.listen(false, onPartial = { partials += it }) }
+        runCurrent()
+        val first = recognizer.arms.single()
+        first.emit(RecognitionEvent.Final("unfinished request"))
+        advanceTimeBy(61)
+        val second = recognizer.arms.last()
+        second.emit(RecognitionEvent.Error(SttFailure.NO_PERMISSION, retryable = true))
+        assertEquals(SttResult.Failure(SttFailure.NO_PERMISSION), turn.await())
+        assertEquals("", partials.last())
+        assertEquals(2, recognizer.arms.size)
+        assertFalse(first.emit(RecognitionEvent.Final("late")))
+        assertFalse(second.emit(RecognitionEvent.Final("late")))
+        assertEquals(0, recognizer.active)
+    }
+
+    @Test fun terminal_outcomes_never_start_another_capture_even_if_marked_retryable() = runTest {
+        for (reason in listOf(SttFailure.NO_MATCH, SttFailure.TIMEOUT, SttFailure.NO_PERMISSION)) {
+            val recognizer = FakeRecognizer()
+            val turn = async { recognizer.session.listenAttempt(confirmation = true) }
+            runCurrent()
+            recognizer.arms.single().emit(RecognitionEvent.Error(reason, retryable = true))
+            val outcome = turn.await()
+            assertEquals(SttResult.Failure(reason), outcome.result)
+            assertFalse(outcome.setupFailed)
+            assertEquals(1, recognizer.arms.size)
+            assertEquals(0, recognizer.active)
+        }
+    }
+
+    @Test fun cancelled_backoff_never_arms_another_recognizer() = runTest {
+        val recognizer = FakeRecognizer()
+        val turn = async { recognizer.session.listen(false) }
+        runCurrent()
+        val arm = recognizer.arms.single()
+        arm.emit(RecognitionSetupGuard().error(SpeechRecognizer.ERROR_RECOGNIZER_BUSY))
+        advanceTimeBy(150)
+        turn.cancelAndJoin()
+        advanceUntilIdle()
+        assertFalse(arm.emit(RecognitionEvent.Final("late")))
+        assertEquals(1, recognizer.arms.size)
+        assertEquals(0, recognizer.active)
+    }
+
+    @Test fun explicit_setup_failure_can_use_an_installed_region_but_capture_cannot() = runTest {
+        val setupError = RecognitionSetupGuard().error(SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE)
+        for (signal in listOf(
+            null, RecognitionEvent.Ready, RecognitionEvent.Rms(0f),
+            RecognitionEvent.SpeechStarted, RecognitionEvent.Partial("sample"),
+        )) {
+            val recognizer = FakeRecognizer()
+            val turn = async { recognizer.session.listenAttempt(confirmation = false) }
+            runCurrent()
+            val arm = recognizer.arms.single()
+            if (signal != null) arm.emit(signal)
+            arm.emit(setupError)
+            val outcome = turn.await()
+            assertEquals(SttResult.Failure(SttFailure.UNAVAILABLE), outcome.result)
+            assertEquals(signal == null, outcome.setupFailed)
+            assertEquals(signal == null, outcome.needsRegionalFallback())
+            assertEquals(1, recognizer.arms.size)
+            assertEquals(0, recognizer.active)
+        }
+    }
+
+    @Test fun callback_latch_survives_dropped_events_and_prevents_both_retry_paths() = runTest {
+        for (code in listOf(
+            SpeechRecognizer.ERROR_RECOGNIZER_BUSY, SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
+            SpeechRecognizer.ERROR_AUDIO, SpeechRecognizer.ERROR_SERVER, SpeechRecognizer.ERROR_CLIENT,
+            SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
+        )) {
+            val recognizer = FakeRecognizer()
+            val turn = async { recognizer.session.listenAttempt(confirmation = true) }
+            runCurrent()
+            // Only the terminal event reaches the collector, as with an overwritten start
+            // or an end-of-speech callback delivered without a corresponding beginning.
+            val guard = RecognitionSetupGuard()
+            guard.markCapture()
+            val error = guard.error(code)
+            recognizer.arms.single().emit(error)
+            val outcome = turn.await()
+            assertEquals(SttResult.Failure(error.reason), outcome.result)
+            assertFalse(outcome.setupFailed)
+            assertFalse(outcome.needsRegionalFallback())
+            assertEquals(1, recognizer.arms.size)
+            assertEquals(0, recognizer.active)
+        }
+    }
+
+    @Test fun no_ready_timeout_and_ambiguous_failures_are_not_setup_evidence() = runTest {
+        val recognizer = FakeRecognizer()
+        val turn = async { recognizer.session.listenAttempt(confirmation = false) }
+        advanceUntilIdle()
+        val timeout = turn.await()
+        assertEquals(SttResult.Failure(SttFailure.BUSY), timeout.result)
+        assertFalse(timeout.setupFailed)
+        assertEquals(1, recognizer.arms.size)
+        assertEquals(0, recognizer.active)
+        for (code in listOf(
+            SpeechRecognizer.ERROR_AUDIO, SpeechRecognizer.ERROR_CLIENT, SpeechRecognizer.ERROR_SERVER,
+            SpeechRecognizer.ERROR_SERVER_DISCONNECTED, SpeechRecognizer.ERROR_NETWORK,
+            SpeechRecognizer.ERROR_NETWORK_TIMEOUT, SpeechRecognizer.ERROR_TOO_MANY_REQUESTS, -42,
+        )) {
+            val event = RecognitionSetupGuard().error(code)
+            assertFalse(event.setupFailure)
+            assertFalse(event.retryable)
+        }
+    }
 
     private class FakeRecognizer(stitch: Boolean = true) {
         val arms = mutableListOf<Arm>()

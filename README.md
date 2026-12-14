@@ -32,6 +32,10 @@ public pages.
 > Vision/smart-home features remain gated feasibility work — see
 > [`docs/GATE_L_MULTIMODAL.md`](docs/GATE_L_MULTIMODAL.md).
 
+## Source setup and device tuning
+
+Jarvis is maintained as a personal assistant on an iQOO 12. For a clean build, optional packs, device tuning, and the pre-share check, see [Build and tune Jarvis from source](docs/github-build-and-tuning.md).
+
 ## Requirements
 - Android Studio (latest stable) with **Android SDK Platform 37.1**.
 - A physical Android phone, **Android 12+ (API 31)**; Android 14/15+ recommended.

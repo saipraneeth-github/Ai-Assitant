@@ -1,5 +1,44 @@
 # BENCHMARKS
 
+## 2026-12-13 · iQOO 12 local text baseline
+
+Five foreground Android test processes each loaded Gemma 4 E2B on CPU and ran three fresh conversations. The disposable English debug installation used LiteRT-LM, a 4,096-token context, a fixed 662-token synthetic prompt and 128 generated tokens per turn. No microphone, personal content or tool execution. The device was charging. Battery temperature rose from roughly 32 to 36 °C. This is a short performance check, not a battery endurance measurement.
+
+| Process | Engine load (s) | First token by turn (s) | Decode rate by turn (tokens/s) | Highest observed process RSS (KiB) |
+|---|---:|---|---|---:|
+| 1 | 4.302 | 3.654 / 3.278 / 3.511 | 24.59 / 23.39 / 21.64 | 1,861,032 |
+| 2 | 0.533 | 5.187 / 3.608 / 3.573 | 20.74 / 23.21 / 23.40 | 1,631,404 |
+| 3 | 0.487 | 3.931 / 3.778 / 4.083 | 20.97 / 21.00 / 23.06 | 1,657,652 |
+| 4 | 0.519 | 3.767 / 3.846 / 3.576 | 21.11 / 23.32 / 22.28 | 1,658,680 |
+| 5 | 0.482 | 4.005 / 3.828 / 3.847 | 21.11 / 21.22 / 22.84 | 1,654,592 |
+
+All 15 turns completed. Median time to first generated token was 3.78 s, with 5.19 s the slowest. The median for the first turn per process was 3.93 s and for subsequent turns 3.69 s. Median decoding speed was 22.28 tokens/s. First-token times exclude loading, microphone capture, recognition, UI rendering and playback. Only the first run used a fresh benchmark directory. Later processes could reuse files and system caches.
+
+Memory is the highest observed Linux VmHWM reading for the app process, including shared pages. The largest observation was 1.77 GiB. A higher peak between the final sample and exit is possible. This is not a safe memory limit. The benchmark does not exercise multi-turn context reuse or measure long-chat accuracy.
+
+### Background and resume control
+
+A sixth process started the same workload without a foreground activity. The Android process group reported frozen at the first positive sample 10.8 s after launch. The activity was brought forward at 22.0 s. The same process finished all three generations in 44.6 s total, compared with 30.2–32.3 s in the five foreground runs. The first reported decode rate fell to 7.01 tokens/s, then recovered to 21.74 and 22.52. The timing describes this run only. It does not establish a fixed Android timeout or guarantee completion after process death.
+
+For future changes, preserve the current turn on a temporary pause. Check that the answer appears once on resume. Do not resubmit a device command or reopen the microphone just because an activity resumed.
+
+### Matched Adreno GPU comparison
+
+The same hardware, model, 4,096-token context, 662-token synthetic prompt and 128-token answer cap were used in a new disposable installation. All 18 GPU generations completed across six test processes. The last two processes reported test completion but no per-turn metrics. Only the 12 timed generations enter the GPU medians.
+
+| Process | Load (s) | First token by turn (s) | Decode rate by turn (tokens/s) | Test duration (s) |
+|---|---:|---|---|---:|
+| 1 | 11.954 | 0.570 / 0.539 / 0.535 | 29.29 / 32.05 / 31.02 | 27.58 |
+| 2 | 4.253 | 0.565 / 0.525 / 0.526 | 29.49 / 33.07 / 33.04 | 19.34 |
+| 3 | 3.755 | 0.600 / 0.534 / 0.679 | 29.60 / 27.92 / 25.92 | 20.80 |
+| 4 | 3.835 | 0.733 / 0.612 / 0.600 | 24.78 / 27.34 / 27.43 | 21.78 |
+| 5 | — | — | — | 21.80 |
+| 6 | — | — | — | 21.56 |
+
+Median GPU throughput was 29.39 tokens/s, about 32% above the CPU median. After loading, the median first token took 0.57 s. Including the initial load, the first GPU turn took about 12.52 s to first token versus 7.96 s on CPU. The phone was already warm from the CPU runs. Battery temperature rose from 37.2 to 38.7 °C during GPU checks. Process memory cannot account for all graphics driver allocations, so the two backends cannot be ranked by process RSS alone.
+
+These were isolated backend tests. The app currently starts its text engine on CPU with an 8,192-token context and a 4,096-token fallback. Test the actual context, cancellation, background recovery and sustained load before recommending a default change. A future GPU option should keep CPU available after an initialization failure and must never replay an action.
+
 Owner device (reported): **vivo I2220, Android 16, GPU**, Gallery **1.0.23**.
 (Earlier kit note said Snapdragon 8 Gen 3 / 16 GB — confirm SoC/RAM if it matters.)
 

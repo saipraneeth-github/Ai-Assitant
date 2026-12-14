@@ -1,5 +1,101 @@
 # PROGRESS (handoff log: newest entry on top)
 
+## 2026-12-14 - SA-03 Preview chat and physical microphone checks
+
+- Observed repeated permission cards after a grant, tall text action rows and a local response echoing the prompt field. Filtered obsolete cards in the UI only, observed permission on resume, added an inline three-dot menu, and changed the Preview default name without overwriting saved names. Exact current-field echoes now ask for clarification locally. Existing saved replies are unchanged.
+- Used Windows Zira speech through the iQOO microphone with InAppTalkSpeechPhoneTest. The probe does not dispatch actions. Two distinct English questions matched exactly at full synthesis level. At 50% and 80% synthesis level the probes reported TIMEOUT, despite successful test harness exits. The same longer question matched at 100%. These are playback levels, not calibrated sound measurements. No system volume change.
+- Installed only the private Preview update. All three CommandRoutingPhoneTest cases passed using synthetic routing, intercepted sharing and a temporary correction.
+- The Preview build, 850 JVM tests and lint passed (0 errors, 8 warnings, 5 hints). Another 46 phone tests passed across database operations, migration, alarm and approval handling, privacy, navigation, contact lookup, calls, messaging, price follow-ups, undo and settings navigation. External actions were simulated.
+- Verified the new menu and Edit as new draft, cleared warnings, and default title. Through the real Talk button, time worked and arithmetic returned 20 on a second attempt. In a scratch chat, Project A returned no match with only Project B saved. Project B returned its fact. Removed the fact, located the scratch chat by message text, deleted only that chat and reopened the previous chat. The old saved reply remained unchanged.
+
+## 2026-12-14 - SA-02 iQOO Preview phone checks
+
+- Updated only the private English Preview and its test package. Five VoiceTurnAndroidAcceptanceTest cases and two ConversationStoragePhoneTest cases passed. The synthetic VoicePreviewOfflineFixturePhoneTest passed after staging and verifying the missing PCM fixture. Removed the fixture. No live audio recorded.
+- Declining the microphone rationale showed the recovery card. App settings opened and returned with permission still denied. Memory opened on Chats with Saved facts last. In Settings > Manage saved memory, editing Project B into Project A showed the duplicate message and preserved both. Removed both test facts. Direct edit is missing in the Saved facts tab.
+- Engine displayed CPU and GPU correctly and stayed readable at 130% font size. Restored 100%, CPU selected, Remember off. With the same short color prompt, first and warm native speeds were 18.6 and 19.1 tokens/s on CPU, 22.3 and 35.8 on GPU. Manual GPU to CPU to GPU switching after releasing the model succeeded. These are single samples with different context limits.
+- The separate PreviewTextBackendPhoneTest logged CPU only. USB dropped and reconnected. Stopped the stalled Preview test process after three minutes without a GPU result. The cause is unknown. Live voice and Project B-only retrieval on the handset remain open.
+
+## 2026-12-14 - SA-02 Round two Preview integration
+
+- Integrated voice v2, memory v3 and the UI-only dashboard. Automatic provider fallback requires evidence of a setup failure before capture. Explicit repeat prompts remain available. Recall keeps adjacent labels such as Project A distinct. Duplicate edits preserve both records and explain the conflict.
+- The dashboard separates streamed text chunks from measured native token throughput. No engine timing changes. The combined Debug build and all 848 JVM tests passed. Lint flagged a direct StateFlow read in AssistantModelTab. Observing the flow and deriving the running flag fixed it. The lint recheck passed with 0 errors, 8 warnings and 5 hints. Tests ran once before this UI-only correction.
+- Phone checks remain open under SA-02 and T-088e. Verify quiet and mixed speech, denied mic access, repeat prompts, label recall, duplicate edits and the dashboard at large font sizes. No installation in this batch.
+
+## 2026-12-13 - SA-01 Preview backend preference
+
+- Settings > AI Model and Engine share an optional remembered CPU/GPU/Auto selection. The toggle defaults off. The active backend is reported separately and CPU fallback does not rewrite the preference.
+- A failed or interrupted GPU initialization blocks more automatic GPU attempts until explicit Retry GPU. The Preview debug build, lint and all 825 JVM tests passed, including 13 new preference and startup-guard cases. Updated Preview in place on the iQOO. With Remember enabled, the first local reply after a verified new Preview process used GPU; disabled, the next restart selected CPU. Restored Remember off. Daily Jarvis and Preview's installed Gemma digest were unchanged. GPU failure was simulated on Windows, not forced on the device.
+
+## 2026-12-13 - T-088e Integration preparation
+
+- [Preview and repository checks](android-production-verification.md) verified the installed debug APK and found no separate agent branches. The existing release APK is unsigned. Permission denial, live mixed speech and signed upgrades remain open. No rebuild or repeat unit suite.
+
+## 2026-12-13 - T-088e Voice recovery and T-061 timing baseline
+
+- [Mic permission retries, interruption cleanup and Live Voice noise handling](voice-recovery.md) passed 773 JVM tests and eight synthetic Android checks. Lint reported 0 errors, 8 warnings and 5 hints. Updated only Jarvis Preview and verified the APK hash and model directories. No dependency or manifest changes.
+- [Gemma measurements](benchmarks.md) favor warm GPU throughput. CPU remains active. The background test resumed after an OS freeze. Next check live permission dialogs and headset recovery. Sustained battery and thermal testing remains open.
+- Owner requested verification once per 2–3 features. See AGENTS.md.
+
+## 2026-12-13 - T-091 TensorFold architecture notes
+
+- Saved [design references and an iQOO experiment](tensorfold-architecture-notes.md). The review covers conversation summaries, reuse of previous computation, memory budgets, recovery and measurement. No runtime changes or dependencies.
+- Continue T-088e reliability checks. Use T-061 for the performance baseline before deciding on an optimization.
+
+## 2026-12-13 - T-088e Private English setup and on-device Gemma
+
+- The owner confirmed live Talk on Jarvis Preview. Copied only the verified Gemma model into Preview. Three local intent tests passed together in the foreground after a background freeze. The personal installation was untouched.
+- The [private English debug option](private-english-setup.md) bundles Whisper Base for a separate package, validates staged files and protects saved choices. Engine shows its status. The normal debug APK was checked for zero Whisper Base assets.
+- Fresh iQOO test installation passed synthetic speech on startup and restart, forced Tiny recovery for two new clips and the pending-approval editor test. Removed the temporary packages. Both builds passed, 770 JVM tests passed with zero skips, lint reported 0 errors, 8 warnings and 5 hints. No new dependencies or manifest changes.
+- T-088e remains open for the historical Tiny case, live mixed-language tests, background recovery, permission and peripheral checks and signed upgrade testing.
+
+## 2026-12-12 - T-090 Voice readiness, contextual reminders and Today
+
+- Talk and Live Voice distinguish preparation, listening and processing. The Telugu command decoder checks for missing initial speech using the same recording.
+- New chats show a local Today card. Reminder, weather, media and routine answers offer actions. Follow-up reminder changes require approval and recheck the stored row. Chat saves reuse the committed snapshot.
+- Debug and AndroidTest builds passed. All 766 JVM tests passed with zero skips. Lint reported 0 errors, 8 warnings and 5 hints. The [12 isolated iQOO tests](android-today-and-followups.md) passed twice after fixing stale accessibility reads in the transcript test. No new dependencies or manifest changes.
+- Next T-088e. Check live speech, permission recovery and real device integrations before replacing the personal installation. Keep Jarvis Preview separate.
+
+## 2026-12-12 - T-089 Reminder safeguards and Assistant navigation
+
+- Memory opens with Chats, Reminders, Activity, Saved facts. Assistant has compact shortcuts, larger controls and recovery actions for local voice failures. Tools groups voice, Lens, translation, commute, IR Lab and Engine.
+- Reminder deletion checks approved rows against stored values. Room v3 records trigger time and notification request status. An immediate time question after a single result rechecks that reminder. Routine and IR names survive ID collisions. IR macros count steps with successful transmissions.
+- Debug and AndroidTest builds passed, 760 JVM tests passed with zero skips, lint reported 0 errors, 8 warnings and 5 hints. All seven [isolated iQOO checks](android-reminder-ui-checks.md) passed including the migration and Chats default. The separate Jarvis Preview installation leaves the personal APK and data intact. No new dependencies or manifest changes.
+- Next T-088e. Verify live recognition and permission recovery separately before replacing the tested personal build. Actual notification visibility, spoken playback and appliance response were not exercised.
+
+## 2026-12-12 - T-021 / T-074 / T-081 / T-083: personal safety batch and GitHub preflight
+
+- Clock requests that name a specific day/date, frequency or unsupported schedule do not hand off an undated alarm. Untimed date information is not silently dropped, and an ordinary handoff is reported as a request, not verification that Android scheduled it.
+- Custom routines preserve child approvals and permission continuations. After a terminal step they report its real result and ask before moving on; negative, stale or repeated replies do not automatically advance the routine. This is in-session behavior, not durable background automation.
+- Model-suggested alarm, timer, device, note, notification, media and IR actions must match the original user request before delegation. Notification replies use app labels and counts only and block access on locked devices. Passive memory requires explicitly saved Auto, and its policy is rechecked before storage; Off does not delete facts.
+- The combined Debug and AndroidTest APKs built, and all 726 JVM tests passed with synthetic/fake sinks. Main APK digest: 3055490A5638C9A08F07F8558DFF697BD8AD37A0DC30D7D32BCEA7B99247382D. Test APK digest: 8661FEE6F16BB4B99E7FE827C6250B4FD55FFB032CD9F9F57E7E866A80FDA7C4. Lint finished with 0 errors, 8 warnings and 5 hints. Both APKs verified with the project signer and are preserved on D: in the ignored QA directory personal-safety-batch-3055490a. No phone install, microphone change or Git push. See the combined acceptance checklist.
+- Added the GitHub build-and-tuning guide and read-only repository preflight. Clean and intentionally blocked synthetic scanner cases passed. Index and working-tree checks require review for the tracked weather PCM fixture and lack of a root project license. No clean-clone build of the intended publication commit and no history audit yet.
+
+
+## 2026-12-11 - T-088e Repair reproduced voice/chat failures
+
+- Background replies now save in the app-owned timeline, not the departing screen. Regressions cover saving exactly once and discarding an interrupted answer after a deliberate chat switch.
+- Offline QA favored the existing English specialist on the reproduced wrong-phrase case and separate controls. Tiny short English uses original audio first. Telugu preview safely recovers a dropped beginning in the reproduced local clip rather than accepting a partial or guessing the subject.
+- Built both APKs, passed 682 JVM tests, and installed Debug in place. The iQOO background reply and both forced Tiny tests passed; mixed-language names and spoken music search still failed in held-out trials. No release or Git push.
+
+## 2026-12-11 - T-088e Assistant layout preference
+
+- The Assistant shortcut strip can be hidden in Settings > General > Show Quick actions. The default preserves the old layout; the setting persists per installation.
+- The toggle affects only the shortcut header and strip. It does not disable the microphone, keyboard, camera, bottom navigation, or the underlying features.
+- Installed in place on the iQOO. Verified the strip disappears, the off state survives reopening Settings, and Talk and the keyboard composer remain available; restored the original on state and confirmed the strip returned.
+
+## 2026-12-11 - T-088e Real microphone trial and dialogue recovery
+
+- Fresh English speaker-to-phone questions transcribed exactly, but the on-device model repeated its previous answer instead of addressing a new condition.
+- Telugu preview used IndicConformer after saving the settings. It lost or replaced the English-derived subject in a fresh question, including a loss in direct-file decoding. Restored the original phone preferences.
+- The combined Stop-to-Talk, conditional routing, prompt, and Quick actions build passed 673 JVM tests, Debug and AndroidTest assembly, and lint (zero errors). Fresh conversation retesting isolated a recognition failure despite a relevant answer to corrected foreground text.
+- See [microphone architecture and acoustic results](android-microphone-chat-architecture.md). Nothing released or pushed.
+
+## 2026-12-10 - T-088e Release-candidate checks
+
+- Fixed public-price follow-ups with approved scoped context, permission-checked contact phrases, distinct web-mode settings, weather/date and consent regressions, fail-closed encrypted writes, and reauthorization of wrapped actions after policy changes.
+- Debug APK and matching runner updated in place on I2220. **659 JVM tests passed.** Android JUnit: 40/44; direct rechecks confirmed the main sub-tabs and all four actual lookup selections, and a synthetic shared-text summary preserved its facts. The prior Tiny-only, short-utterance failure and final editor accessibility assertion are still open.
+- See [Android production verification](android-production-verification.md) for evidence, build identities, release restrictions, and the remaining physical and signed-artifact gates. Nothing was published or pushed.
+
 ## 2026-12-09 · T-088d App-wide Android UI refresh
 
 - The main screens use a shared header, bottom navigation, and light and dark palettes.
@@ -1511,3 +1607,12 @@ Debug build and all 478 unit tests passed. Lint reported zero errors. Three test
   T-055); [HUMAN] create Programmable Search key+cx OR Brave token, put in local.properties, capture real
   fixtures; Gate L unchanged.
 - Next: T-050b Gate L [HUMAN] → T-052 → T-055 (all Kotlin pieces it needs are now in place).
+
+### 2026-12-12 iQOO acceptance: non-mic safety batch
+
+- Updated Jarvis in place and verified the installed APK digest. AndroidJUnitRunner passed all 27 fake-action checks; separate real locked and unlocked notification-gate probes also passed with a fake snapshot. See [the scope, results, and APK digests](android-personal-safety-batch.md). No real alarm, notification content, mic test, or Git push.
+
+### 2026-12-12 T-083a/T-083b/T-084a: routine preview, resume, and Research
+
+- Desktop candidate verified: 743/743 unit tests, 0 lint errors, signed Debug and AndroidTest APKs. Custom routines preview exact commands and use a single encrypted checkpoint; unclear in-flight actions are never resumed. Research shows the named provider and exact query before one approved send, then returns vetted indexed links only.
+- [Manual iQOO smoke and exact artifact digests](android-preview-resume-research.md). No install, live provider call, microphone change, or Git push. Handset acceptance remains open.

@@ -17,6 +17,15 @@ class NoteParserTest {
     @Test fun delete_last() = assertEquals(NoteCommand.Op.DELETE_LAST, p("delete my last note")?.op)
     @Test fun delete_last_no_my() = assertEquals(NoteCommand.Op.DELETE_LAST, p("delete last note")?.op)
 
+    @Test fun raw_note_body_keeps_mixed_case_spacing_and_punctuation() {
+        assertEquals(
+            NoteCommand(NoteCommand.Op.ADD, "Buy  AA batteries, not AAA!"),
+            p("Jot down Buy  AA batteries, not AAA!"),
+        )
+        assertEquals(NoteCommand(NoteCommand.Op.ADD, "Line One\nLine TWO"), p("Take  a note Line One\nLine TWO"))
+        assertEquals(NoteCommand(NoteCommand.Op.ADD, "Buy batteries!"), p("Note, Buy batteries!"))
+    }
+
     // negatives
     @Test fun bare_note() = assertNull(p("note"))
     @Test fun call_not_note() = assertNull(p("call mom"))

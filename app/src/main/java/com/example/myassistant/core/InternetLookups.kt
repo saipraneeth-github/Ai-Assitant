@@ -11,7 +11,7 @@ enum class InternetLookups {
 
     companion object {
         internal fun restore(saved: String?, legacyMode: String?): InternetLookups = when {
-            saved != null -> entries.firstOrNull { it.name == saved } ?: AUTO
+            saved != null -> entries.firstOrNull { it.name == saved } ?: OFF
             legacyMode == AssistantMode.PRIVATE.name -> SEARCH_ONLY
             legacyMode == AssistantMode.OFFLINE.name -> OFF
             else -> AUTO

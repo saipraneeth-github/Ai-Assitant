@@ -7,16 +7,23 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+internal enum class MemoryEditResult { SAVED, DUPLICATE, STALE, INVALID }
+
 /**
  * Explicitly and automatically saved memories in `files/memory.md` inside app-private storage,
  * encrypted at rest via [LocalFileCrypto] on Android devices.
  *
  * Entries are stored oldest-first (file order). [recall] returns newest-first for spoken recall;
  * the memory-manager UI (T-083) uses [all] plus index-based [replaceAt]/[deleteAt] so an edit or
- * deletion targets a stable position. Every mutation writes to a temp file and moves atomically
+ * deletion can check the value at that position before writing. Every mutation writes to a temp file and moves atomically
  * (with a non-atomic fallback when unsupported by the filesystem).
  */
-class PersonalMemoryStore(directory: File) {
+class PersonalMemoryStore internal constructor(
+    directory: File,
+    private val crypto: LocalFileCipher,
+) {
+    constructor(directory: File) : this(directory, LocalFileCrypto.cipher)
+
     private val file = File(directory, "memory.md").toPath()
     private val temporary = File(directory, "memory.md.tmp").toPath()
     private val mutex = Mutex()
@@ -26,6 +33,8 @@ class PersonalMemoryStore(directory: File) {
         require(entry.isNotBlank())
         mutex.withLock {
             val current = readEntries()
+            val key = LocalRecall.identity(entry)
+            if (current.any { LocalRecall.identity(it) == key }) return@withLock
             writeEntries((current + entry).takeLast(MAX_ENTRIES))
         }
     }
@@ -34,50 +43,61 @@ class PersonalMemoryStore(directory: File) {
      * Saves [text] into `memory.md` only if an equivalent entry does not already exist.
      * Used by automatic post-chat learning so memory grows cleanly without duplicates.
      */
-    suspend fun rememberIfNew(text: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun rememberIfNew(text: String): Boolean = rememberIfNew(text) { true }
+
+    /** The final check must only read local policy; never infer, call out or re-enter this store. */
+    internal suspend fun rememberIfNew(text: String, mayWrite: suspend () -> Boolean): Boolean = withContext(Dispatchers.IO) {
         val entry = sanitize(text)
         if (entry.length !in 4..240) return@withContext false
-        val normalized = normalizeForDedup(entry)
+        val normalized = LocalRecall.identity(entry)
         mutex.withLock {
             val current = readEntries()
-            if (current.any { normalizeForDedup(it) == normalized }) return@withLock false
+            if (current.any { LocalRecall.identity(it) == normalized }) return@withLock false
+            if (!mayWrite()) return@withLock false
             writeEntries((current + entry).takeLast(MAX_ENTRIES))
             true
         }
     }
 
     suspend fun recall(keyword: String = "", limit: Int = 5): List<String> = withContext(Dispatchers.IO) {
-        mutex.withLock {
-            readEntries().asReversed().asSequence()
-                .filter { it.contains(keyword, ignoreCase = true) }
-                .take(limit)
-                .toList()
-        }
+        mutex.withLock { LocalRecall.recall(keyword, readEntries(), limit) }
     }
 
-    /** All entries in file order (oldest first). The index is the stable id used by the UI. */
+    /** All entries in file order (oldest first). Pair the index with the displayed text for edits. */
     suspend fun all(): List<String> = withContext(Dispatchers.IO) {
         mutex.withLock { readEntries() }
     }
 
-    /** Replaces the entry at [index] (file order). Returns false for a bad index or blank text. */
-    suspend fun replaceAt(index: Int, newText: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun replaceAt(index: Int, newText: String, expectedText: String? = null): Boolean =
+        replaceAtResult(index, newText, expectedText) == MemoryEditResult.SAVED
+
+    /** Resolve conflicts under the same lock as the write. A stale selection takes precedence. */
+    internal suspend fun replaceAtResult(
+        index: Int, newText: String, expectedText: String?,
+    ): MemoryEditResult = withContext(Dispatchers.IO) {
         val entry = sanitize(newText)
-        if (entry.isBlank()) return@withContext false
+        if (entry.isBlank()) return@withContext MemoryEditResult.INVALID
         mutex.withLock {
             val entries = readEntries().toMutableList()
-            if (index !in entries.indices) return@withLock false
+            if (index !in entries.indices || (expectedText != null && entries[index] != expectedText)) {
+                return@withLock MemoryEditResult.STALE
+            }
+            if (entries[index] == entry) return@withLock MemoryEditResult.SAVED
+            val key = LocalRecall.identity(entry)
+            if (entries.indices.any { it != index && LocalRecall.identity(entries[it]) == key }) {
+                return@withLock MemoryEditResult.DUPLICATE
+            }
             entries[index] = entry
             writeEntries(entries)
-            true
+            MemoryEditResult.SAVED
         }
     }
 
-    /** Deletes the entry at [index] (file order). Returns false for a bad index. */
-    suspend fun deleteAt(index: Int): Boolean = withContext(Dispatchers.IO) {
+    /** A shifted or edited selection is never a reason to delete a different value. */
+    suspend fun deleteAt(index: Int, expectedText: String? = null): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             val entries = readEntries().toMutableList()
-            if (index !in entries.indices) return@withLock false
+            if (index !in entries.indices || (expectedText != null && entries[index] != expectedText)) return@withLock false
             entries.removeAt(index)
             writeEntries(entries)
             true
@@ -93,9 +113,6 @@ class PersonalMemoryStore(directory: File) {
 
     private fun sanitize(text: String): String = text.trim().replace(Regex("""[\r\n]+"""), " ")
 
-    private fun normalizeForDedup(text: String): String =
-        text.lowercase().replace(Regex("[^\\p{L}\\p{N}\\s]"), "").replace(Regex("\\s+"), " ").trim()
-
     private fun writeEntries(entries: List<String>) {
         file.parent?.let { Files.createDirectories(it) }
         val content = buildString {
@@ -103,7 +120,7 @@ class PersonalMemoryStore(directory: File) {
             entries.forEach { appendLine("- $it") }
         }
         try {
-            Files.write(temporary, LocalFileCrypto.encryptToBytes(content))
+            Files.write(temporary, crypto.encryptToBytes(content))
             LocalFileCrypto.atomicMoveWithFallback(temporary, file)
         } finally {
             Files.deleteIfExists(temporary)
@@ -112,22 +129,11 @@ class PersonalMemoryStore(directory: File) {
 
     private fun readEntries(): List<String> {
         if (Files.notExists(file)) return emptyList()
-        val raw = runCatching { Files.readAllBytes(file) }.getOrNull() ?: return emptyList()
-        val text = runCatching { LocalFileCrypto.decryptFromBytes(raw) }.getOrElse {
-            quarantineCorruptFile()
-            return emptyList()
-        }
+        val text = crypto.decryptFromBytes(Files.readAllBytes(file))
         return text.lineSequence()
             .filter { it.startsWith("- ") }
             .map { it.removePrefix("- ") }
             .toList()
-    }
-
-    private fun quarantineCorruptFile() {
-        runCatching {
-            val backup = file.resolveSibling("memory.md.corrupt.${System.currentTimeMillis()}")
-            LocalFileCrypto.atomicMoveWithFallback(file, backup)
-        }
     }
 
     private companion object {

@@ -50,8 +50,14 @@ class ReminderReceiver : BroadcastReceiver() {
                     if (expectedTime >= 0 && reminder.triggerAt != expectedTime) return@withTimeoutOrNull
                     if (reminder.triggerAt > System.currentTimeMillis()) return@withTimeoutOrNull
                     if (ReminderParser.missingTask(reminder.text)) return@withTimeoutOrNull
-                    if (dao.claimDelivery(id, reminder.triggerAt) == 0) return@withTimeoutOrNull
-                    showAlert(app, reminder)
+                    val attempt = System.currentTimeMillis()
+                    if (dao.claimDelivery(id, reminder.triggerAt, attempt) == 0) return@withTimeoutOrNull
+                    val requested = try {
+                        showAlert(app, reminder)
+                    } catch (_: RuntimeException) {
+                        false
+                    }
+                    dao.recordNotification(id, attempt, requested)
                     val opened = withContext(Dispatchers.Main.immediate) {
                         app.container.openDueReminder?.invoke(reminder) == true
                     }
@@ -102,12 +108,12 @@ class ReminderReceiver : BroadcastReceiver() {
             context.getSystemService(NotificationManager::class.java)?.cancel("reminder", id.toInt())
         }
 
-        private fun showAlert(context: Context, reminder: ReminderEntity) {
+        private fun showAlert(context: Context, reminder: ReminderEntity): Boolean {
             if (Build.VERSION.SDK_INT >= 33 &&
                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
                 PackageManager.PERMISSION_GRANTED
-            ) return
-            val nm = context.getSystemService(NotificationManager::class.java) ?: return
+            ) return false
+            val nm = context.getSystemService(NotificationManager::class.java) ?: return false
             nm.createNotificationChannel(NotificationChannel(CHANNEL_ID, "Reminders", NotificationManager.IMPORTANCE_HIGH))
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             val reply = PendingIntent.getActivity(
@@ -128,11 +134,8 @@ class ReminderReceiver : BroadcastReceiver() {
                 .addAction(0, "Speak reply", reply)
                 .addAction(0, "Close", close)
                 .build()
-            try {
-                nm.notify("reminder", reminder.id.toInt(), notification)
-            } catch (_: SecurityException) {
-                // Notification permission may be revoked after the check.
-            }
+            nm.notify("reminder", reminder.id.toInt(), notification)
+            return true
         }
 
         internal fun playbackNotification(context: Context): Notification {

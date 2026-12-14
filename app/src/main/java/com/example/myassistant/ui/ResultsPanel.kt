@@ -45,11 +45,7 @@ fun ResultsPanel(text: String, keyPoints: List<String>, sources: List<Source>) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.bodyMedium,
-            color = colors.onSurface,
-        )
+        FormattedAnswer(text)
         if (keyPoints.isNotEmpty()) {
             HorizontalDivider(color = colors.outlineVariant)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

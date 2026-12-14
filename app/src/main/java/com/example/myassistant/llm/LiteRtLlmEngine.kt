@@ -7,6 +7,8 @@ import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.ExperimentalApi
+import com.google.ai.edge.litertlm.ExperimentalFlags
 import com.google.ai.edge.litertlm.LogSeverity
 import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.MessageCallback
@@ -38,7 +40,24 @@ class LiteRtLlmEngine(
     private val cacheDir: File,
     private val debugLoadErrors: Boolean = false,
     private val cleanupScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val memoryInfo: () -> android.app.ActivityManager.MemoryInfo? = { null },
+    private val backendPreferences: BackendPreferences? = null,
 ) : LlmEngine {
+    @Volatile
+    internal var performance = TextPerformance()
+        private set
+
+    // Non-Preview session selection, or an isolated, read-only Preview instrumentation override.
+    // Preview UI changes go through BackendPreferences, never this diagnostic path.
+    private var diagnostic: TextBackend? = null
+
+    internal fun selectBackend(backend: TextBackend?) {
+        if (backendPreferences != null) diagnostic = backend
+        performance = TextPerformance(
+            requested = backend ?: backendPreferences?.state?.value?.preferred ?: TextBackend.CPU,
+        )
+    }
+
     private val mutex = Mutex()
     private var draining: Deferred<Unit>? = null
 
@@ -70,6 +89,7 @@ class LiteRtLlmEngine(
                 throw LlmException("prompt too long")
             }
             try {
+                performance = performance.copy(decodeTokensPerSecond = null)
                 val conversation = loaded.createConversation(ConversationConfig(automaticToolCalling = false))
                 var cleanupDeferred = false
                 try {
@@ -81,6 +101,7 @@ class LiteRtLlmEngine(
                             runCatching { conversation.close() }
                         }
                     })
+                    performance = performance.copy(decodeTokensPerSecond = decodeRate(conversation))
                 } finally {
                     if (!cleanupDeferred) conversation.close()
                 }
@@ -91,7 +112,8 @@ class LiteRtLlmEngine(
             } catch (e: Exception) {
                 throw generationFailure(e)
             } catch (_: OutOfMemoryError) {
-                throw LlmException("The model ran out of memory.")
+                unload() // Scheduled after the stream mutex and deferred native cleanup.
+                throw LlmException("Out of memory. Close other apps or select a smaller model and retry.")
             }
         }
     }.flowOn(worker)
@@ -124,6 +146,7 @@ class LiteRtLlmEngine(
                 } catch (_: Exception) {
                     // Android still owns process teardown if native release fails.
                 } finally {
+                    performance = TextPerformance(requested = performance.requested)
                     engine = null
                 }
             }
@@ -138,44 +161,100 @@ class LiteRtLlmEngine(
         if (!model.canRead()) {
             throw LlmException("MyAssistant can't read the model. Copy it to the app's private model directory.")
         }
+        val budget = try {
+            memoryInfo()?.let { LoadBudget(it.availMem, it.threshold, it.lowMemory) }
+        } catch (_: RuntimeException) {
+            null // Unknown memory never opts Auto into GPU.
+        }
+        val modelBytes = model.length()
         return nativeLifecycleLock.withLock {
             engine?.let { return@withLock it }
+            val startedNanos = System.nanoTime()
             try {
-                Engine.setNativeMinLogSeverity(if (debugLoadErrors) LogSeverity.ERROR else LogSeverity.INFINITY)
-                var loadedCandidate: Engine? = null
-                var chosenTokens = DEFAULT_CONTEXT_TOKENS
-                for (tokens in listOf(EXTENDED_CONTEXT_TOKENS, DEFAULT_CONTEXT_TOKENS)) {
-                    val candidate = Engine(
-                        EngineConfig(
-                            modelPath = model.absolutePath,
-                            backend = Backend.CPU(),
-                            maxNumTokens = tokens,
-                            cacheDir = cacheDir.absolutePath,
-                        ),
-                    )
-                    try {
-                        candidate.initialize()
-                        loadedCandidate = candidate
-                        chosenTokens = tokens
-                        break
-                    } catch (err: Exception) {
-                        runCatching { candidate.close() }
-                        if (tokens == DEFAULT_CONTEXT_TOKENS) throw err
-                    }
+                val (requested, chosen, ready, suppressed) = if (backendPreferences != null) {
+                    backendPreferences.start(modelBytes, budget, diagnostic, ::initializeCandidate)
+                } else {
+                    val selected = performance.requested
+                    val plan = textLoadPlan(selected, modelBytes, budget)
+                    val (attempt, candidate) = initializeTextBackend(plan, ::initializeCandidate)
+                    TextStartup(selected, attempt, candidate, gpuSuppressed = false)
                 }
-                Engine.setNativeMinLogSeverity(LogSeverity.INFINITY)
-                activeContextTokens = chosenTokens
-                val ready = checkNotNull(loadedCandidate) { "Model engine failed to initialize" }
+                activeContextTokens = chosen.contextTokens
                 engine = ready
+                performance = TextPerformance(
+                    requested = requested,
+                    active = chosen.backend,
+                    contextTokens = chosen.contextTokens,
+                    loadMs = (System.nanoTime() - startedNanos) / 1_000_000L,
+                    headroomMiB = budget?.headroom?.div(1_048_576L),
+                    note = when {
+                        suppressed -> "GPU startup paused. Using CPU."
+                        budget != null && budget.headroom < modelBytes ->
+                            "Limited memory. Using compact CPU context."
+                        requested == TextBackend.AUTO && budget == null ->
+                            "Memory budget unavailable. Using CPU."
+                        requested != TextBackend.CPU && chosen.backend == TextBackend.CPU ->
+                            "GPU unavailable. Using CPU."
+                        else -> null
+                    },
+                )
                 ready
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: LlmException) {
+                throw failure
             } catch (_: LinkageError) {
                 throw LlmException("The on-device runtime is unavailable on this device.")
             } catch (_: OutOfMemoryError) {
-                throw LlmException("There isn't enough memory to load the model.")
+                throw LlmException("Not enough memory. Close other apps or choose a smaller model.")
             } catch (_: Exception) {
                 throw LlmException("I couldn't load the model. Check that the file matches the runtime.")
             }
         }
+    }
+
+    /** The v0.18.0 flag is read on initialization. Restore it before releasing the shared native lock. */
+    @OptIn(ExperimentalApi::class)
+    private fun initializeCandidate(attempt: LoadAttempt): Engine {
+        val gpu = attempt.backend == TextBackend.GPU
+        val cache = if (gpu) cacheDir.resolve("text-gpu").apply { check(isDirectory || mkdirs()) } else cacheDir
+        val previous = ExperimentalFlags.enableBenchmark
+        Engine.setNativeMinLogSeverity(if (debugLoadErrors) LogSeverity.ERROR else LogSeverity.INFINITY)
+        try {
+            ExperimentalFlags.enableBenchmark = true
+            val candidate = Engine(
+                EngineConfig(
+                    modelPath = model.absolutePath,
+                    backend = if (gpu) Backend.GPU() else Backend.CPU(),
+                    maxNumTokens = attempt.contextTokens,
+                    cacheDir = cache.absolutePath,
+                ),
+            )
+            try {
+                candidate.initialize()
+                return candidate
+            } catch (failure: Throwable) {
+                if (candidate.isInitialized()) candidate.close()
+                throw failure
+            }
+        } finally {
+            ExperimentalFlags.enableBenchmark = previous
+            Engine.setNativeMinLogSeverity(LogSeverity.INFINITY)
+        }
+    }
+
+    @OptIn(ExperimentalApi::class)
+    private fun decodeRate(conversation: Conversation): Double? = try {
+        val stats = conversation.getBenchmarkInfo()
+        stats.lastDecodeTokensPerSecond.takeIf {
+            stats.lastDecodeTokenCount > 0 && it.isFinite() && it > 0
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null // Optional counters must not turn a valid answer into a failed turn.
+    } catch (_: LinkageError) {
+        null
     }
 
     private fun stream(
@@ -203,7 +282,7 @@ class LiteRtLlmEngine(
 
                         override fun onError(throwable: Throwable) {
                             finished.complete(Unit)
-                            close(generationFailure(throwable))
+                            close(if (throwable is OutOfMemoryError) throwable else generationFailure(throwable))
                         }
                     },
                     maxOutputToken = maxTokens,
@@ -228,7 +307,6 @@ class LiteRtLlmEngine(
     }
 
     companion object {
-        private const val DEFAULT_CONTEXT_TOKENS = 4096
         private const val EXTENDED_CONTEXT_TOKENS = 8192
         private const val MAX_PROMPT_LENGTH = 32_768
         /** Prevents native initialization and close from running at the same time across text & vision engines. */

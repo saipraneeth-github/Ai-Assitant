@@ -5,6 +5,8 @@ import com.example.myassistant.core.Utterance
 import com.example.myassistant.core.stubContext
 import com.example.myassistant.skills.DeviceSkill
 import com.example.myassistant.skills.IrSkill
+import com.example.myassistant.skills.LocalToolRegistry
+import com.example.myassistant.skills.phoneSkillDelegation
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -133,7 +135,7 @@ class IrSuiteTest {
         val deviceSkill = DeviceSkill()
         val router = SkillRouter(listOf(irSkill, deviceSkill))
 
-        val tvOff = router.handle(stubContext, Utterance("Turn off Samsung TV"))
+        val tvOff = router.handle(stubContext, Utterance("Toggle Samsung TV"))
         assertTrue(tvOff.spoken.contains("Samsung TV"))
         assertEquals(IrProtocol.Samsung32, sent.single().protocol)
 
@@ -149,11 +151,11 @@ class IrSuiteTest {
         assertTrue(sweep.spoken.contains("Auto-Sweep"))
         assertEquals("TV", openedCategory)
 
-        // Generic category command with no saved remote automatically blasts multiple TV brands.
+        // Generic power without a selected remote must never fan out to several devices.
         sent.clear()
-        val genericBlast = router.handle(stubContext, Utterance("Turn off the TV"))
-        assertTrue(genericBlast.spoken.contains("across"))
-        assertTrue(sent.size >= 4)
+        val unidentified = router.handle(stubContext, Utterance("Turn off the TV"))
+        assertTrue(unidentified.spoken.contains("identify one IR remote"))
+        assertTrue(sent.isEmpty())
 
         // HAL preparation pads odd patterns to even count and repeats single-shot frames.
         val necWave = IrEncoders.encode(IrSignal("Power", IrProtocol.NEC, 0x04, 0x08))
@@ -165,6 +167,89 @@ class IrSuiteTest {
         assertNull(irSkill.match(Utterance("Open Spotify")))
         assertNull(irSkill.match(Utterance("Turn on flashlight")))
         assertNull(irSkill.match(Utterance("Volume up")))
+    }
+
+    @Test
+    fun ir_power_uses_only_the_named_discrete_code_for_one_remote() = runTest {
+        val sent = mutableListOf<IrSignal>()
+        val hardware = recordingIr(sent)
+        val store = IrRemoteStore(temp.newFolder())
+        val on = IrSignal("Power_On", IrProtocol.NEC, 0x04, 0x01)
+        val off = IrSignal("Power_Off", IrProtocol.NEC, 0x04, 0x02)
+        val toggle = IrSignal("Power", IrProtocol.NEC, 0x04, 0x03)
+        store.save(IrRemoteProfile("living", "Living Room TV", "TV", "Test", listOf(on, off, toggle)))
+        store.save(IrRemoteProfile("bedroom", "Bedroom TV", "TV", "Other", listOf(toggle)))
+        val skill = IrSkill(hardware, store)
+        val router = SkillRouter(listOf(skill))
+
+        assertTrue(router.handle(stubContext, Utterance("Turn off the TV")).spoken.contains("identify one IR remote"))
+        assertTrue(router.handle(stubContext, Utterance("Turn on Bedroom TV")).spoken.contains("separate power on"))
+        assertTrue(sent.isEmpty())
+
+        assertTrue(router.handle(stubContext, Utterance("Could you turn the Living Room TV on?")).spoken.contains("Power_On"))
+        assertTrue(router.handle(stubContext, Utterance("Living Room TV power off")).spoken.contains("Power_Off"))
+        assertTrue(router.handle(stubContext, Utterance("Send IR power to Living Room TV")).spoken.contains("Power"))
+        assertEquals(listOf(on, off, toggle), sent)
+    }
+
+    @Test
+    fun ir_rejects_negation_questions_unrelated_phrases_and_mislabeled_toggles() = runTest {
+        val sent = mutableListOf<IrSignal>()
+        val store = IrRemoteStore(temp.newFolder())
+        val toggle = IrSignal("Power", IrProtocol.NEC, 0x04, 0x08)
+        store.save(IrRemoteProfile("test", "Test TV", "TV", "Test", listOf(toggle, toggle.copy(name = "Power On"), toggle.copy(name = "Power Off"))))
+        val skill = IrSkill(recordingIr(sent), store)
+        listOf(
+            "Don't turn off the TV", "Do not mute the TV", "Never send IR Power to Test TV",
+            "How do I turn off the TV?", "What happens when you mute the TV?",
+            "Mute the TV tomorrow", "Turn on the TV only if I ask later",
+            "Turn on flashlight", "Open Spotify", "Volume up", "I want to know how to toggle the TV",
+        ).forEach { assertNull(it, skill.match(Utterance(it))) }
+        val router = SkillRouter(listOf(skill))
+        assertTrue(router.handle(stubContext, Utterance("Turn off Test TV")).spoken.contains("didn't send a toggle"))
+        assertTrue(router.handle(stubContext, Utterance("Turn on Test TV")).spoken.contains("didn't send a toggle"))
+        assertTrue(sent.isEmpty())
+        router.handle(stubContext, Utterance("Toggle Test TV"))
+        assertEquals(listOf(toggle), sent)
+    }
+
+    @Test
+    fun delegated_ir_cannot_turn_an_unmatched_or_different_request_into_a_transmission() = runTest {
+        val sent = mutableListOf<IrSignal>()
+        val skill = IrSkill(recordingIr(sent), IrRemoteStore(temp.newFolder()))
+        val registry = LocalToolRegistry(phoneSkillDelegation(listOf(skill)))
+        val proposal = """{"intent":"phone_skill","skill":"ir_remote","command":"toggle Samsung TV"}"""
+        suspend fun respond(text: String) = registry.dispatch(proposal, stubContext, Utterance(text), text)
+        assertNull(respond("Don't toggle Samsung TV"))
+        assertNull(respond("How do I toggle Samsung TV?"))
+        assertNull(respond("Turn off Samsung TV"))
+        assertNull(respond("Toggle LG TV"))
+        assertTrue(sent.isEmpty())
+        assertNotNull(respond("Please toggle Samsung TV"))
+        assertEquals(1, sent.size)
+    }
+
+    @Test
+    fun macro_reports_only_steps_with_successful_transmissions() = runTest {
+        val sent = mutableListOf<IrSignal>()
+        val store = IrRemoteStore(temp.newFolder())
+        val signal = IrSignal("Power", IrProtocol.NEC, 0x04, 0x08)
+        store.save(IrRemoteProfile("test", "Test TV", "TV", "Test", listOf(signal)))
+        val macros = IrMacroStore(temp.newFolder())
+        macros.save(IrMacro("", "cinema", listOf(IrMacroStep("Test TV", "Power"), IrMacroStep("Test TV", "unknown"))))
+        val router = SkillRouter(listOf(IrSkill(recordingIr(sent), store, macros)))
+        val result = router.handle(stubContext, Utterance("run ir macro cinema"))
+        assertEquals(listOf(signal), sent)
+        assertTrue(result.spoken.contains("1 of 2"))
+    }
+
+    private fun recordingIr(sent: MutableList<IrSignal>) = object : IrHardware {
+        override val isSupported = true
+        override val carrierRanges = listOf(36_000..40_000)
+        override suspend fun transmit(signal: IrSignal): Result<IrWaveform> {
+            sent += signal
+            return Result.success(IrEncoders.encode(signal))
+        }
     }
 
     @Test

@@ -14,6 +14,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 internal class MemoryLearner(
     private val store: PersonalMemoryStore,
+    private val allowLearning: suspend () -> Boolean,
     private val llm: LlmEngine? = null,
 ) {
 
@@ -21,11 +22,13 @@ internal class MemoryLearner(
         val text = rawMessage.trim().replace(Regex("\\s+"), " ")
         if (text.length !in 10..260) return false
         if (text.endsWith("?")) return false
-        if (sensitivePattern.containsMatchIn(text)) return false
+        // Explicit memory commands stay on the separately guarded PersonalMemorySkill path.
+        if (!personalStatement.containsMatchIn(text) || memoryInstruction.containsMatchIn(text)) return false
+        if (sensitivePattern.containsMatchIn(text) || !permitted()) return false
 
         val deterministic = extractFact(text)
         if (deterministic != null) {
-            return store.rememberIfNew(deterministic)
+            return store.rememberIfNew(deterministic, ::permitted)
         }
 
         // Only run background LLM reflection when Gemma is already loaded and the message sounds personal.
@@ -50,7 +53,15 @@ internal class MemoryLearner(
         if (raw.isBlank() || raw.equals("NONE", ignoreCase = true) || sensitivePattern.containsMatchIn(raw)) {
             return false
         }
-        return store.rememberIfNew(raw)
+        return store.rememberIfNew(raw, ::permitted)
+    }
+
+    private suspend fun permitted(): Boolean = try {
+        allowLearning()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        false
     }
 
     private fun extractFact(text: String): String? {
@@ -67,8 +78,13 @@ internal class MemoryLearner(
     private data class Rule(val regex: Regex, val format: (String) -> String)
 
     private companion object {
+        val personalStatement = Regex("""^(?:i|my)\b""", RegexOption.IGNORE_CASE)
+        val memoryInstruction = Regex(
+            """\b(?:remember|forget|memorize|memorise|don['\u2019]?t save|do not save|off the record)\b""",
+            RegexOption.IGNORE_CASE,
+        )
         val sensitivePattern = Regex(
-            """\b(?:password|passcode|pin|otp|cvv|card number|ssn|aadhaar|pan number|secret key|api key)\b""",
+            """\b(?:password|passcode|pin|otp|cvv|card number|ssn|aadhaar|pan number|secret key|api key|verification code|security code|sign[- ]in code)\b""",
             RegexOption.IGNORE_CASE,
         )
         val personalSignal = Regex(

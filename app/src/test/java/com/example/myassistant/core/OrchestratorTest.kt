@@ -59,6 +59,264 @@ val stubContext = object : SkillContext {
 @OptIn(ExperimentalCoroutinesApi::class)
 class OrchestratorTest {
     @Test
+    fun stale_mic_grants_cannot_restart_capture_or_interrupt_a_new_turn() = runTest {
+        val clock = TestTimeSource()
+        val mic = "android.permission.RECORD_AUDIO"
+        val results = ArrayDeque<SttResult>(List(4) { SttResult.Failure(SttFailure.NO_PERMISSION) })
+        val tts = FakeTts()
+        val assistant = Orchestrator(FakeStt(results), tts, SkillRouter(listOf(EchoSkill())), stubContext, this, clock = clock)
+        assistant.onTrigger()
+        advanceUntilIdle()
+        assistant.cancel()
+        assistant.onPermissionResult(mic, true)
+        advanceUntilIdle()
+        assertEquals(3, results.size)
+        assistant.onTrigger()
+        advanceUntilIdle()
+        clock += 45.seconds
+        assistant.onPermissionResult(mic, true)
+        advanceUntilIdle()
+        assertEquals(2, results.size)
+        assistant.onTrigger()
+        advanceUntilIdle()
+        assistant.onPermissionResult(mic, false)
+        assistant.onPermissionResult(mic, true)
+        advanceUntilIdle()
+        assertEquals(1, results.size)
+        assistant.onTrigger()
+        advanceUntilIdle()
+        val replies = mutableListOf<String>()
+        backgroundScope.launch {
+            assistant.events.collect { if (it is AssistantEvent.Responded) replies += it.response.display }
+        }
+        runCurrent()
+        assistant.onText("echo typed")
+        assistant.onPermissionResult(mic, true)
+        runCurrent()
+        assertEquals(listOf("typed"), replies)
+        assertEquals(4, tts.spoken.size)
+        assertEquals(AssistantState.IDLE, assistant.state.value)
+    }
+
+    @Test
+    fun live_noise_and_timeouts_share_one_retry_until_a_real_turn() = runTest {
+        val results = ArrayDeque(listOf(
+            SttResult.Text("(Music)"), SttResult.Text("echo recovered"),
+            SttResult.Failure(SttFailure.TIMEOUT), SttResult.Text("[BLANK_AUDIO]"),
+            SttResult.Text("echo next"),
+        ))
+        val tts = FakeTts()
+        val assistant = Orchestrator(FakeStt(results), tts, SkillRouter(listOf(EchoSkill())), stubContext, this)
+        assistant.startLiveVoice()
+        advanceUntilIdle()
+        assertEquals(listOf("recovered"), tts.spoken)
+        assertEquals(1, results.size)
+        assertFalse(assistant.liveVoiceActive.value)
+        assistant.onTalk()
+        advanceUntilIdle()
+        assertEquals(listOf("recovered", "next"), tts.spoken)
+    }
+
+    @Test
+    fun a_grant_retries_only_once_even_when_the_device_still_denies_recording() = runTest {
+        val results = ArrayDeque<SttResult>(List(2) { SttResult.Failure(SttFailure.NO_PERMISSION) })
+        val tts = FakeTts()
+        val assistant = Orchestrator(FakeStt(results), tts, SkillRouter(listOf(EchoSkill())), stubContext, this)
+        assistant.onTalk()
+        advanceUntilIdle()
+        repeat(2) {
+            assistant.onPermissionResult("android.permission.RECORD_AUDIO", true)
+            advanceUntilIdle()
+        }
+        assertEquals(listOf(Spoken.NEED_MIC, Spoken.NEED_MIC), tts.spoken)
+        assertEquals(AssistantState.IDLE, assistant.state.value)
+    }
+
+    @Test
+    fun live_interruption_reuses_captured_speech_without_reopening_the_mic() = runTest {
+        var listenCount = 0
+        val stt = object : SttEngine {
+            override suspend fun listen(): SttResult {
+                listenCount++
+                return if (listenCount == 1) SttResult.Text("echo long answer") else SttResult.Failure(SttFailure.TIMEOUT)
+            }
+            override fun cancel() = Unit
+        }
+        val spoken = mutableListOf<String>()
+        val tts = object : TtsEngine {
+            override suspend fun speak(text: String) {
+                spoken += text
+                if (text == "long answer") awaitCancellation()
+            }
+            override fun stop() = Unit
+        }
+        val pcm = shortArrayOf(10, 20, 30)
+        val assistant = Orchestrator(
+            stt, tts, SkillRouter(listOf(EchoSkill())), stubContext, this,
+            bargeInMonitor = { _, interrupt -> if (interrupt()) pcm else null },
+            decodeInterruption = { recording ->
+                assertTrue(recording === pcm)
+                assertEquals(1, listenCount)
+                SttResult.Text("stop listening")
+            },
+        )
+        assistant.startLiveVoice()
+        advanceUntilIdle()
+        assertEquals(listOf("long answer", "Okay."), spoken)
+        assertTrue(pcm.all { it == 0.toShort() })
+        assertEquals(1, listenCount)
+    }
+
+    @Test
+    fun live_approval_does_not_accept_overlapping_audio_but_keeps_post_prompt_voice() = runTest {
+        val promptStarted = CompletableDeferred<Unit>()
+        val finishPrompt = CompletableDeferred<Unit>()
+        var promptFinished = false
+        var acceptedAfterPrompt = false
+        var listenCount = 0
+        var overlappedCapture = false
+        val stt = object : SttEngine {
+            override suspend fun listen(): SttResult =
+                if (listenCount++ == 0) SttResult.Text("delete everything") else SttResult.Text("stop listening")
+
+            override suspend fun listenForConfirmation(): SttResult {
+                acceptedAfterPrompt = promptFinished
+                return SttResult.Text("yes")
+            }
+
+            override fun cancel() = Unit
+        }
+        val spoken = mutableListOf<String>()
+        val tts = object : TtsEngine {
+            override suspend fun speak(text: String) {
+                spoken += text
+                if (text == "Are you sure?") {
+                    promptStarted.complete(Unit)
+                    finishPrompt.await()
+                    promptFinished = true
+                }
+            }
+
+            override fun stop() = Unit
+        }
+        val assistant = Orchestrator(
+            stt, tts, SkillRouter(listOf(AskSkill())), stubContext, this,
+            bargeInMonitor = { _, interrupt ->
+                if (!promptFinished) overlappedCapture = true
+                if (interrupt()) shortArrayOf(1, 2, 3) else null
+            },
+            decodeInterruption = { SttResult.Text("yes") },
+        )
+        assistant.startLiveVoice()
+        promptStarted.await()
+        runCurrent()
+        assertFalse(overlappedCapture)
+        assertFalse(acceptedAfterPrompt)
+        finishPrompt.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(acceptedAfterPrompt)
+        assertEquals(listOf("Are you sure?", "Deleted.", "Okay."), spoken)
+    }
+
+    @Test
+    fun mic_transcript_edit_is_explicit_and_submits_once_as_a_new_turn() = runTest {
+        val speech = FakeStt(ArrayDeque(listOf(SttResult.Text("echo original transcript"))))
+        val assistant = Orchestrator(speech, FakeTts(), SkillRouter(listOf(EchoSkill())), stubContext, this)
+        val events = mutableListOf<AssistantEvent>()
+        backgroundScope.launch { assistant.events.collect { events += it } }
+        runCurrent()
+
+        assistant.onTrigger()
+        advanceUntilIdle()
+        runCurrent()
+        val correction = checkNotNull(assistant.transcriptCorrection.value)
+        assertEquals("echo original transcript", correction.text)
+        assertEquals(correction, assistant.beginTranscriptCorrection(correction.id))
+        assertFalse(assistant.submitTranscriptCorrection(correction.id, " "))
+        assertEquals(listOf(AssistantEvent.Heard(correction.text)), events.filterIsInstance<AssistantEvent.Heard>())
+
+        assertTrue(assistant.submitTranscriptCorrection(correction.id, "echo edited transcript"))
+        assertFalse(assistant.submitTranscriptCorrection(correction.id, "echo duplicate"))
+        advanceUntilIdle()
+        runCurrent()
+        assertEquals(listOf("echo original transcript", "echo edited transcript"),
+            events.filterIsInstance<AssistantEvent.Heard>().map { it.text })
+        assertEquals("edited transcript", events.filterIsInstance<AssistantEvent.Responded>().last().response.display)
+        assertNull(assistant.transcriptCorrection.value)
+    }
+
+    @Test
+    fun correction_never_answers_new_approval_or_permission_and_typed_text_is_not_a_mic_turn() = runTest {
+        val speech = FakeStt(ArrayDeque(listOf(
+            SttResult.Text("echo original transcript"),
+            SttResult.Text("request access"),
+        )))
+        val requestPermission = object : Skill {
+            override val id = "request-access"
+            override fun match(utterance: Utterance) = Match(1f).takeIf { utterance.text == "request access" }
+            override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match) =
+                AssistantResponse("Access needed", needsPermission = "example.permission.TEST")
+        }
+        val assistant = Orchestrator(
+            speech, FakeTts(), SkillRouter(listOf(EchoSkill(), AskSkill(), requestPermission)), stubContext, this,
+            clock = TestTimeSource(),
+        )
+        assistant.onText("echo typed first")
+        runCurrent()
+        assertNull(assistant.transcriptCorrection.value)
+        assistant.onTrigger()
+        runCurrent()
+        val correction = checkNotNull(assistant.transcriptCorrection.value)
+        assistant.onText("delete everything")
+        runCurrent()
+        val approval = checkNotNull(assistant.approval.value)
+        assertNull(assistant.beginTranscriptCorrection(correction.id))
+        assertFalse(assistant.submitTranscriptCorrection(correction.id, "yes"))
+        assertEquals(approval, assistant.approval.value)
+        assistant.onApproval(approval.id, false)
+        runCurrent()
+        assertNull(assistant.transcriptCorrection.value)
+
+        assistant.onTrigger()
+        runCurrent()
+        assertNull(assistant.transcriptCorrection.value)
+        assertFalse(assistant.submitTranscriptCorrection(correction.id, "echo stale"))
+    }
+
+    @Test
+    fun editing_in_live_voice_ends_capture_and_routes_nothing_until_explicit_send() = runTest {
+        var listenCount = 0
+        var captureStopped = false
+        val speech = object : SttEngine {
+            override suspend fun listen(): SttResult {
+                if (listenCount++ == 0) return SttResult.Text("echo from mic")
+                try { awaitCancellation() } finally { captureStopped = true }
+            }
+            override fun cancel() = Unit
+        }
+        val assistant = Orchestrator(speech, FakeTts(), SkillRouter(listOf(EchoSkill())), stubContext, this)
+        val events = mutableListOf<AssistantEvent>()
+        backgroundScope.launch { assistant.events.collect { events += it } }
+        runCurrent()
+        assistant.startLiveVoice()
+        advanceTimeBy(250)
+        runCurrent()
+        assertTrue(assistant.liveVoiceActive.value)
+        assertEquals(2, listenCount)
+        val correction = checkNotNull(assistant.transcriptCorrection.value)
+        assertFalse(assistant.submitTranscriptCorrection(correction.id, "echo should not send"))
+        assertEquals(correction, assistant.beginTranscriptCorrection(correction.id))
+        runCurrent()
+        assertFalse(assistant.liveVoiceActive.value)
+        assertTrue(captureStopped)
+        assertEquals(listOf(AssistantEvent.Heard("echo from mic")), events.filterIsInstance<AssistantEvent.Heard>())
+        assertTrue(assistant.submitTranscriptCorrection(correction.id, "echo fixed"))
+        advanceUntilIdle()
+        runCurrent()
+        assertEquals(listOf("echo from mic", "echo fixed"), events.filterIsInstance<AssistantEvent.Heard>().map { it.text })
+    }
+
+    @Test
     fun missed_chat_speech_is_displayed_and_spoken() = runTest {
         val stt = FakeStt(ArrayDeque(listOf(SttResult.Failure(SttFailure.NO_MATCH))))
         val tts = FakeTts()

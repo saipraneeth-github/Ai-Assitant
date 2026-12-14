@@ -18,11 +18,14 @@ import androidx.core.content.ContextCompat
 import com.example.myassistant.core.SttEngine
 import com.example.myassistant.core.SttFailure
 import com.example.myassistant.core.SttResult
+import com.example.myassistant.core.Utterance
 import com.example.myassistant.core.WakeCommandCapture
 import com.example.myassistant.service.VoiceForegroundService
+import com.example.myassistant.skills.CalculatorSkill
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.awaitClose
@@ -109,20 +112,25 @@ class AndroidSttEngine(
             val locale = if (shortEnglishReply && requested.language != "en") Locale.forLanguageTag("en-IN") else requested
             val wakeCommand = currentCoroutineContext()[WakeCommandCapture.Key] != null
             val canTryEnglishCommand = !shortEnglishReply && locale.language == "en" && localeOverride == null
-            var priorLocalFailure: SttResult.Failure? = null
+            var triedEnglish = false
+            var triedOffline = false
+            suspend fun englishOnce(): SttResult? {
+                if (triedEnglish) return null
+                triedEnglish = true
+                return englishCommandSpeech(onRmsChanged)
+            }
+            suspend fun offlineOnce(): SttResult? {
+                if (triedOffline) return null
+                triedOffline = true
+                return offlineSpeech?.invoke(locale, confirmation, onPartial, onRmsChanged)
+            }
+            // Local providers use null for a missing pack before capture. A non-null failure
+            // may have come from decoding an already recorded utterance, even UNAVAILABLE.
             if (!shortEnglishReply) {
                 if (wakeCommand && canTryEnglishCommand) {
-                    val local = englishCommandSpeech(onRmsChanged)
-                    if (local is SttResult.Text || (local is SttResult.Failure && local.reason == SttFailure.NO_PERMISSION)) {
-                        return@withMicrophone local
-                    }
-                    if (local is SttResult.Failure) priorLocalFailure = local
+                    englishOnce()?.let { return@withMicrophone it }
                 }
-                val indic = localSpeech(locale, onRmsChanged)
-                if (indic is SttResult.Text || (indic is SttResult.Failure && indic.reason == SttFailure.NO_PERMISSION)) {
-                    return@withMicrophone indic
-                }
-                if (indic is SttResult.Failure && priorLocalFailure == null) priorLocalFailure = indic
+                localSpeech(locale, onRmsChanged)?.let { return@withMicrophone it }
             }
             // Only bypass Android's on-device SpeechRecognizer up front when the device has NO
             // platform on-device recognizer. When Android on-device recognition IS available,
@@ -133,67 +141,41 @@ class AndroidSttEngine(
             if (localeOverride == null && replyHints == null && !wakeCommand && !indicLocaleRun &&
                 preferLocalModel() && !androidOnDeviceReady
             ) {
-                offlineSpeech?.invoke(locale, confirmation, onPartial, onRmsChanged)?.let { local ->
-                    if (local is SttResult.Text ||
-                        (local is SttResult.Failure && local.reason in setOf(SttFailure.NO_MATCH, SttFailure.TIMEOUT, SttFailure.NO_PERMISSION))
-                    ) {
-                        return@withMicrophone local
-                    }
-                }
-                if (canTryEnglishCommand) {
-                    englishCommandSpeech(onRmsChanged)?.let { return@withMicrophone it }
-                }
+                offlineOnce()?.let { return@withMicrophone it }
             }
-            if (!shortEnglishReply && canTryEnglishCommand && !wakeCommand && !SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
-                val local = englishCommandSpeech(onRmsChanged)
-                if (local is SttResult.Text || (local is SttResult.Failure && local.reason == SttFailure.NO_PERMISSION)) {
-                    return@withMicrophone local
-                }
-                if (local is SttResult.Failure && priorLocalFailure == null) priorLocalFailure = local
+            if (canTryEnglishCommand && !wakeCommand && !androidOnDeviceReady) {
+                englishOnce()?.let { return@withMicrophone it }
             }
             val interpreter = localeOverride != null
             val primary = runSession(confirmation, locale, interpreter, onPartial, onRmsChanged, replyHints)
-            if (primary is SttResult.Text) return@withMicrophone primary
-            if (confirmation && primary is SttResult.Failure && primary.reason in setOf(SttFailure.NO_MATCH, SttFailure.TIMEOUT)) {
-                offlineSpeech?.invoke(locale, true, onPartial, onRmsChanged)?.let { if (it is SttResult.Text) return@withMicrophone it }
-                if (locale.language == "en") {
-                    englishCommandSpeech(onRmsChanged)?.let { if (it is SttResult.Text) return@withMicrophone it }
-                }
-            }
+            // Confirmation re-prompts belong to the orchestrator, not another silent recording.
+            if (!primary.setupFailed) return@withMicrophone primary.result
             if (!primary.needsRegionalFallback()) {
-                if (!wakeCommand && primary is SttResult.Failure &&
-                    primary.reason in setOf(SttFailure.BUSY, SttFailure.UNAVAILABLE, SttFailure.OTHER)
-                ) {
-                    offlineSpeech?.invoke(locale, confirmation, onPartial, onRmsChanged)?.let { return@withMicrophone it }
+                if (!wakeCommand) {
+                    offlineOnce()?.let { return@withMicrophone it }
                     if (canTryEnglishCommand) {
-                        englishCommandSpeech(onRmsChanged)?.let { return@withMicrophone it }
+                        englishOnce()?.let { return@withMicrophone it }
                     }
                 }
-                return@withMicrophone priorLocalFailure?.takeIf { primary is SttResult.Failure && primary.reason == SttFailure.UNAVAILABLE } ?: primary
+                return@withMicrophone primary.result
             }
 
             // Before waiting 5s on a regional Android SpeechRecognizer fallback (which often misses
             // speech on some devices), use our installed on-device Silero VAD + Whisper/Moonshine ASR.
-            if (localeOverride == null && replyHints == null && !wakeCommand && priorLocalFailure == null) {
-                offlineSpeech?.invoke(locale, confirmation, onPartial, onRmsChanged)?.let { local ->
-                    if (local is SttResult.Text ||
-                        (local is SttResult.Failure && local.reason in setOf(SttFailure.NO_MATCH, SttFailure.TIMEOUT, SttFailure.NO_PERMISSION))
-                    ) {
-                        return@withMicrophone local
-                    }
-                }
+            if (localeOverride == null && replyHints == null && !wakeCommand) {
+                offlineOnce()?.let { return@withMicrophone it }
             }
 
             val englishFallback = offlineEnglishFallback(locale)
             if (englishFallback != null) {
                 onPartial("")
                 val fallback = runSession(confirmation, englishFallback, interpreter, onPartial, onRmsChanged, replyHints)
-                if (fallback is SttResult.Text) return@withMicrophone fallback
+                if (!fallback.setupFailed) return@withMicrophone fallback.result
                 if (!fallback.needsRegionalFallback()) {
                     if (canTryEnglishCommand && !wakeCommand) {
-                        englishCommandSpeech(onRmsChanged)?.let { return@withMicrophone it }
+                        englishOnce()?.let { return@withMicrophone it }
                     }
-                    return@withMicrophone fallback
+                    return@withMicrophone fallback.result
                 }
             }
 
@@ -201,18 +183,20 @@ class AndroidSttEngine(
             if (alternative != null) {
                 onPartial("")
                 val altResult = runSession(confirmation, alternative, interpreter, onPartial, onRmsChanged, replyHints)
-                if (altResult is SttResult.Text || !altResult.needsRegionalFallback()) return@withMicrophone altResult
+                if (!altResult.needsRegionalFallback()) return@withMicrophone altResult.result
             }
 
             if (canTryEnglishCommand && !wakeCommand) {
-                englishCommandSpeech(onRmsChanged)?.let { return@withMicrophone it }
+                englishOnce()?.let { return@withMicrophone it }
             }
-            priorLocalFailure ?: primary
-        } catch (e: SecurityException) {
-            Log.e(TAG, "listen permission denied", e)
+            primary.result
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: SecurityException) {
+            Log.e(TAG, "listen permission denied")
             SttResult.Failure(SttFailure.NO_PERMISSION)
-        } catch (e: IllegalStateException) {
-            Log.e(TAG, "listen unavailable: ${e.message}", e)
+        } catch (_: IllegalStateException) {
+            Log.e(TAG, "listen unavailable")
             SttResult.Failure(SttFailure.UNAVAILABLE)
         } finally {
             activeSession.set(null)
@@ -258,13 +242,13 @@ class AndroidSttEngine(
         onPartial: (String) -> Unit,
         onRmsChanged: (Float) -> Unit,
         replyHints: List<String>?,
-    ): SttResult {
+    ): RecognitionAttempt {
         val wakeCommand = currentCoroutineContext()[WakeCommandCapture.Key] != null
         val session = SpeechSession(stitch = !wakeCommand && !confirmation && !interpreter && replyHints == null && stitchDictation()) { confirm ->
             recognize(confirm, locale, interpreter, replyHints)
         }
         activeSession.set(session)
-        return session.listen(confirmation, onPartial, onRmsChanged)
+        return session.listenAttempt(confirmation, onPartial, onRmsChanged)
     }
 
     override fun finishListening() {
@@ -297,21 +281,22 @@ class AndroidSttEngine(
 
         val id = ++nextSegment
         val rec = try {
-            VoiceForegroundService.newOfflineRecognizer(context, allowOnlineFallback = true)
+            VoiceForegroundService.newOfflineRecognizer(context)
         } catch (e: SecurityException) {
-            Log.e(TAG, "segment=$id permission denied", e)
+            Log.e(TAG, "segment=$id permission denied")
             finish(RecognitionEvent.Error(SttFailure.NO_PERMISSION))
             return@callbackFlow
         } catch (e: RuntimeException) {
-            Log.e(TAG, "segment=$id recognizer creation failed: ${e.message}", e)
-            finish(RecognitionEvent.Error(SttFailure.OTHER, retryable = true))
+            Log.e(TAG, "segment=$id recognizer creation failed: ${e.javaClass.simpleName}")
+            finish(RecognitionEvent.Error(SttFailure.OTHER, retryable = true, setupFailure = true))
             return@callbackFlow
         }
         if (rec == null) {
-            finish(RecognitionEvent.Error(SttFailure.UNAVAILABLE))
+            finish(RecognitionEvent.Error(SttFailure.UNAVAILABLE, setupFailure = true))
             return@callbackFlow
         }
 
+        val setup = RecognitionSetupGuard()
         var started = false
         var ready = false
         var heardPartial = false
@@ -325,6 +310,7 @@ class AndroidSttEngine(
 
         val listener = object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
+                setup.markCapture()
                 if (ready || started) return
                 ready = true
                 val now = SystemClock.elapsedRealtime()
@@ -333,9 +319,13 @@ class AndroidSttEngine(
                 trySend(RecognitionEvent.Ready)
             }
 
-            override fun onBeginningOfSpeech() = noteSpeech()
+            override fun onBeginningOfSpeech() {
+                setup.markCapture()
+                noteSpeech()
+            }
 
             override fun onPartialResults(partialResults: Bundle?) {
+                setup.markCapture()
                 val text = partialResults.bestTranscript() ?: return
                 if (!heardPartial) {
                     heardPartial = true
@@ -346,21 +336,25 @@ class AndroidSttEngine(
             }
 
             override fun onEndOfSpeech() {
+                setup.markCapture()
                 Log.d(TAG, "segment=$id speechEndedAtMs=${SystemClock.elapsedRealtime()}")
             }
 
             override fun onError(error: Int) {
                 Log.i("MyAssistant", "recognizer=ended mode=stt status=error code=$error speech_started=$started")
-                finish(mapError(error))
+                finish(setup.error(error))
             }
 
             override fun onResults(results: Bundle?) {
-                val text = results.bestTranscript()
+                val text = results.bestTranscript(
+                    preferStructuredMath = !confirmation && !interpreter && replyHints == null && locale.language == "en",
+                )
                 Log.i("MyAssistant", "recognizer=ended mode=stt status=result usable=${text != null}")
                 finish(if (text == null) RecognitionEvent.Error(SttFailure.NO_MATCH) else RecognitionEvent.Final(text))
             }
 
             override fun onRmsChanged(rmsdB: Float) {
+                setup.markCapture()
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastRmsEmitMs < 45L) return
                 lastRmsEmitMs = now
@@ -368,7 +362,7 @@ class AndroidSttEngine(
                 trySend(RecognitionEvent.Rms(normalized))
             }
 
-            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onBufferReceived(buffer: ByteArray?) = setup.markCapture()
             override fun onEvent(eventType: Int, params: Bundle?) {}
         }
 
@@ -376,11 +370,11 @@ class AndroidSttEngine(
             rec.setRecognitionListener(listener)
             rec.startListening(recognitionIntent(confirmation, locale, interpreter, replyHints))
         } catch (e: SecurityException) {
-            Log.e(TAG, "segment=$id startListening permission denied", e)
+            Log.e(TAG, "segment=$id startListening permission denied")
             finish(RecognitionEvent.Error(SttFailure.NO_PERMISSION))
         } catch (e: RuntimeException) {
-            Log.e(TAG, "segment=$id startListening failed: ${e.message}", e)
-            finish(RecognitionEvent.Error(SttFailure.OTHER, retryable = true))
+            Log.e(TAG, "segment=$id startListening failed: ${e.javaClass.simpleName}")
+            finish(RecognitionEvent.Error(SttFailure.OTHER))
         }
         awaitClose {
             runCatching { rec.cancel() }
@@ -432,38 +426,10 @@ class AndroidSttEngine(
             }
         }
 
-    private fun Bundle?.bestTranscript(): String? {
+    private fun Bundle?.bestTranscript(preferStructuredMath: Boolean = false): String? {
         val candidates = this?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) ?: return null
         val scores = this.getFloatArray(SpeechRecognizer.CONFIDENCE_SCORES)
-        if (scores != null && scores.size == candidates.size) {
-            var bestText: String? = null
-            var bestScore = Float.NEGATIVE_INFINITY
-            for (i in candidates.indices) {
-                val text = candidates[i]?.trim().orEmpty()
-                if (text.isNotEmpty() && scores[i] > bestScore) {
-                    bestScore = scores[i]
-                    bestText = text
-                }
-            }
-            if (bestText != null) return bestText
-        }
-        return candidates.firstOrNull { !it.isNullOrBlank() }?.trim()
-    }
-
-    private fun mapError(error: Int): RecognitionEvent.Error = when (error) {
-        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> RecognitionEvent.Error(SttFailure.NO_PERMISSION)
-        SpeechRecognizer.ERROR_NO_MATCH -> RecognitionEvent.Error(SttFailure.NO_MATCH)
-        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> RecognitionEvent.Error(SttFailure.TIMEOUT)
-        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
-            RecognitionEvent.Error(SttFailure.UNAVAILABLE)
-        SpeechRecognizer.ERROR_RECOGNIZER_BUSY, SpeechRecognizer.ERROR_TOO_MANY_REQUESTS ->
-            RecognitionEvent.Error(SttFailure.BUSY, retryable = true)
-        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
-            RecognitionEvent.Error(SttFailure.NETWORK)
-        SpeechRecognizer.ERROR_SERVER, SpeechRecognizer.ERROR_SERVER_DISCONNECTED,
-        SpeechRecognizer.ERROR_CLIENT, SpeechRecognizer.ERROR_AUDIO ->
-            RecognitionEvent.Error(SttFailure.OTHER, retryable = true)
-        else -> RecognitionEvent.Error(SttFailure.OTHER)
+        return bestRecognitionTranscript(candidates, scores, preferStructuredMath)
     }
 
     private companion object {
@@ -471,11 +437,70 @@ class AndroidSttEngine(
     }
 }
 
-private fun SttResult.needsRegionalFallback(): Boolean =
-    this is SttResult.Failure && (reason == SttFailure.UNAVAILABLE || reason == SttFailure.NETWORK)
+private val arithmeticRecognizer = CalculatorSkill()
 
-// Some on-device services time out when asked about an unavailable regional English model.
-// Arm US English directly once before probing for any other installed regional variants.
+/**
+ * A close confidence alternative can repair a muddled question lead-in, but only when the
+ * arithmetic expression agrees exactly. Never invent text, swap operands, change another
+ * intent into a calculation or reinterpret dictation/approval questions.
+ */
+internal fun bestRecognitionTranscript(
+    candidates: List<String?>,
+    scores: FloatArray?,
+    preferStructuredMath: Boolean,
+): String? {
+    val viable = candidates.mapIndexedNotNull { index, item ->
+        item?.trim()?.takeIf { it.isNotBlank() }?.let { index to it }
+    }
+    val first = viable.firstOrNull() ?: return null
+    if (scores == null || scores.size != candidates.size) return first.second
+    val ranked = viable.filter { scores[it.first] in 0f..1f }.sortedByDescending { scores[it.first] }
+    val primary = ranked.firstOrNull() ?: return first.second
+    if (!preferStructuredMath) return primary.second
+    fun expression(text: String) =
+        arithmeticRecognizer.match(Utterance(text))?.slots?.get("expression")?.filterNot(Char::isWhitespace)
+    val primaryMatch = arithmeticRecognizer.match(Utterance(primary.second))
+    if (primaryMatch == null || primaryMatch.slots.containsKey("expression")) return primary.second
+    val words = primary.second.split(Regex("""\s+"""))
+    val suffixMath = (1..minOf(4, words.lastIndex)).firstNotNullOfOrNull { drop ->
+        expression(words.drop(drop).joinToString(" "))
+    } ?: return primary.second
+    return ranked.drop(1).firstOrNull { (index, text) ->
+        scores[primary.first] - scores[index] <= 0.1f && expression(text) == suffixMath
+    }?.second ?: primary.second
+}
+
+internal fun RecognitionAttempt.needsRegionalFallback(): Boolean =
+    setupFailed && (result as? SttResult.Failure)?.reason == SttFailure.UNAVAILABLE
+
+/**
+ * One guard per platform listener. Latch on the callback side, before a bounded RMS queue
+ * can evict the speech event. Silence or missing callbacks never prove initialization failed.
+ */
+internal class RecognitionSetupGuard {
+    private var captureObserved = false
+
+    fun markCapture() {
+        captureObserved = true
+    }
+
+    fun error(code: Int): RecognitionEvent.Error = when (code) {
+        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
+            RecognitionEvent.Error(SttFailure.UNAVAILABLE, setupFailure = !captureObserved)
+        SpeechRecognizer.ERROR_RECOGNIZER_BUSY ->
+            RecognitionEvent.Error(SttFailure.BUSY, retryable = !captureObserved, setupFailure = !captureObserved)
+        SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> RecognitionEvent.Error(SttFailure.BUSY)
+        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> RecognitionEvent.Error(SttFailure.NO_PERMISSION)
+        SpeechRecognizer.ERROR_NO_MATCH -> RecognitionEvent.Error(SttFailure.NO_MATCH)
+        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> RecognitionEvent.Error(SttFailure.TIMEOUT)
+        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+            RecognitionEvent.Error(SttFailure.NETWORK)
+        // Includes client, server, audio and unknown errors, even before a ready callback.
+        else -> RecognitionEvent.Error(SttFailure.OTHER)
+    }
+}
+
+// After a confirmed setup failure only, try US English before probing other installed variants.
 internal fun offlineEnglishFallback(requested: Locale): Locale? =
     Locale.US.takeIf { requested.language == it.language && requested != it }
 

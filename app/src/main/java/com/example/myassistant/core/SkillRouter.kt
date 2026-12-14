@@ -1,6 +1,8 @@
 package com.example.myassistant.core
 
 import android.util.Log
+import com.example.myassistant.nlu.MediaAction
+import com.example.myassistant.nlu.PlaybackInstruction
 import com.example.myassistant.nlu.SemanticIntentBridge
 import kotlinx.coroutines.CancellationException
 
@@ -29,21 +31,34 @@ class SkillRouter(
      * with "There is no action waiting for confirmation."
      */
     private val hasConversationContext: () -> Boolean = { false },
+    private val onDirectTurnStarted: (utterance: Utterance, hasPendingAction: Boolean) -> Unit = { _, _ -> },
 ) {
     suspend fun handle(ctx: SkillContext, u: Utterance, pending: PendingAction? = null): AssistantResponse =
         handle(ctx, u, pending) {}
 
     internal suspend fun handle(ctx: SkillContext, u: Utterance, pending: PendingAction?, onExecute: () -> Unit): AssistantResponse =
         try {
+            if (u.origin == InputOrigin.DIRECT_USER) onDirectTurnStarted(u, pending != null)
+            val playback = if (u.origin == InputOrigin.DIRECT_USER) PlaybackInstruction.inspect(u.raw)
+                else PlaybackInstruction.Constraint.NONE
             val response = when {
                 u.origin != InputOrigin.DIRECT_USER -> AssistantResponse("I only run actions from your own commands.")
+                playback == PlaybackInstruction.Constraint.CONFLICT -> {
+                    Log.i(TAG, "route stage=playback_guard result=clarify")
+                    AssistantResponse(
+                        "I heard conflicting playback instructions. Nothing played. Please say the request again.",
+                    )
+                }
+                playback == PlaybackInstruction.Constraint.WITHHOLD -> searchWithoutPlayback(ctx, u, onExecute)
                 pending != null -> {
                     onExecute()
                     pending.onReply(u)
                 }
                 else -> route(ctx, u, onExecute)
             }
-            if (u.origin == InputOrigin.DIRECT_USER && response.pending == null && response.needsPermission == null) {
+            if (u.origin == InputOrigin.DIRECT_USER && playback != PlaybackInstruction.Constraint.CONFLICT &&
+                response.pending == null && response.needsPermission == null
+            ) {
                 onTurnCompleted?.invoke(u.raw, response)
             }
             response
@@ -56,6 +71,28 @@ class SkillRouter(
             Log.e("SkillRouter", "Skill failed: ${e.javaClass.simpleName}")   // no message: may contain PII
             AssistantResponse(Spoken.failed("that request"))
         }
+
+    private suspend fun searchWithoutPlayback(
+        ctx: SkillContext,
+        utterance: Utterance,
+        onExecute: () -> Unit,
+    ): AssistantResponse {
+        // Never pass a denial into a pending approval, learned correction, semantic matcher, or LLM.
+        // Only an independently matched, explicit search-only request can still reach the media tool.
+        if (!promptOverride.containsMatchIn(utterance.text) &&
+            !multipleCommands.containsMatchIn(utterance.text)
+        ) {
+            val media = skills.firstOrNull { it.id == "media" }
+            val match = media?.match(utterance)
+            if (media != null && match != null && match.slots["action"] == MediaAction.SEARCH.name &&
+                match.slots["searchOnly"] == "true" && match.slots["noPlayback"] == "true"
+            ) {
+                onExecute()
+                return media.run(ctx, utterance, match)
+            }
+        }
+        return AssistantResponse("Nothing played. If you want search results only, say the song and app again.")
+    }
 
     private suspend fun recordFailure(reason: String) {
         try { onFailure(reason) } catch (e: CancellationException) { throw e } catch (_: Exception) { }
@@ -74,6 +111,16 @@ class SkillRouter(
         if (multipleCommands.containsMatchIn(u.text) && !isCombinedSearch(u.raw) && !isCapture(u.text)) {
             return AssistantResponse("Please give me one command at a time.")
         }
+        // The Research prefix is reserved for a new, literal request. Never replay it
+        // through learned corrections or a semantically generated canonical command.
+        if (useCorrections) {
+            val research = skills.firstOrNull { it.id == "research" }
+            val explicit = research?.match(u)
+            if (research != null && explicit != null) {
+                onExecute()
+                return research.run(ctx, u, explicit)
+            }
+        }
         val ruleUtterance = normalizeForRules(u)
         if (useCorrections) {
             corrections?.handle(u) { target -> route(ctx, target, onExecute, false) }?.let { return it }
@@ -82,7 +129,7 @@ class SkillRouter(
             }
         }
         // STAGE 1: On-device deterministic command matching (with fast wake/politeness & STT pre-normalization)
-        val candidates = skills.mapNotNull { skill ->
+        val candidates = skills.filterNot { it.id == "research" }.mapNotNull { skill ->
             val direct = skill.match(u)
             val normalized = if (ruleUtterance.raw != u.raw) skill.match(ruleUtterance) else null
             val chosen = when {
@@ -149,7 +196,7 @@ class SkillRouter(
     }
 
     private fun matchStage1(u: Utterance): Pair<Skill, Match>? {
-        val candidates = skills.mapNotNull { skill -> skill.match(u)?.let { skill to it } }
+        val candidates = skills.filterNot { it.id == "research" }.mapNotNull { skill -> skill.match(u)?.let { skill to it } }
         return candidates.maxByOrNull { it.second.score }
     }
 

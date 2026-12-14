@@ -11,6 +11,17 @@ artifacts/
 *.class
 
 # Secrets and models
+.env
+.env.*
+!.env.example
+key.properties
+*.pfx
+*.p12
+*.sqlite
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
 *.jks
 *.keystore
 *.gguf

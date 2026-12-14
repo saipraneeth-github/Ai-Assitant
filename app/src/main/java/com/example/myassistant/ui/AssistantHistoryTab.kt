@@ -21,6 +21,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -49,14 +51,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.myassistant.data.ReminderEntity
+import com.example.myassistant.data.ChatEdit
 import com.example.myassistant.data.SavedChatSession
 import com.example.myassistant.skills.ToolPermission
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 
-private enum class MemoryVaultSegment { CHATS, REMINDERS, MEMORY, POLICIES }
+private enum class MemoryVaultSegment { CHATS, REMINDERS, POLICIES, MEMORY }
 
 @Composable
 internal fun HistoryTabContent(
@@ -69,7 +76,7 @@ internal fun HistoryTabContent(
     toolPolicies: List<ToolPolicySetting> = emptyList(),
     onRefreshMemory: () -> Unit = {},
     onAddMemory: (String) -> Unit = {},
-    onDeleteMemory: (Int) -> Unit = {},
+    onDeleteMemory: (MemoryEntry) -> Unit = {},
     onClearMemory: () -> Unit = {},
     onDismissMemoryMessage: () -> Unit = {},
     onToolPolicyChange: (String, ToolPermission) -> Unit = { _, _ -> },
@@ -77,15 +84,15 @@ internal fun HistoryTabContent(
     onNewChat: () -> Unit,
     onDeleteSession: (String) -> Unit,
     onClearChats: () -> Unit,
-    onDeleteReminder: (Long) -> Unit = {},
-    onClearReminders: () -> Unit = {},
+    onDeleteReminders: (List<ReminderEntity>) -> Unit = {},
+    onEditSession: (String, ChatEdit) -> Unit = { _, _ -> },
 ) {
     val colors = MaterialTheme.colorScheme
-    var segment by rememberSaveable { mutableStateOf(MemoryVaultSegment.MEMORY) }
+    var segment by rememberSaveable { mutableStateOf(MemoryVaultSegment.CHATS) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var memoryDraft by rememberSaveable { mutableStateOf("") }
     var confirmClear by remember { mutableStateOf(false) }
-    var confirmClearReminders by remember { mutableStateOf(false) }
+    var deletion by remember { mutableStateOf<List<ReminderEntity>>(emptyList()) }
     var confirmClearMemory by remember { mutableStateOf(false) }
     val timeFormat = remember { DateTimeFormatter.ofPattern("HH:mm") }
     val dateFormat = remember { DateTimeFormatter.ofPattern("MMM d, HH:mm") }
@@ -93,20 +100,21 @@ internal fun HistoryTabContent(
 
     LaunchedEffect(Unit) { onRefreshMemory() }
 
-    val filteredSessions = remember(chatSessions, searchQuery) {
-        val q = searchQuery.trim()
-        if (q.isEmpty()) chatSessions
-        else chatSessions.filter { session ->
-            session.title.contains(q, ignoreCase = true) ||
-                session.messages.any { it.text.contains(q, ignoreCase = true) }
-        }
+    var archived by rememberSaveable { mutableStateOf(false) }
+    val request = ChatSearchRequest(chatSessions, searchQuery.trim(), archived)
+    // A different query, archive filter, or committed snapshot gets a fresh result slot immediately.
+    // Late work cannot replace a newer result, even for A -> B -> A edits.
+    val results = remember(request) { mutableStateOf<List<SavedChatSession>?>(null) }
+    LaunchedEffect(request, segment) {
+        if (segment == MemoryVaultSegment.CHATS) results.value = request.search()
     }
+    val filteredSessions = results.value
 
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
-    LaunchedEffect(segment) { listState.scrollToItem(0) }
+    LaunchedEffect(segment, archived) { listState.scrollToItem(0) }
     Column(Modifier.fillMaxSize()) {
         AssistantSectionTabs(
-            options = listOf(MemoryVaultSegment.MEMORY, MemoryVaultSegment.REMINDERS, MemoryVaultSegment.CHATS, MemoryVaultSegment.POLICIES),
+            options = MemoryVaultSegment.entries,
             current = segment,
             label = {
                 when (it) {
@@ -213,7 +221,7 @@ internal fun HistoryTabContent(
                                             .size(32.dp)
                                             .clip(CircleShape)
                                             .semantics { contentDescription = "Delete memory" }
-                                            .clickable(role = Role.Button) { onDeleteMemory(entry.index) },
+                                            .clickable(role = Role.Button) { onDeleteMemory(entry) },
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         AssistantGlyph(AssistantIcon.DELETE, Modifier.size(15.dp), colors.onSurfaceVariant)
@@ -241,18 +249,32 @@ internal fun HistoryTabContent(
                                 value = searchQuery,
                                 onValueChange = { searchQuery = it.take(100) },
                                 modifier = Modifier.fillMaxWidth(),
-                                placeholder = { Text("Search past conversations…") },
+                                placeholder = { Text(if (archived) "Search archived chats" else "Search past conversations…") },
                                 leadingIcon = { AssistantGlyph(AssistantIcon.SEARCH, Modifier.size(16.dp), colors.onSurfaceVariant) },
                                 singleLine = true,
                                 shape = RoundedCornerShape(16.dp),
                             )
                         }
                     }
-                    if (filteredSessions.isEmpty()) {
+                    if (chatSessions.any { it.archived } || archived) {
+                        item {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                FilterChip(!archived, { archived = false }, label = { Text("Chats") })
+                                FilterChip(archived, { archived = true }, label = { Text("Archived") })
+                            }
+                        }
+                    }
+                    if (filteredSessions == null) {
+                        item { Text(if (searchQuery.isBlank()) "Loading chats…" else "Searching…") }
+                    } else if (filteredSessions.isEmpty()) {
                         item {
                             VaultEmptyCard(
                                 icon = AssistantIcon.HOME,
-                                title = if (searchQuery.isBlank()) "No saved chats yet" else "No matching conversations",
+                                title = when {
+                                    searchQuery.isNotBlank() -> "No matching conversations"
+                                    archived -> "No archived chats"
+                                    else -> "No saved chats yet"
+                                },
                                 body = "Conversations stay encrypted privately on your phone so you can pick up right where you left off.",
                             )
                         }
@@ -264,7 +286,10 @@ internal fun HistoryTabContent(
                                 .atZone(ZoneId.systemDefault())
                                 .format(dateFormat)
                             Surface(
-                                onClick = { onOpenSession(session.id) },
+                                onClick = {
+                                    if (!session.archived) onOpenSession(session.id)
+                                    else onEditSession(session.id, ChatEdit.Archive(false))
+                                },
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(20.dp),
                                 color = colors.surfaceContainerHigh,
@@ -280,7 +305,7 @@ internal fun HistoryTabContent(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     ) {
                                         Text(
-                                            text = session.title,
+                                            text = if (session.pinned) "Pinned · ${session.title}" else session.title,
                                             style = MaterialTheme.typography.titleMedium,
                                             color = colors.onSurface,
                                             maxLines = 1,
@@ -297,16 +322,7 @@ internal fun HistoryTabContent(
                                                 )
                                             }
                                         }
-                                        Box(
-                                            modifier = Modifier
-                                                .size(32.dp)
-                                                .clip(CircleShape)
-                                                .semantics { contentDescription = "Delete conversation" }
-                                                .clickable(role = Role.Button) { onDeleteSession(session.id) },
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            AssistantGlyph(AssistantIcon.DELETE, Modifier.size(15.dp), colors.onSurfaceVariant)
-                                        }
+                                        ChatOptions(session, onEditSession, onDeleteSession)
                                     }
                                     if (preview.isNotBlank()) {
                                         Text(
@@ -322,7 +338,7 @@ internal fun HistoryTabContent(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
                                         Text(
-                                            text = "${session.messages.size} messages",
+                                            text = if (session.archived) "Tap to restore" else "${session.messages.size} messages",
                                             style = MaterialTheme.typography.labelMedium,
                                             color = colors.onSurfaceVariant,
                                         )
@@ -362,7 +378,7 @@ internal fun HistoryTabContent(
                         val nowMs = System.currentTimeMillis()
                         items(reminders, key = { it.id }) { reminder ->
                             val statusLabel = when {
-                                reminder.fired -> "Fired"
+                                reminder.fired -> "Triggered"
                                 reminder.triggerAt <= nowMs -> "Overdue"
                                 else -> "Scheduled"
                             }
@@ -387,10 +403,10 @@ internal fun HistoryTabContent(
                                     )
                                     Box(
                                         modifier = Modifier
-                                            .size(32.dp)
+                                            .size(48.dp)
                                             .clip(CircleShape)
                                             .semantics { contentDescription = "Delete reminder" }
-                                            .clickable(role = Role.Button) { onDeleteReminder(reminder.id) },
+                                            .clickable(role = Role.Button) { deletion = listOf(reminder) },
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         AssistantGlyph(AssistantIcon.DELETE, Modifier.size(15.dp), colors.onSurfaceVariant)
@@ -405,7 +421,7 @@ internal fun HistoryTabContent(
                                         Text(
                                             text = statusLabel,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                            fontSize = 10.sp,
+                                            fontSize = 12.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             color = statusFg,
                                         )
@@ -417,11 +433,18 @@ internal fun HistoryTabContent(
                                         color = colors.onSurfaceVariant,
                                     )
                                 }
+                                reminder.triggeredAt?.let { time ->
+                                    val actual = Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()).format(reminderFormat)
+                                    Text("Triggered at $actual", style = MaterialTheme.typography.bodyMedium)
+                                }
+                                if (reminder.notificationRequested == false) {
+                                    Text("Couldn’t post a notification", color = colors.error)
+                                }
                             }
                         }
                         item {
                             OutlinedButton(
-                                onClick = { confirmClearReminders = true },
+                                onClick = { deletion = reminders.toList() },
                                 modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
                                 shape = RoundedCornerShape(14.dp),
                                 border = BorderStroke(1.dp, colors.error.copy(alpha = 0.45f)),
@@ -570,7 +593,7 @@ internal fun HistoryTabContent(
         AlertDialog(
             onDismissRequest = { confirmClear = false },
             title = { Text("Clear all chat history?") },
-            text = { Text("This deletes all saved conversations on this phone. Saved memories and notes are not affected.") },
+            text = { Text("This deletes all conversations on this phone, including pinned and archived chats. Saved memories and notes are not affected.") },
             confirmButton = {
                 TextButton(
                     onClick = { onClearChats(); confirmClear = false },
@@ -580,18 +603,20 @@ internal fun HistoryTabContent(
             dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
         )
     }
-    if (confirmClearReminders) {
+    if (deletion.isNotEmpty()) {
+        val single = deletion.singleOrNull()
+        val count = deletion.size
         AlertDialog(
-            onDismissRequest = { confirmClearReminders = false },
-            title = { Text("Delete all reminders?") },
-            text = { Text("This deletes all saved reminders and cancels their scheduled alarms.") },
+            onDismissRequest = { deletion = emptyList() },
+            title = { Text(if (single != null) "Delete this reminder?" else "Delete $count reminders?") },
+            text = { Text(single?.text ?: "This cancels the selected reminders. New or changed reminders will stay.") },
             confirmButton = {
                 TextButton(
-                    onClick = { onClearReminders(); confirmClearReminders = false },
+                    onClick = { onDeleteReminders(deletion); deletion = emptyList() },
                     colors = ButtonDefaults.textButtonColors(contentColor = colors.error),
-                ) { Text("Delete all") }
+                ) { Text("Delete") }
             },
-            dismissButton = { TextButton(onClick = { confirmClearReminders = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { deletion = emptyList() }) { Text("Cancel") } },
         )
     }
     if (confirmClearMemory) {
@@ -606,6 +631,110 @@ internal fun HistoryTabContent(
                 ) { Text("Clear all") }
             },
             dismissButton = { TextButton(onClick = { confirmClearMemory = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+/** The store publishes immutable snapshots. Compare by identity, not 200,000 message bodies. */
+internal class ChatSearchRequest(
+    private val sessions: List<SavedChatSession>,
+    private val query: String,
+    private val archived: Boolean,
+) {
+    override fun equals(other: Any?): Boolean = other is ChatSearchRequest &&
+        sessions === other.sessions && query == other.query && archived == other.archived
+
+    override fun hashCode(): Int = 31 * (31 * System.identityHashCode(sessions) + query.hashCode()) + archived.hashCode()
+
+    suspend fun search(): List<SavedChatSession> {
+        if (query.isNotBlank()) delay(180)
+        return withContext(Dispatchers.Default) {
+            visibleChats(sessions, query, archived) { ensureActive() }
+        }
+    }
+}
+
+internal fun visibleChats(
+    sessions: List<SavedChatSession>,
+    query: String,
+    archived: Boolean,
+    checkActive: () -> Unit = {},
+): List<SavedChatSession> {
+    val search = query.trim()
+    // Only reorder for display. Pinning must not change the most recent chat on cold start.
+    return sessions.filter { chat ->
+        checkActive()
+        chat.archived == archived && (search.isEmpty() || chat.title.contains(search, ignoreCase = true) ||
+            chat.messages.any { message ->
+                checkActive()
+                message.text.contains(search, ignoreCase = true)
+            })
+    }.sortedByDescending { it.pinned }
+}
+
+@Composable
+private fun ChatOptions(
+    session: SavedChatSession,
+    edit: (String, ChatEdit) -> Unit,
+    delete: (String) -> Unit,
+) {
+    var expanded by remember(session.id) { mutableStateOf(false) }
+    var name by remember(session.id) { mutableStateOf<String?>(null) }
+    var deleting by remember(session.id) { mutableStateOf(false) }
+    Box {
+        TextButton(
+            onClick = { expanded = true },
+            modifier = Modifier.semantics { contentDescription = "Conversation options" },
+        ) { Text("More") }
+        DropdownMenu(expanded, { expanded = false }) {
+            DropdownMenuItem(text = { Text("Rename") }, onClick = {
+                expanded = false
+                name = session.title
+            })
+            DropdownMenuItem(text = { Text(if (session.pinned) "Unpin" else "Pin") }, onClick = {
+                expanded = false
+                edit(session.id, ChatEdit.Pin(!session.pinned))
+            })
+            DropdownMenuItem(text = { Text(if (session.archived) "Restore" else "Archive") }, onClick = {
+                expanded = false
+                edit(session.id, ChatEdit.Archive(!session.archived))
+            })
+            DropdownMenuItem(text = { Text("Delete", color = MaterialTheme.colorScheme.error) }, onClick = {
+                expanded = false
+                deleting = true
+            })
+        }
+    }
+    name?.let { draft ->
+        AlertDialog(
+            onDismissRequest = { name = null },
+            title = { Text("Rename chat") },
+            text = {
+                OutlinedTextField(
+                    value = draft, onValueChange = { if (it.length <= 80) name = it },
+                    label = { Text("Chat name") }, singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton(enabled = draft.isNotBlank(), onClick = {
+                    name = null
+                    edit(session.id, ChatEdit.Rename(draft))
+                }) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { name = null }) { Text("Cancel") } },
+        )
+    }
+    if (deleting) {
+        AlertDialog(
+            onDismissRequest = { deleting = false },
+            title = { Text("Delete this chat?") },
+            text = { Text(session.title) },
+            confirmButton = {
+                TextButton(onClick = { deleting = false; delete(session.id) }) {
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = { TextButton(onClick = { deleting = false }) { Text("Cancel") } },
         )
     }
 }

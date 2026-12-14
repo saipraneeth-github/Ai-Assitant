@@ -15,10 +15,10 @@ import com.example.myassistant.core.LlmException
 import com.example.myassistant.core.Source
 import com.example.myassistant.core.SpeechPreferences
 import com.example.myassistant.data.LocalDocumentReader
+import com.example.myassistant.data.MemoryEditResult
 import com.example.myassistant.data.PersonalDocument
 import com.example.myassistant.data.PersonalKnowledgeIndex
 import com.example.myassistant.data.ReminderEntity
-import com.example.myassistant.data.SavedChatMessage
 import com.example.myassistant.data.SavedChatSession
 import com.example.myassistant.data.SettingsStore
 import com.example.myassistant.ir.IrCatalog
@@ -41,7 +41,7 @@ import com.example.myassistant.voice.BluetoothCommuteMonitor
 import java.time.Instant
 import java.time.LocalTime
 import java.time.ZoneId
-import java.util.UUID
+import java.io.IOException
 import kotlin.time.TimeSource
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -55,8 +55,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** One line in the debug model-status list (T-051): "Model installed: yes/no". */
@@ -80,6 +78,7 @@ data class TranscriptEntry(
     val lookupSuggestion: String? = null,
     val origin: AnswerOrigin = AnswerOrigin.LOCAL,
     val timestampMs: Long = System.currentTimeMillis(),
+    val panel: com.example.myassistant.core.ResponsePanel? = null,
 ) {
     enum class Kind { HEARD, RESPONDED }
 }
@@ -88,6 +87,13 @@ data class HistoryEntry(val opType: String, val time: LocalTime, val outcome: St
 
 /** One saved memory in the manager UI (T-083). [index] is the stable file-order id. */
 data class MemoryEntry(val index: Int, val text: String)
+
+internal fun MemoryEditResult.editMessage(): String? = when (this) {
+    MemoryEditResult.SAVED -> null
+    MemoryEditResult.DUPLICATE -> "This fact is already saved."
+    MemoryEditResult.STALE -> "Saved facts changed. Review the refreshed list and try again."
+    MemoryEditResult.INVALID -> "Enter a fact before saving."
+}
 
 internal data class ToolPolicySetting(
     val name: String,
@@ -103,6 +109,8 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     val state: StateFlow<AssistantState> = container.orchestrator.state
     val approval = container.orchestrator.approval
     val liveTranscript = container.orchestrator.liveTranscript
+    val transcriptCorrection = container.orchestrator.transcriptCorrection
+    internal val captureStage = container.orchestrator.captureStage
     val voiceLevel: StateFlow<Float> = container.orchestrator.voiceLevel
     val streamingResponse: StateFlow<String> = container.orchestrator.streamingResponse
     val liveVoiceActive: StateFlow<Boolean> = container.orchestrator.liveVoiceActive
@@ -115,13 +123,13 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         container.settings.setSpeechPreferences(preferences)
 
     val assistantName: StateFlow<String> = container.settings.assistantName
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SettingsStore.DEFAULT_ASSISTANT_NAME)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), container.settings.defaultAssistantName)
 
     val userDisplayName: StateFlow<String> = container.settings.userDisplayName
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
 
     val internetLookups: StateFlow<InternetLookups> = container.settings.internetLookups
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), InternetLookups.AUTO)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), InternetLookups.OFF)
 
     val homeCity: StateFlow<String> = container.settings.homeCity
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "")
@@ -132,6 +140,8 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     val unlockModelRam: StateFlow<Boolean> = container.settings.unlockModelRam
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
     val continuousVoiceChat: StateFlow<Boolean> = container.settings.continuousVoiceChat
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+    val showQuickActions: StateFlow<Boolean> = container.settings.showQuickActions
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
     val dailyDigestEnabled: StateFlow<Boolean> = container.settings.dailyDigestEnabled
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
@@ -185,30 +195,40 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun editMemory(index: Int, text: String) {
+    fun editMemory(entry: MemoryEntry, text: String) {
+        if (text.isBlank()) return
         viewModelScope.launch {
-            val ok = try {
-                container.personalMemoryStore.replaceAt(index, text)
+            val result = try {
+                container.personalMemoryStore.replaceAtResult(entry.index, text, expectedText = entry.text)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                false
+                _memoryMessage.value = "I couldn't update that memory."
+                refreshMemory()
+                return@launch
             }
-            if (ok) container.personalKnowledgeIndex.invalidate()
-            else _memoryMessage.value = "I couldn't update that memory."
+            if (result == MemoryEditResult.SAVED) container.personalKnowledgeIndex.invalidate()
+            _memoryMessage.value = result.editMessage()
             refreshMemory()
         }
     }
 
-    fun deleteMemory(index: Int) {
+    fun deleteMemory(entry: MemoryEntry) {
         viewModelScope.launch {
-            try {
-                container.personalMemoryStore.deleteAt(index)
-                container.personalKnowledgeIndex.invalidate()
+            val ok = try {
+                container.personalMemoryStore.deleteAt(entry.index, expectedText = entry.text)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 _memoryMessage.value = "I couldn't delete that memory."
+                refreshMemory()
+                return@launch
+            }
+            if (ok) {
+                container.personalKnowledgeIndex.invalidate()
+                _memoryMessage.value = null
+            } else {
+                _memoryMessage.value = "Saved facts changed. Review the refreshed list and try again."
             }
             refreshMemory()
         }
@@ -262,12 +282,17 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
                 _memoryMessage.value = doc?.note ?: "Couldn't read text from that file. Use Private Lens for scanned PDFs."
                 return@launch
             }
-            val saved = container.personalDocumentStore.add(
-                title = doc.title,
-                sourceType = if (mimeType?.contains("pdf", ignoreCase = true) == true) "pdf" else "text",
-                text = doc.text,
-                pageCount = doc.pageCount,
-            )
+            val saved = try {
+                container.personalDocumentStore.add(
+                    title = doc.title,
+                    sourceType = if (mimeType?.contains("pdf", ignoreCase = true) == true) "pdf" else "text",
+                    text = doc.text,
+                    pageCount = doc.pageCount,
+                )
+            } catch (_: IOException) {
+                _memoryMessage.value = "Couldn't save that document to local storage."
+                return@launch
+            }
             if (saved != null) {
                 container.personalKnowledgeIndex.invalidate()
                 refreshSecondBrain()
@@ -280,110 +305,108 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     fun deleteSecondBrainDocument(id: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            if (container.personalDocumentStore.delete(id)) {
-                container.personalKnowledgeIndex.invalidate()
-                refreshSecondBrain()
+            try {
+                if (container.personalDocumentStore.delete(id)) {
+                    container.personalKnowledgeIndex.invalidate()
+                    refreshSecondBrain()
+                }
+            } catch (_: IOException) {
+                _memoryMessage.value = "Couldn't delete that document from local storage."
             }
         }
     }
 
     // --- On-Device Multimodal "Private Lens" (Camera, Screenshot & PDF Vision) ----------------
-    private val _lensBusy = MutableStateFlow(false)
-    val lensBusy: StateFlow<Boolean> = _lensBusy
+    private val lensProgress = LensProgress()
+    val lensBusy: StateFlow<Boolean> = lensProgress.busy
 
-    fun analyzeCameraBitmap(bitmap: Bitmap, prompt: String, saveToSecondBrain: Boolean) {
-        if (_lensBusy.value) return
-        val effectivePrompt = prompt.trim().ifBlank { PrivateLensEngine.DEFAULT_IMAGE_PROMPT }
+    // In-memory only: survive rotation, but never attach a restored picker result to a new process.
+    private var pendingLens: LensTurn? = null
+
+    internal fun beginLensPick(prompt: String, save: Boolean): Boolean {
+        if (lensProgress.isBusy || pendingLens != null) return false
+        pendingLens = LensTurn(chat, prompt, save)
+        return true
+    }
+
+    internal fun hasCurrentLensPick(): Boolean = pendingLens?.isCurrent == true
+
+    internal fun takeLensPick(): LensTurn? {
+        val turn = pendingLens
+        pendingLens = null
+        return turn?.takeIf { it.isCurrent }
+    }
+
+    private fun runLens(turn: LensTurn, sourceType: String, analyze: suspend LensTurn.() -> LensResult) {
         viewModelScope.launch {
-            _lensBusy.value = true
-            addEntry(TranscriptEntry(TranscriptEntry.Kind.HEARD, "[Private Lens · Camera] $effectivePrompt"))
-            try {
-                val file = withContext(Dispatchers.IO) {
-                    PrivateLensEngine.saveBitmapToCache(bitmap, getApplication<Application>().cacheDir)
-                }
-                try {
-                    val result = container.privateLens.analyzeImage(file, effectivePrompt, sourceTitle = "Camera capture")
-                    handleLensResult(result, saveToSecondBrain, sourceType = "lens")
-                } finally {
-                    runCatching { file.delete() }
-                }
-            } finally {
-                _lensBusy.value = false
-            }
+            lensProgress.run(turn, analyze) { result -> handleLensResult(result, sourceType) }
         }
     }
 
-    fun analyzeImageUri(uri: Uri, prompt: String, saveToSecondBrain: Boolean) {
-        if (_lensBusy.value) return
-        val effectivePrompt = prompt.trim().ifBlank { PrivateLensEngine.DEFAULT_IMAGE_PROMPT }
-        viewModelScope.launch {
-            _lensBusy.value = true
-            try {
-                val copied = withContext(Dispatchers.IO) {
-                    PrivateLensEngine.copyUriToImageCache(getApplication(), uri, getApplication<Application>().cacheDir)
-                }
-                if (copied == null) {
-                    addEntry(TranscriptEntry(TranscriptEntry.Kind.RESPONDED, "I couldn't open that image."))
-                    return@launch
-                }
-                val (file, title) = copied
-                addEntry(TranscriptEntry(TranscriptEntry.Kind.HEARD, "[Private Lens · $title] $effectivePrompt"))
-                try {
-                    val result = container.privateLens.analyzeImage(file, effectivePrompt, sourceTitle = title)
-                    handleLensResult(result, saveToSecondBrain, sourceType = "lens")
-                } finally {
-                    runCatching { file.delete() }
-                }
-            } finally {
-                _lensBusy.value = false
+    internal fun analyzeCameraBitmap(bitmap: Bitmap, turn: LensTurn) =
+        runLens(turn, "lens") {
+            val effectivePrompt = prompt.trim().ifBlank { PrivateLensEngine.DEFAULT_IMAGE_PROMPT }
+            appendEntry(TranscriptEntry(TranscriptEntry.Kind.HEARD, "[Private Lens · Camera] $effectivePrompt"))
+            PrivateLensEngine.withCachedImage(prepare = {
+                PrivateLensEngine.saveBitmapToCache(bitmap, getApplication<Application>().cacheDir) to "Camera capture"
+            }) { file, title ->
+                container.privateLens.analyzeImage(file, effectivePrompt, sourceTitle = title)
             }
         }
-    }
 
-    fun analyzeDocumentUri(uri: Uri, mimeType: String?, prompt: String, saveToSecondBrain: Boolean) {
-        if (_lensBusy.value) return
-        val effectivePrompt = prompt.trim().ifBlank { PrivateLensEngine.DEFAULT_DOCUMENT_PROMPT }
-        viewModelScope.launch {
-            _lensBusy.value = true
-            addEntry(TranscriptEntry(TranscriptEntry.Kind.HEARD, "[Private Lens · Document] $effectivePrompt"))
-            try {
-                val result = container.privateLens.analyzeDocument(getApplication(), uri, mimeType, effectivePrompt)
-                handleLensResult(result, saveToSecondBrain, sourceType = "pdf")
-            } finally {
-                _lensBusy.value = false
+    internal fun analyzeImageUri(uri: Uri, turn: LensTurn) =
+        runLens(turn, "lens") {
+            val effectivePrompt = prompt.trim().ifBlank { PrivateLensEngine.DEFAULT_IMAGE_PROMPT }
+            PrivateLensEngine.withCachedImage(prepare = {
+                PrivateLensEngine.copyUriToImageCache(getApplication(), uri, getApplication<Application>().cacheDir)
+            }) { file, title ->
+                appendEntry(TranscriptEntry(TranscriptEntry.Kind.HEARD, "[Private Lens · $title] $effectivePrompt"))
+                container.privateLens.analyzeImage(file, effectivePrompt, sourceTitle = title)
             }
         }
-    }
 
-    private suspend fun handleLensResult(result: LensResult, saveToSecondBrain: Boolean, sourceType: String) {
+    internal fun analyzeDocumentUri(uri: Uri, mimeType: String?, turn: LensTurn) =
+        runLens(turn, "pdf") {
+            val effectivePrompt = prompt.trim().ifBlank { PrivateLensEngine.DEFAULT_DOCUMENT_PROMPT }
+            appendEntry(TranscriptEntry(TranscriptEntry.Kind.HEARD, "[Private Lens · Document] $effectivePrompt"))
+            container.privateLens.analyzeDocument(getApplication(), uri, mimeType, effectivePrompt)
+        }
+
+    private suspend fun LensTurn.handleLensResult(result: LensResult, sourceType: String) {
         when (result) {
             is LensResult.Ok -> {
                 var savedNote = ""
                 if (saveToSecondBrain && result.extractedContext.isNotBlank()) {
-                    val saved = container.personalDocumentStore.add(
-                        title = result.sourceTitle,
-                        sourceType = sourceType,
-                        text = result.extractedContext,
-                        pageCount = result.pageCount,
-                    )
-                    if (saved != null) {
+                    val saved = try {
+                        container.personalDocumentStore.add(
+                            title = result.sourceTitle,
+                            sourceType = sourceType,
+                            text = result.extractedContext,
+                            pageCount = result.pageCount,
+                        )
+                    } catch (_: IOException) {
+                        null
+                    }
+                    savedNote = if (saved != null) {
                         container.personalKnowledgeIndex.invalidate()
                         refreshSecondBrain()
-                        savedNote = " · Saved to Second Brain"
+                        " · Saved to Second Brain"
+                    } else {
+                        " · Not saved to Second Brain"
                     }
                 }
-                addEntry(
+                appendEntry(
                     TranscriptEntry(
                         kind = TranscriptEntry.Kind.RESPONDED,
                         text = result.answer,
                         keyPoints = listOf("${result.mode.label}$savedNote"),
-                        origin = AnswerOrigin.GEMMA,
+                        origin = if (result.usedModel) AnswerOrigin.GEMMA else AnswerOrigin.LOCAL,
                     ),
                 )
             }
-            is LensResult.ModelMissing -> addEntry(TranscriptEntry(TranscriptEntry.Kind.RESPONDED, result.message))
-            is LensResult.VisionUnsupported -> addEntry(TranscriptEntry(TranscriptEntry.Kind.RESPONDED, result.message))
-            is LensResult.Error -> addEntry(TranscriptEntry(TranscriptEntry.Kind.RESPONDED, result.message))
+            is LensResult.ModelMissing -> appendEntry(TranscriptEntry(TranscriptEntry.Kind.RESPONDED, result.message))
+            is LensResult.VisionUnsupported -> appendEntry(TranscriptEntry(TranscriptEntry.Kind.RESPONDED, result.message))
+            is LensResult.Error -> appendEntry(TranscriptEntry(TranscriptEntry.Kind.RESPONDED, result.message))
         }
     }
 
@@ -455,12 +478,17 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
             _gateLRunning.value = true
             try {
                 val manager = container.modelManager
-                manager.unloadAndAwait()
-                val outcome = MultimodalGate.probe(
-                    manager.modelFile(manager.active),
-                    getApplication<Application>().cacheDir,
-                )
-                _gateL.value = GateL.interpret(outcome)
+                val outcome = manager.withVisionModel { modelFile ->
+                    MultimodalGate.probe(modelFile, getApplication<Application>().cacheDir)
+                }
+                _gateL.value = if (outcome != null) {
+                    GateL.interpret(outcome)
+                } else {
+                    GateL.interpret(com.example.myassistant.llm.GateLOutcome.MODEL_ERROR).copy(
+                        headline = "Local model busy",
+                        detail = "Wait for the current local response to finish and run Gate L again.",
+                    )
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: OutOfMemoryError) {
@@ -473,75 +501,47 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // --- Persistent multi-session chat history ------------------------------------------------
-    private val _transcript = MutableStateFlow<List<TranscriptEntry>>(emptyList())
-    val transcript: StateFlow<List<TranscriptEntry>> = _transcript
+    // Chat persistence survives the Activity and this ViewModel.
+    private val chat = container.chatTimeline
+    val transcript: StateFlow<List<TranscriptEntry>> = chat.transcript
+    val chatSessions: StateFlow<List<SavedChatSession>> = chat.sessions
+    val activeSessionId: StateFlow<String?> = chat.activeSessionId
+    val chatSelectionGeneration = chat.selectionGeneration
+    val chatProblem = chat.problem
+    fun dismissChatProblem() = chat.clearProblem()
 
-    private val _chatSessions = MutableStateFlow<List<SavedChatSession>>(emptyList())
-    val chatSessions: StateFlow<List<SavedChatSession>> = _chatSessions
+    fun startNewChat() = chat.startNew()
+    fun openChatSession(sessionId: String) = chat.open(sessionId)
+    fun deleteChatSession(sessionId: String) = chat.delete(sessionId)
 
-    private val _activeSessionId = MutableStateFlow<String?>(null)
-    val activeSessionId: StateFlow<String?> = _activeSessionId
-    private val historyWrites = Mutex()
+    internal fun editChatSession(sessionId: String, edit: com.example.myassistant.data.ChatEdit) =
+        chat.edit(sessionId, edit)
 
-    fun startNewChat() {
-        container.orchestrator.cancel()
-        container.resetConversationContext()
-        _activeSessionId.value = null
-        _transcript.value = emptyList()
+    /** An alternative is a temporary, model-only preview. Never replay the skill or a pending approval. */
+    internal suspend fun alternativeAnswer(question: String): String? {
+        fun eligible() = state.value == AssistantState.IDLE && approval.value == null &&
+            _permissionRequest.value == null && alternativeQuestion(chat.transcript.value) == question
+        if (!eligible()) return null
+        val session = chat.activeSessionId.value
+        val result = localAlternative(container.modelManager.llm, question)
+        return result.takeIf { eligible() && session == chat.activeSessionId.value }
     }
+    fun clearChatHistory() = chat.clear()
 
-    fun openChatSession(sessionId: String) {
-        val session = _chatSessions.value.firstOrNull { it.id == sessionId } ?: return
-        container.orchestrator.cancel()
-        _activeSessionId.value = session.id
-        val restored = session.messages.map { it.toTranscriptEntry() }
-        _transcript.value = restored
-        container.hydrateConversationContext(extractTurns(restored))
-    }
-
-    fun deleteChatSession(sessionId: String) {
-        if (_activeSessionId.value == sessionId) startNewChat()
-        viewModelScope.launch {
-            historyWrites.withLock {
-                _chatSessions.value = container.chatHistoryStore.deleteSession(sessionId)
-                if (_activeSessionId.value == sessionId) startNewChat()
-            }
-        }
-    }
-
-    fun clearChatHistory() {
-        startNewChat()
-        viewModelScope.launch {
-            historyWrites.withLock {
-                container.chatHistoryStore.clearAll()
-                if (_chatSessions.value.any { it.id == _activeSessionId.value }) startNewChat()
-                _chatSessions.value = emptyList()
-            }
-        }
-    }
 
     val reminders: StateFlow<List<ReminderEntity>> = container.database.reminderDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    fun deleteReminder(id: Long) {
-        viewModelScope.launch {
-            val ctx = getApplication<Application>()
-            ReminderScheduler.cancel(ctx, id)
-            ReminderReceiver.clearAlert(ctx, id)
-            container.database.reminderDao().delete(id)
-        }
-    }
-
-    fun clearAllReminders() {
+    fun deleteReminders(selected: List<ReminderEntity>) {
         viewModelScope.launch {
             val ctx = getApplication<Application>()
             val dao = container.database.reminderDao()
-            dao.all().forEach { reminder ->
-                ReminderScheduler.cancel(ctx, reminder.id)
-                ReminderReceiver.clearAlert(ctx, reminder.id)
+            for (row in selected) {
+                if (dao.deleteUnchanged(row.id, row.triggerAt, row.fired, row.text) > 0) {
+                    ReminderScheduler.cancel(ctx, row.id)
+                    ReminderReceiver.clearAlert(ctx, row.id)
+                }
             }
-            dao.deleteAll()
         }
     }
 
@@ -793,41 +793,10 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
             _patternSuggestion.value = ActivityPatternsSkill.detectSuggestions(logs).firstOrNull()
         }
         viewModelScope.launch {
-            historyWrites.withLock {
-                val sessions = container.chatHistoryStore.loadSessions()
-                _chatSessions.value = sessions
-                sessions.firstOrNull()?.let { latest ->
-                    if (_transcript.value.isEmpty()) {
-                        _activeSessionId.value = latest.id
-                        val restored = latest.messages.map { it.toTranscriptEntry() }
-                        _transcript.value = restored
-                        container.hydrateConversationContext(extractTurns(restored))
-                    }
-                }
-            }
-        }
-        viewModelScope.launch {
             container.orchestrator.events.collect { event ->
                 when (event) {
-                    is AssistantEvent.Heard -> {
-                        addEntry(TranscriptEntry(TranscriptEntry.Kind.HEARD, event.text))
-                        // Passively extract durable personal facts/preferences into files/memory.md.
-                        container.learnFromUserMessage(event.text)
-                    }
-                    is AssistantEvent.Responded -> {
-                        val response = event.response
-                        addEntry(
-                            TranscriptEntry(
-                                kind = TranscriptEntry.Kind.RESPONDED,
-                                text = event.response.display,
-                                keyPoints = event.response.keyPoints,
-                                sources = event.response.sources,
-                                lookupSuggestion = event.response.lookupSuggestion,
-                                origin = response.origin,
-                            ),
-                        )
-                        maybeShowUndoBanner(response.display)
-                    }
+                    is AssistantEvent.Heard -> container.learnFromUserMessage(event.text)
+                    is AssistantEvent.Responded -> maybeShowUndoBanner(event.response.display)
                     is AssistantEvent.PermissionNeeded ->
                         _permissionRequest.value = event.permission
                 }
@@ -846,6 +815,12 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     fun onFinishSpeaking() = container.orchestrator.onFinishSpeaking()
 
     fun onText(text: String) = container.orchestrator.onText(text)
+
+    fun beginTranscriptCorrection(id: Long) =
+        if (_permissionRequest.value == null) container.orchestrator.beginTranscriptCorrection(id) else null
+
+    fun submitTranscriptCorrection(id: Long, text: String): Boolean =
+        _permissionRequest.value == null && container.orchestrator.submitTranscriptCorrection(id, text)
 
     /** Cancels any pending prompt before running a dedicated quick-action tile command. */
     fun onQuickCommand(text: String) {
@@ -887,6 +862,10 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { container.settings.setContinuousVoiceChat(enabled) }
     }
 
+    fun setShowQuickActions(enabled: Boolean) {
+        viewModelScope.launch { container.settings.setShowQuickActions(enabled) }
+    }
+
     fun setDailyDigestEnabled(enabled: Boolean) {
         viewModelScope.launch {
             container.settings.setDailyDigestEnabled(enabled)
@@ -906,54 +885,6 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         container.orchestrator.onPermissionResult(permission, granted)
     }
 
-    private fun addEntry(entry: TranscriptEntry) {
-        val sessionId = _activeSessionId.value ?: UUID.randomUUID().toString().also {
-            _activeSessionId.value = it
-        }
-        val updated = (_transcript.value + entry).takeLast(2_000)
-        _transcript.value = updated
-        viewModelScope.launch {
-            historyWrites.withLock {
-                container.chatHistoryStore.upsertSession(sessionId, updated.map { it.toSavedMessage() })
-                container.personalKnowledgeIndex.invalidate()
-                _chatSessions.value = container.chatHistoryStore.loadSessions()
-            }
-        }
-    }
-
-    private fun TranscriptEntry.toSavedMessage() = SavedChatMessage(
-        isUser = kind == TranscriptEntry.Kind.HEARD,
-        text = text,
-        timestampMs = timestampMs,
-        origin = origin,
-        keyPoints = keyPoints,
-        sources = sources,
-        lookupSuggestion = lookupSuggestion,
-    )
-
-    private fun SavedChatMessage.toTranscriptEntry() = TranscriptEntry(
-        kind = if (isUser) TranscriptEntry.Kind.HEARD else TranscriptEntry.Kind.RESPONDED,
-        text = text,
-        keyPoints = keyPoints,
-        sources = sources,
-        lookupSuggestion = lookupSuggestion,
-        origin = origin,
-        timestampMs = timestampMs,
-    )
-
-    private fun extractTurns(entries: List<TranscriptEntry>): List<Pair<String, String>> {
-        val turns = mutableListOf<Pair<String, String>>()
-        var pendingUser: String? = null
-        for (entry in entries) {
-            if (entry.kind == TranscriptEntry.Kind.HEARD) {
-                pendingUser = entry.text
-            } else if (pendingUser != null) {
-                turns.add(pendingUser to entry.text)
-                pendingUser = null
-            }
-        }
-        return turns
-    }
 }
 
 data class IrSweepUiState(

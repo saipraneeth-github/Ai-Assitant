@@ -34,7 +34,20 @@ internal class IndicSpeechRecognizer(private val context: Context) {
             if (!isInstalled(language)) return@withLock SttResult.Failure(SttFailure.UNAVAILABLE)
             try {
                 val samples = commandAudio.record(onRms) ?: return@withLock SttResult.Failure(SttFailure.NO_MATCH)
-                val text = transcribe(language, samples)
+                val text = try {
+                    if (language == "te") {
+                        val pcm = ShortArray(samples.size) { (samples[it] * 32768f).toInt().coerceIn(-32768, 32767).toShort() }
+                        try {
+                            IndicConformerOnnxBackend(directory).transcribeChecked(
+                                pcm, com.example.myassistant.core.SpeechRequest(languageCode = language, preferOffline = true),
+                            ).orEmpty()
+                        } finally {
+                            pcm.fill(0)
+                        }
+                    } else transcribe(language, samples)
+                } finally {
+                    samples.fill(0f)
+                }
                 if (text.isEmpty()) SttResult.Failure(SttFailure.NO_MATCH) else SttResult.Text(text)
             } catch (e: CancellationException) {
                 throw e

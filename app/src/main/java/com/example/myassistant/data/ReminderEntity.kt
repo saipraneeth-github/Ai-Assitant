@@ -13,6 +13,9 @@ data class ReminderEntity(
     val text: String,
     val triggerAt: Long,
     val fired: Boolean = false,
+    val triggeredAt: Long? = null,
+    // Null for old or interrupted attempts. A request does not prove the alert was seen.
+    val notificationRequested: Boolean? = null,
 )
 
 @Dao
@@ -41,10 +44,16 @@ interface ReminderDao {
     @Query("UPDATE reminders SET fired = 1 WHERE id = :id")
     suspend fun markFired(id: Long): Int
 
-    @Query("UPDATE reminders SET fired = 1 WHERE id = :id AND triggerAt = :triggerAt AND fired = 0")
-    suspend fun claimDelivery(id: Long, triggerAt: Long): Int
+    @Query("UPDATE reminders SET fired = 1, triggeredAt = :now WHERE id = :id AND triggerAt = :triggerAt AND fired = 0")
+    suspend fun claimDelivery(id: Long, triggerAt: Long, now: Long): Int
 
-    @Query("UPDATE reminders SET triggerAt = :newTime, fired = 0 WHERE id = :id AND triggerAt = :oldTime AND fired = 1")
+    @Query("UPDATE reminders SET notificationRequested = :sent WHERE id = :id AND triggeredAt = :attempt AND fired = 1")
+    suspend fun recordNotification(id: Long, attempt: Long, sent: Boolean): Int
+
+    @Query("UPDATE reminders SET triggerAt = :newTime WHERE id = :id AND triggerAt = :oldTime AND text = :title AND fired = 0")
+    suspend fun movePending(id: Long, oldTime: Long, title: String, newTime: Long): Int
+
+    @Query("UPDATE reminders SET triggerAt = :newTime, fired = 0, triggeredAt = NULL, notificationRequested = NULL WHERE id = :id AND triggerAt = :oldTime AND fired = 1")
     suspend fun postpone(id: Long, oldTime: Long, newTime: Long): Int
 
     @Query("DELETE FROM reminders WHERE id = :id AND triggerAt = :triggerAt AND fired = 1")
@@ -52,6 +61,9 @@ interface ReminderDao {
 
     @Query("DELETE FROM reminders WHERE id = :id")
     suspend fun delete(id: Long): Int
+
+    @Query("DELETE FROM reminders WHERE id = :id AND triggerAt = :time AND fired = :fired AND text = :title")
+    suspend fun deleteUnchanged(id: Long, time: Long, fired: Boolean, title: String): Int
 
     @Query("DELETE FROM reminders")
     suspend fun deleteAll(): Int

@@ -1,5 +1,6 @@
 package com.example.myassistant.skills
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.content.ActivityNotFoundException
 import android.content.Context
@@ -13,7 +14,14 @@ import com.example.myassistant.core.SkillContext
 import com.example.myassistant.core.Utterance
 import com.example.myassistant.service.NotificationAccessService
 
-internal class NotificationSkill : Skill {
+/** The skill receives only app metadata, never notification text, titles, or actions. */
+internal data class NotificationAppMetadata(val packageName: String, val label: String)
+
+internal class NotificationSkill(
+    private val locked: (SkillContext) -> Boolean = { ctx -> isLocked(ctx.appContext) },
+    private val hasAccess: (SkillContext) -> Boolean = { ctx -> NotificationAccessService.isGranted(ctx.appContext) },
+    private val snapshot: (SkillContext) -> List<NotificationAppMetadata>? = { ctx -> appMetadata(ctx.appContext) },
+) : Skill {
     override val id = "notifications"
 
     override fun match(utterance: Utterance): Match? {
@@ -24,63 +32,98 @@ internal class NotificationSkill : Skill {
     }
 
     override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match): AssistantResponse {
-        val context = ctx.appContext
-        if (!NotificationAccessService.isGranted(context)) {
+        if (mustUnlock(ctx)) return unlockResponse()
+        val granted = try {
+            hasAccess(ctx)
+        } catch (_: SecurityException) {
+            false
+        }
+        if (!granted) {
             return AssistantResponse(
-                "MyAssistant needs your permission to read active notifications. Open Android settings?",
-                display = "Enable MyAssistant notification reading in Android settings. Requested previews appear in this chat on your phone.",
-                pending = Confirm(onYes = { openSettings(context) }),
+                "MyAssistant needs notification access to show app names and counts. Open Android settings?",
+                pending = Confirm(onYes = {
+                    if (mustUnlock(ctx)) unlockResponse() else openSettings(ctx.appContext)
+                }),
             )
         }
-        val notifications = try {
-            NotificationAccessService.snapshot()
+        val metadata = try {
+            snapshot(ctx)
         } catch (_: SecurityException) {
             null
-        } ?: return AssistantResponse("Android is connecting notification access. Try again in a moment.")
+        }
+        // The system can lock between permission check and snapshot; do not disclose app metadata.
+        if (mustUnlock(ctx)) return unlockResponse()
+        if (metadata == null) return AssistantResponse("I couldn't access notifications. Check Android settings or try again.")
+
         val filter = normalizeAppLabel(match.slots.getValue("app"))
-        val pm = context.packageManager
-        val items = notifications.asSequence()
-            .filter { it.packageName != context.packageName }
-            .filter { it.notification.visibility != Notification.VISIBILITY_SECRET }
-            .filter { it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }
-            .sortedByDescending { it.postTime }
-            .mapNotNull { entry ->
-                val label = try {
-                    pm.getApplicationInfo(entry.packageName, 0).loadLabel(pm).toString()
-                } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
-                    entry.packageName
-                }
-                if (filter.isNotEmpty() && !normalizeAppLabel(label).contains(filter) &&
-                    !normalizeAppLabel(entry.packageName).endsWith(filter)) return@mapNotNull null
-                val extras = entry.notification.extras ?: return@mapNotNull null
-                val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
-                val text = (extras.getCharSequence(Notification.EXTRA_BIG_TEXT) ?: extras.getCharSequence(Notification.EXTRA_TEXT))
-                    ?.toString().orEmpty()
-                val preview = listOf(title, text).map { it.trim() }.filter(String::isNotBlank).distinct().joinToString(". ")
-                when {
-                    preview.isBlank() -> null
-                    sensitive.containsMatchIn(preview) -> "$label. Verification code hidden."
-                    else -> "$label. ${preview.take(240)}"
-                }
-            }.distinct().take(5).toList()
-        if (items.isEmpty()) return AssistantResponse("There are no readable active notifications${if (filter.isEmpty()) "" else " for that app"}.")
-        val heading = "${items.size} recent ${if (items.size == 1) "notification" else "notifications"}"
+        val byApp = metadata.asSequence()
+            .filter { filter.isEmpty() || normalizeAppLabel(it.label).contains(filter) ||
+                normalizeAppLabel(it.packageName).endsWith(filter) }
+            .groupBy(NotificationAppMetadata::packageName)
+        val count = byApp.values.sumOf { it.size }
+        if (count == 0) {
+            return AssistantResponse(
+                "There are no readable active notifications" + if (filter.isEmpty()) "." else " for that app.",
+            )
+        }
+
+        val items = byApp.values.take(MAX_APPS).map { entries -> "${entries.size} from ${entries.first().label}" } +
+            listOfNotNull((byApp.size - MAX_APPS).takeIf { it > 0 }?.let { "And $it more ${if (it == 1) "app" else "apps"}" })
+        val heading = "$count active ${if (count == 1) "notification" else "notifications"}"
         return AssistantResponse(
-            spoken = if (match.slots.getValue("action") == "read") items.joinToString(". ") else "$heading.",
-            display = heading,
+            spoken = if (match.slots.getValue("action") == "read") {
+                "$heading. ${items.joinToString(". ")}. I only share app names and counts."
+            } else "$heading.",
+            display = "$heading (app names and counts only)",
             keyPoints = items,
         )
     }
 
+    private fun mustUnlock(ctx: SkillContext): Boolean = try {
+        locked(ctx)
+    } catch (_: SecurityException) {
+        true
+    }
+
+    private fun unlockResponse() = AssistantResponse("Unlock your phone to check notifications.")
+
     private fun openSettings(context: Context): AssistantResponse = try {
         context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        AssistantResponse("Enable MyAssistant notification reading, then come back and ask again.")
+        AssistantResponse("Enable MyAssistant notification access in Android settings, then come back and ask again.")
     } catch (_: ActivityNotFoundException) {
+        AssistantResponse("Open Android Settings and look for Notification access.")
+    } catch (_: SecurityException) {
         AssistantResponse("Open Android Settings and look for Notification access.")
     }
 
     companion object {
+        private const val MAX_APPS = 5
         private val command = Regex("""^(read|show|check)\s+(?:me\s+)?(?:(?:my|active|recent|latest)\s+)*(?:(.+?)\s+)?notifications?(?:\s+from\s+(.+))?$""")
-        private val sensitive = Regex("""\b(?:otp|passcode|verification code|security code|one[ -]time (?:code|password))\b""", RegexOption.IGNORE_CASE)
+
+        private fun isLocked(context: Context): Boolean {
+            val keyguard = context.getSystemService(KeyguardManager::class.java) ?: return true
+            return keyguard.isDeviceLocked || keyguard.isKeyguardLocked
+        }
+
+        private fun appMetadata(context: Context): List<NotificationAppMetadata>? {
+            val manager = context.packageManager
+            val labels = mutableMapOf<String, String>()
+            return NotificationAccessService.snapshot()?.asSequence()
+                ?.filter { it.packageName != context.packageName && it.notification.visibility != Notification.VISIBILITY_SECRET }
+                ?.filter { it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }
+                ?.sortedByDescending { it.postTime }
+                ?.map { entry ->
+                    val packageName = entry.packageName
+                    val label = labels.getOrPut(packageName) {
+                        try {
+                            manager.getApplicationInfo(packageName, 0).loadLabel(manager).toString()
+                        } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
+                            packageName
+                        }
+                    }
+                    NotificationAppMetadata(packageName, label)
+                }
+                ?.toList()
+        }
     }
 }

@@ -1,5 +1,6 @@
 package com.example.myassistant.ui
 
+import com.example.myassistant.core.CaptureStage
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -68,6 +69,7 @@ import com.example.myassistant.llm.PrivateLensEngine
  */
 @Composable
 internal fun LiveVoiceOverlay(
+    captureStage: CaptureStage = CaptureStage.READY,
     assistantName: String,
     state: AssistantState,
     voiceLevel: Float,
@@ -79,6 +81,8 @@ internal fun LiveVoiceOverlay(
     onApproval: (Boolean) -> Unit = {},
     onInterrupt: () -> Unit,
     onEndLive: () -> Unit,
+    tapToInterruptOnly: Boolean = false,
+    onEditTranscript: (() -> Unit)? = null,
 ) {
     BackHandler { onEndLive() }
     val colors = MaterialTheme.colorScheme
@@ -109,10 +113,10 @@ internal fun LiveVoiceOverlay(
         label = "live-orb-color",
     )
     val statusHeadline = when {
-        bargeInTriggered -> "Interrupted · Listening…"
-        state == AssistantState.LISTENING -> "Listening…"
+        state == AssistantState.LISTENING -> captureLabel(captureStage)
+        bargeInTriggered -> "Interrupted"
         state == AssistantState.THINKING -> "Thinking on-device…"
-        state == AssistantState.SPEAKING -> "Speaking · Interrupt anytime"
+        state == AssistantState.SPEAKING -> if (tapToInterruptOnly) "Speaking. Tap to interrupt." else "Speaking · Interrupt anytime"
         else -> "Live Voice ready"
     }
 
@@ -157,7 +161,7 @@ internal fun LiveVoiceOverlay(
                     color = colors.secondaryContainer,
                 ) {
                     Text(
-                        text = "Full-Duplex · On-Device",
+                        text = if (tapToInterruptOnly) "Preview · On-device" else "Full-Duplex · On-Device",
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.onSecondaryContainer,
@@ -222,6 +226,7 @@ internal fun LiveVoiceOverlay(
                     liveTranscript.isNotBlank() -> liveTranscript
                     streamingResponse.isNotBlank() -> streamingResponse
                     !lastResponse.isNullOrBlank() -> lastResponse
+                    tapToInterruptOnly -> "Speak when listening. Tap to interrupt playback."
                     else -> "Speak naturally. You can interrupt me mid-sentence at any time."
                 }
                 Surface(
@@ -275,6 +280,12 @@ internal fun LiveVoiceOverlay(
                             }
                         }
                     }
+                }
+            }
+
+            if (onEditTranscript != null) {
+                OutlinedButton(onClick = onEditTranscript, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("End Live and edit transcript")
                 }
             }
 

@@ -12,11 +12,12 @@ import com.example.myassistant.web.PrivatePipeline
 
 /**
  * Summarizes the clipboard only while the foreground activity has window focus (T-056). Clipboard
- * text is treated as data for the local pipeline; it can never trigger or confirm an action.
+ * text is treated as data: a URL requires separate approval before it leaves the device.
  */
 internal class ClipboardSummarizeSkill(
     private val pipeline: PrivatePipeline,
     private val isFocused: () -> Boolean,
+    private val offerUrlSummary: suspend (String) -> AssistantResponse,
     private val readClipboard: (Context) -> String? = ::defaultClipboardText,
 ) : Skill {
     override val id = "clipboard_summarize"
@@ -34,7 +35,7 @@ internal class ClipboardSummarizeSkill(
         val text = readClipboard(ctx.appContext)?.trim().orEmpty()
         if (text.isEmpty()) return AssistantResponse("Your clipboard is empty.")
         val url = URL.find(text)?.value
-        return if (url != null) pipeline.summarizeUrl(url) else pipeline.summarizeText(text)
+        return if (url != null) offerUrlSummary(url) else pipeline.summarizeText(text)
     }
 
     private companion object {

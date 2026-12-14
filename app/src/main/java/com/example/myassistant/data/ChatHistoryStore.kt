@@ -3,7 +3,9 @@ package com.example.myassistant.data
 import com.example.myassistant.core.AnswerOrigin
 import com.example.myassistant.core.Source
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -11,6 +13,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONException
 
 data class SavedChatMessage(
     val isUser: Boolean,
@@ -20,6 +23,7 @@ data class SavedChatMessage(
     val keyPoints: List<String> = emptyList(),
     val sources: List<Source> = emptyList(),
     val lookupSuggestion: String? = null,
+    val panel: com.example.myassistant.core.ResponsePanel? = null,
 )
 
 data class SavedChatSession(
@@ -28,13 +32,34 @@ data class SavedChatSession(
     val createdAtMs: Long,
     val updatedAtMs: Long,
     val messages: List<SavedChatMessage>,
+    val pinned: Boolean = false,
+    val archived: Boolean = false,
+    val customTitle: Boolean = false,
 )
+
+internal class ChatHistoryFull : IOException("All chat history slots are protected.")
+
+internal data class ChatSaveResult(
+    val sessions: List<SavedChatSession>,
+    val replacedOldest: Boolean,
+)
+
+internal sealed interface ChatEdit {
+    data class Rename(val name: String) : ChatEdit
+    data class Pin(val pinned: Boolean) : ChatEdit
+    data class Archive(val archived: Boolean) : ChatEdit
+}
 
 /**
  * Local, app-private persistent chat history (`files/chat_history.json`), encrypted at rest via
  * [LocalFileCrypto]. Corrupt files are quarantined rather than silently overwritten.
  */
-class ChatHistoryStore(filesDir: File) {
+class ChatHistoryStore internal constructor(
+    filesDir: File,
+    private val crypto: LocalFileCipher,
+) {
+    constructor(filesDir: File) : this(filesDir, LocalFileCrypto.cipher)
+
     private val file = File(filesDir, "chat_history.json")
     private val mutex = Mutex()
 
@@ -45,27 +70,72 @@ class ChatHistoryStore(filesDir: File) {
     suspend fun upsertSession(
         sessionId: String?,
         messages: List<SavedChatMessage>,
-    ): SavedChatSession = withContext(Dispatchers.IO) {
+    ): SavedChatSession = saveAndList(sessionId, messages).first()
+
+    /** Reuse the committed snapshot instead of reopening and decrypting every chat after each message. */
+    internal suspend fun saveAndList(
+        sessionId: String?,
+        messages: List<SavedChatMessage>,
+    ): List<SavedChatSession> = saveWithRetention(sessionId, messages).sessions
+
+    internal suspend fun saveWithRetention(
+        sessionId: String?,
+        messages: List<SavedChatMessage>,
+    ): ChatSaveResult = withContext(Dispatchers.IO) {
         mutex.withLock {
             val sessions = readAllLocked().toMutableList()
             val now = System.currentTimeMillis()
             val id = sessionId ?: UUID.randomUUID().toString()
             val existingIndex = sessions.indexOfFirst { it.id == id }
             val createdAt = if (existingIndex >= 0) sessions[existingIndex].createdAtMs else now
-            val title = deriveTitle(messages)
+            val existing = sessions.getOrNull(existingIndex)
+            val title = existing?.takeIf { it.customTitle }?.title ?: deriveTitle(messages)
             val updated = SavedChatSession(
                 id = id,
                 title = title,
                 createdAtMs = createdAt,
                 updatedAtMs = now,
                 messages = messages.takeLast(MAX_MESSAGES_PER_SESSION),
+                pinned = existing?.pinned ?: false,
+                archived = existing?.archived ?: false,
+                customTitle = existing?.customTitle ?: false,
             )
-            if (existingIndex >= 0) sessions.removeAt(existingIndex)
+            // Newest first on disk. Pins and archives are equally protected. Never trim on an update.
+            val atCapacity = existingIndex < 0 && sessions.size >= MAX_SESSIONS
+            if (existingIndex >= 0) {
+                sessions.removeAt(existingIndex)
+            } else if (atCapacity) {
+                val oldest = sessions.indexOfLast { !it.pinned && !it.archived }
+                if (oldest < 0 || sessions.size > MAX_SESSIONS) throw ChatHistoryFull()
+                sessions.removeAt(oldest)
+            }
             sessions.add(0, updated)
-            writeAllLocked(sessions.take(MAX_SESSIONS))
-            updated
+            writeAllLocked(sessions)
+            ChatSaveResult(sessions, replacedOldest = atCapacity)
         }
     }
+
+    /** Change metadata on the latest committed snapshot, never a stale UI copy of its messages. */
+    internal suspend fun editSession(sessionId: String, edit: ChatEdit): List<SavedChatSession> =
+        withContext(Dispatchers.IO) {
+            mutex.withLock {
+                val sessions = readAllLocked().toMutableList()
+                val index = sessions.indexOfFirst { it.id == sessionId }
+                if (index < 0) return@withLock sessions
+                val current = sessions[index]
+                sessions[index] = when (edit) {
+                    is ChatEdit.Rename -> {
+                        val name = edit.name.trim().replace(Regex("\\s+"), " ")
+                        if (name.length !in 1..80) return@withLock sessions
+                        current.copy(title = name, customTitle = true)
+                    }
+                    is ChatEdit.Pin -> current.copy(pinned = edit.pinned)
+                    is ChatEdit.Archive -> current.copy(archived = edit.archived)
+                }
+                writeAllLocked(sessions)
+                sessions
+            }
+        }
 
     suspend fun deleteSession(sessionId: String): List<SavedChatSession> = withContext(Dispatchers.IO) {
         mutex.withLock {
@@ -77,7 +147,8 @@ class ChatHistoryStore(filesDir: File) {
 
     suspend fun clearAll() = withContext(Dispatchers.IO) {
         mutex.withLock {
-            if (file.exists()) file.delete()
+            Files.deleteIfExists(file.toPath())
+            Unit
         }
     }
 
@@ -89,11 +160,15 @@ class ChatHistoryStore(filesDir: File) {
     }
 
     private fun readAllLocked(): List<SavedChatSession> {
-        if (!file.isFile || file.length() == 0L) return emptyList()
-        val array = runCatching {
-            val text = LocalFileCrypto.decryptFromBytes(Files.readAllBytes(file.toPath()))
+        val bytes = try {
+            Files.readAllBytes(file.toPath())
+        } catch (_: NoSuchFileException) {
+            return emptyList()
+        }
+        val text = crypto.decryptFromBytes(bytes)
+        val array = try {
             JSONArray(text)
-        }.getOrElse {
+        } catch (_: JSONException) {
             quarantineCorruptFile()
             return emptyList()
         }
@@ -118,7 +193,12 @@ class ChatHistoryStore(filesDir: File) {
                 if (msg != null) add(msg)
             }
         }
-        return if (messages.isEmpty()) null else SavedChatSession(id, title, created, updated, messages)
+        return if (messages.isEmpty()) null else SavedChatSession(
+            id, title, created, updated, messages,
+            pinned = obj.optBoolean("pinned", false),
+            archived = obj.optBoolean("archived", false),
+            customTitle = obj.optBoolean("customTitle", false),
+        )
     }
 
     private fun parseMessage(m: JSONObject?, fallbackTs: Long): SavedChatMessage? {
@@ -142,6 +222,7 @@ class ChatHistoryStore(filesDir: File) {
             text = text,
             timestampMs = m.optLong("timestampMs", fallbackTs),
             origin = origin,
+            panel = com.example.myassistant.core.ResponsePanel.entries.firstOrNull { it.name == m.optString("panel") },
             keyPoints = keyPoints,
             sources = sources,
             lookupSuggestion = m.optString("lookupSuggestion").takeIf { it.isNotBlank() },
@@ -149,10 +230,8 @@ class ChatHistoryStore(filesDir: File) {
     }
 
     private fun quarantineCorruptFile() {
-        runCatching {
-            val backup = File(file.parentFile, "${file.name}.corrupt.${System.currentTimeMillis()}")
-            LocalFileCrypto.atomicMoveWithFallback(file.toPath(), backup.toPath())
-        }
+        val backup = File(file.parentFile, "${file.name}.corrupt.${UUID.randomUUID()}")
+        LocalFileCrypto.atomicMoveWithFallback(file.toPath(), backup.toPath())
     }
 
     private fun writeAllLocked(sessions: List<SavedChatSession>) {
@@ -173,6 +252,7 @@ class ChatHistoryStore(filesDir: File) {
                         .put("text", msg.text)
                         .put("timestampMs", msg.timestampMs)
                         .put("origin", msg.origin.name)
+                        .put("panel", msg.panel?.name ?: "")
                         .put("keyPoints", kpArray)
                         .put("sources", srcArray)
                         .put("lookupSuggestion", msg.lookupSuggestion ?: ""),
@@ -182,6 +262,9 @@ class ChatHistoryStore(filesDir: File) {
                 JSONObject()
                     .put("id", session.id)
                     .put("title", session.title)
+                    .put("pinned", session.pinned)
+                    .put("archived", session.archived)
+                    .put("customTitle", session.customTitle)
                     .put("createdAtMs", session.createdAtMs)
                     .put("updatedAtMs", session.updatedAtMs)
                     .put("messages", msgsArray),
@@ -189,7 +272,7 @@ class ChatHistoryStore(filesDir: File) {
         }
         val tmp = File(file.parentFile, "${file.name}.tmp").toPath()
         try {
-            Files.write(tmp, LocalFileCrypto.encryptToBytes(array.toString()))
+            Files.write(tmp, crypto.encryptToBytes(array.toString()))
             LocalFileCrypto.atomicMoveWithFallback(tmp, file.toPath())
         } finally {
             Files.deleteIfExists(tmp)

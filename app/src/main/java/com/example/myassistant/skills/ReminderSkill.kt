@@ -125,11 +125,12 @@ class ReminderSkill(
         val diffMin = (triggerAt - nowMillis()) / 60000
         val timeStr = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(triggerAt))
         val whenPhrase = if (diffMin in 1..59) "in $diffMin minutes" else "at $timeStr"
-        return if (exact) {
+        val result = if (exact) {
             AssistantResponse("Okay, I'll remind you $whenPhrase.")
         } else {
             AssistantResponse("Okay, I'll remind you around $whenPhrase (exact alarms are off).")
         }
+        return result.copy(panel = com.example.myassistant.core.ResponsePanel.REMINDERS)
     }
 
     private fun askTime(ctx: SkillContext, task: String): AssistantResponse =

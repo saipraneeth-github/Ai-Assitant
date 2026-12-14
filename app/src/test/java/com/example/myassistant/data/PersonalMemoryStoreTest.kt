@@ -12,25 +12,26 @@ class PersonalMemoryStoreTest {
     @get:Rule val folder = TemporaryFolder()
 
     @Test fun saves_markdown_and_recalls_after_reopening() = runBlocking {
-        val store = PersonalMemoryStore(folder.root)
+        val store = PersonalMemoryStore(folder.root, testLocalFileCipher)
         store.remember("My bike warranty ends in March.")
         store.remember("Vegetarian lunch\nwith Priya")
-        val reopened = PersonalMemoryStore(folder.root)
+        val reopened = PersonalMemoryStore(folder.root, testLocalFileCipher)
 
         assertEquals(listOf("Vegetarian lunch with Priya", "My bike warranty ends in March."), reopened.recall())
         assertEquals(listOf("My bike warranty ends in March."), reopened.recall("BIKE"))
-        assertTrue(folder.root.resolve("memory.md").readText().startsWith("# MyAssistant memory\n- "))
+        assertTrue(testLocalFileCipher.decryptFromBytes(folder.root.resolve("memory.md").readBytes())
+            .startsWith("# MyAssistant memory\n- "))
     }
 
     @Test fun clears_saved_and_partial_memory() = runBlocking {
-        val store = PersonalMemoryStore(folder.root)
+        val store = PersonalMemoryStore(folder.root, testLocalFileCipher)
         store.remember("Only this entry")
         val partial = folder.root.resolve("memory.md.tmp")
         partial.writeText("Partial write")
 
         assertTrue(store.clear())
         assertFalse(partial.exists())
-        assertTrue(PersonalMemoryStore(folder.root).recall().isEmpty())
+        assertTrue(PersonalMemoryStore(folder.root, testLocalFileCipher).recall().isEmpty())
         assertFalse(store.clear())
     }
 }

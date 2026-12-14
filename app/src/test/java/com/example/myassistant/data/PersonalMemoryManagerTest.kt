@@ -11,7 +11,7 @@ import org.junit.rules.TemporaryFolder
 class PersonalMemoryManagerTest {
     @get:Rule val folder = TemporaryFolder()
 
-    private fun seeded() = PersonalMemoryStore(folder.root).apply {
+    private fun seeded() = PersonalMemoryStore(folder.root, testLocalFileCipher).apply {
         runBlocking {
             remember("First fact")
             remember("Second fact")
@@ -28,7 +28,7 @@ class PersonalMemoryManagerTest {
         assertTrue(store.replaceAt(1, "Second fact, edited"))
         assertEquals(listOf("First fact", "Second fact, edited", "Third fact"), store.all())
         // Survives reopening the store (persistence across restart).
-        assertEquals(listOf("First fact", "Second fact, edited", "Third fact"), PersonalMemoryStore(folder.root).all())
+        assertEquals(listOf("First fact", "Second fact, edited", "Third fact"), PersonalMemoryStore(folder.root, testLocalFileCipher).all())
     }
 
     @Test fun replace_at_sanitizes_newlines_and_rejects_blank() = runBlocking {
@@ -44,7 +44,7 @@ class PersonalMemoryManagerTest {
         assertTrue(store.deleteAt(1))
         assertEquals(listOf("First fact", "Third fact"), store.all())
         assertTrue(store.deleteAt(0))
-        assertEquals(listOf("Third fact"), PersonalMemoryStore(folder.root).all())
+        assertEquals(listOf("Third fact"), PersonalMemoryStore(folder.root, testLocalFileCipher).all())
     }
 
     @Test fun out_of_range_indices_are_rejected() = runBlocking {
@@ -56,10 +56,10 @@ class PersonalMemoryManagerTest {
     }
 
     @Test fun delete_last_entry_leaves_empty_file() = runBlocking {
-        val store = PersonalMemoryStore(folder.root).apply { runBlocking { remember("Only") } }
+        val store = PersonalMemoryStore(folder.root, testLocalFileCipher).apply { runBlocking { remember("Only") } }
         assertTrue(store.deleteAt(0))
         assertTrue(store.all().isEmpty())
-        assertTrue(PersonalMemoryStore(folder.root).recall().isEmpty())
+        assertTrue(PersonalMemoryStore(folder.root, testLocalFileCipher).recall().isEmpty())
     }
 
     @Test fun edits_do_not_disturb_recall_order() = runBlocking {

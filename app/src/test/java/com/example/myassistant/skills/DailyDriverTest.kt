@@ -10,6 +10,7 @@ import com.example.myassistant.core.SkillRouter
 import com.example.myassistant.core.Utterance
 import com.example.myassistant.core.stubContext
 import com.example.myassistant.data.PersonalMemoryStore
+import com.example.myassistant.data.testLocalFileCipher
 import com.example.myassistant.nlu.NavigationParser
 import java.time.LocalDateTime
 import kotlinx.coroutines.flow.Flow
@@ -50,8 +51,8 @@ class DailyDriverTest {
 
     @Test
     fun memory_learner_captures_daily_driver_and_commute_facts_safely() = runTest {
-        val store = PersonalMemoryStore(temp.newFolder())
-        val learner = MemoryLearner(store)
+        val store = PersonalMemoryStore(temp.newFolder(), testLocalFileCipher)
+        val learner = MemoryLearner(store, allowLearning = { true })
 
         assertTrue(learner.learnFromUserMessage("My office is at HITEC City, Hyderabad."))
         assertTrue(learner.learnFromUserMessage("I commute by car every weekday."))

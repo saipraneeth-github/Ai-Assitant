@@ -1,5 +1,6 @@
 package com.example.myassistant.skills
 
+import com.example.myassistant.core.AssistantResponse
 import com.example.myassistant.core.InputOrigin
 import com.example.myassistant.core.InternetLookups
 import com.example.myassistant.core.SkillRouter
@@ -76,6 +77,82 @@ class WebApprovalTest {
     }
 
     @Test
+    fun live_fallback_obeys_tool_ask_first_and_revocation_even_in_auto() = runTest {
+        var permission = ToolPermission.ASK_FIRST
+        val queries = mutableListOf<String>()
+        val web = WebSkill(
+            { true }, { true },
+            { listOf(LookupProvider("Fixture Search") { query ->
+                queries += query
+                SearchResult("Fixture reply", emptyList(), emptyList())
+            }) },
+            SearchCache(),
+            requireConfirmation = { false },
+            toolPermission = { permission },
+        )
+        val router = SkillRouter(emptyList(), localFallback = { ctx, question -> web.offerLookup(ctx, question) })
+        val input = Utterance("What's the temperature in Pune today?")
+        val prompt = router.handle(stubContext, input)
+        val exactQuery = prompt.display.substringAfter('\n')
+        assertTrue(prompt.display.startsWith("Fixture Search"))
+        assertTrue(queries.isEmpty())
+        permission = ToolPermission.DISABLED
+        val rejected = router.handle(stubContext, Utterance("yes"), checkNotNull(prompt.pending))
+        assertTrue(rejected.spoken.contains("turned off"))
+        assertTrue(queries.isEmpty())
+
+        permission = ToolPermission.ASK_FIRST
+        val fresh = router.handle(stubContext, input)
+        assertEquals("Fixture reply",
+            router.handle(stubContext, Utterance("yes"), checkNotNull(fresh.pending)).spoken)
+        assertEquals(listOf(exactQuery), queries)
+        assertTrue(exactQuery.contains("temperature in Pune today"))
+    }
+
+    @Test
+    fun shared_page_does_not_dispatch_until_an_explicit_exact_url_approval() = runTest {
+        var enabled = true
+        var permission = ToolPermission.AUTO_RUN
+        val fetched = mutableListOf<String>()
+        val web = WebSkill(
+            { enabled }, { true }, { emptyList() }, SearchCache(),
+            requireConfirmation = { false }, toolPermission = { permission },
+        )
+        val address = "https://example.org/story?id=1"
+        suspend fun receive() = web.offerSharedPage(address) { url ->
+            fetched += url.toString()
+            AssistantResponse("Read the fixture.")
+        }
+
+        val auto = receive()
+        assertTrue(auto.display.endsWith(address))
+        assertTrue(fetched.isEmpty())
+        checkNotNull(auto.pending).onReply(Utterance("no"))
+        assertTrue(fetched.isEmpty())
+
+        permission = ToolPermission.ASK_FIRST
+        val ask = receive()
+        assertTrue(ask.display.endsWith(address))
+        assertTrue(fetched.isEmpty())
+        enabled = false
+        assertTrue(checkNotNull(ask.pending).onReply(Utterance("yes")).spoken.contains("turned off"))
+        assertNull(receive().pending)
+        assertTrue(fetched.isEmpty())
+
+        enabled = true
+        val beforeDisable = receive()
+        permission = ToolPermission.DISABLED
+        assertTrue(checkNotNull(beforeDisable.pending).onReply(Utterance("yes")).spoken.contains("turned off"))
+        assertNull(receive().pending)
+        assertTrue(fetched.isEmpty())
+
+        permission = ToolPermission.ASK_FIRST
+        val fresh = receive()
+        assertEquals("Read the fixture.", checkNotNull(fresh.pending).onReply(Utterance("yes")).spoken)
+        assertEquals(listOf(address), fetched)
+    }
+
+    @Test
     fun weather_discloses_the_city_before_geocoding() = runTest {
         val requests = CopyOnWriteArrayList<Pair<String, String?>>()
         val client = OkHttpClient.Builder().addInterceptor { chain ->
@@ -123,7 +200,7 @@ class WebApprovalTest {
         assertEquals(InternetLookups.AUTO, InternetLookups.restore(null, "ONLINE"))
         assertEquals(InternetLookups.OFF, InternetLookups.restore("OFF", "ONLINE"))
         assertEquals(InternetLookups.ASK_FIRST, InternetLookups.restore("ASK_FIRST", "OFFLINE"))
-        assertEquals(InternetLookups.AUTO, InternetLookups.restore("unknown", "ONLINE"))
+        assertEquals(InternetLookups.OFF, InternetLookups.restore("unknown", "ONLINE"))
     }
 
     @Test

@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -31,7 +30,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -43,15 +41,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import com.example.myassistant.voice.EnglishPackState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,6 +59,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.example.myassistant.BuildConfig
 import com.example.myassistant.MyAssistantApp
 import com.example.myassistant.core.AssistantState
@@ -68,7 +67,6 @@ import com.example.myassistant.service.AssistantVoiceInteractionService
 import com.example.myassistant.service.NotificationAccessService
 import com.example.myassistant.service.VoiceForegroundService
 import com.example.myassistant.voice.OnnxWakeWord
-import java.util.Locale
 import kotlinx.coroutines.delay
 
 
@@ -86,16 +84,17 @@ internal fun ModelTabContent(
 ) {
     val context = LocalContext.current
     val container = (context.applicationContext as MyAssistantApp).container
-    val run by viewModel.modelRun.collectAsState()
+    // Do not recompose the entire tab for every streamed delta.
+    val modelRun = viewModel.modelRun.collectAsState()
+    val running by remember(modelRun) { derivedStateOf { modelRun.value.running } }
     val wakeStatus by VoiceForegroundService.wakeStatus.collectAsState()
     val wakeMicPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) VoiceForegroundService.enable(context)
     }
     var prompt by remember { mutableStateOf("") }
     var loaded by remember { mutableStateOf(viewModel.isModelLoaded) }
-    var memory by remember { mutableLongStateOf(0L) }
+    var performance by remember(container) { mutableStateOf(container.modelManager.textPerformance) }
     var refreshTick by remember { mutableIntStateOf(0) }
-    val totalRamMiB = remember { viewModel.deviceTotalRamMiB() }
     val colors = MaterialTheme.colorScheme
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -107,11 +106,16 @@ internal fun ModelTabContent(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(viewModel) {
-        while (true) {
-            loaded = viewModel.isModelLoaded
-            memory = viewModel.appMemoryMiB()
-            delay(1_000)
+    var section by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Models") }
+    if (section == "Models" || section == "Tests") {
+        LaunchedEffect(lifecycleOwner, viewModel, section, running) {
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    performance = container.modelManager.textPerformance
+                    loaded = viewModel.isModelLoaded
+                    delay(if (running) 500L else 1_000L)
+                }
+            }
         }
     }
 
@@ -151,13 +155,13 @@ internal fun ModelTabContent(
     }
     val androidOnDeviceAvailable = remember(refreshTick) { SpeechRecognizer.isOnDeviceRecognitionAvailable(context) }
     val moonshineInstalled = remember(refreshTick) { container.englishCommandSpeechRecognition.isInstalled() }
+    val englishPack by container.englishPackState.collectAsState()
     val teluguInstalled = remember(refreshTick) { container.indicSpeechRecognition.isInstalled("te") }
     val odiaInstalled = remember(refreshTick) { container.indicSpeechRecognition.isInstalled("or") }
     val odiaVoiceInstalled = remember(refreshTick) { container.indicVoicePlayback.isInstalled("or") }
     val wakeEnabled = wakeStatus == VoiceForegroundService.WakeStatus.Enabled ||
         wakeStatus == VoiceForegroundService.WakeStatus.Starting
 
-    var section by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Models") }
     val sectionScroll = remember(section) { androidx.compose.foundation.ScrollState(0) }
     Column(Modifier.fillMaxSize()) {
         AssistantSectionTabs(
@@ -225,24 +229,23 @@ internal fun ModelTabContent(
                                 }
                             }
                         }
-                        if (totalRamMiB > 0L) {
-                            val fraction = (memory.toFloat() / totalRamMiB.toFloat()).coerceIn(0.02f, 1f)
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text("App Memory (PSS / Device RAM)", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                                    Text(
-                                        "$memory MiB / ${String.format(Locale.ROOT, "%.1f", totalRamMiB / 1024f)} GiB",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontFamily = PrototypeMono,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = colors.primary,
-                                    )
+                        if (running && !loaded) {
+                            Text("Loading model...", style = MaterialTheme.typography.bodyMedium)
+                        }
+                        PerformanceDashboard(performance, viewModel)
+                        HorizontalDivider(color = colors.outlineVariant)
+                        performance?.let { snapshot ->
+                            val idle = !running && state == AssistantState.IDLE && !permissionActive
+                            if (container.previewBackend != null) {
+                                PreviewBackendControls(container, snapshot, enabled = idle)
+                            } else {
+                                BackendChoice(snapshot.requested, snapshot, enabled = !loaded && idle) { option ->
+                                    container.modelManager.selectTextBackend(option)
+                                    performance = container.modelManager.textPerformance
                                 }
-                                LinearProgressIndicator(
-                                    progress = { fraction },
-                                    modifier = Modifier.fillMaxWidth().height(7.dp).clip(CircleShape),
-                                    color = if (loaded) colors.secondary else colors.primary,
-                                    trackColor = colors.surfaceVariant,
+                                Text(
+                                    "GPU and Auto are experimental. This session only. Restart defaults to CPU.",
+                                    style = MaterialTheme.typography.bodySmall,
                                 )
                             }
                         }
@@ -325,7 +328,7 @@ internal fun ModelTabContent(
                                     if (status.installed && !isSelected) {
                                         OutlinedButton(
                                             onClick = { viewModel.switchModel(status.info) },
-                                            enabled = !run.running && state == AssistantState.IDLE,
+                                            enabled = !running && state == AssistantState.IDLE,
                                             shape = RoundedCornerShape(8.dp),
                                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                                         ) {
@@ -358,7 +361,7 @@ internal fun ModelTabContent(
                                     refreshTick++
                                     viewModel.refreshModelStatus()
                                 },
-                                modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                                 shape = RoundedCornerShape(14.dp),
                             ) {
                                 Text("Refresh", fontSize = 12.sp)
@@ -366,8 +369,8 @@ internal fun ModelTabContent(
                             if (!loaded) {
                                 Button(
                                     onClick = viewModel::loadActiveModel,
-                                    enabled = !run.running && state == AssistantState.IDLE && !permissionActive,
-                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                                    enabled = !running && state == AssistantState.IDLE && !permissionActive,
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                                     shape = RoundedCornerShape(14.dp),
                                 ) {
                                     Text("Load Model", fontSize = 12.sp)
@@ -375,8 +378,8 @@ internal fun ModelTabContent(
                             } else {
                                 OutlinedButton(
                                     onClick = viewModel::unloadDebugModel,
-                                    enabled = !run.running && state == AssistantState.IDLE && !permissionActive,
-                                    modifier = Modifier.weight(1f).heightIn(min = 44.dp),
+                                    enabled = !running && state == AssistantState.IDLE && !permissionActive,
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                                     shape = RoundedCornerShape(14.dp),
                                 ) {
                                     Text("Release Model", fontSize = 12.sp)
@@ -384,7 +387,7 @@ internal fun ModelTabContent(
                             }
                         }
                     }
-                    if (!BuildConfig.DEBUG) run.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    ModelRunMessage(viewModel)
                 }
                 "Speech" -> {
                     // 2. Live Offline Speech & Voice Packs Check
@@ -410,6 +413,14 @@ internal fun ModelTabContent(
                             }
                         }
                         EngineCheckRow("Android on-device recognition", if (androidOnDeviceAvailable) "AVAILABLE" else "UNAVAILABLE", androidOnDeviceAvailable)
+                        HorizontalDivider(color = colors.outlineVariant)
+                        EngineCheckRow("Whisper Base", when (englishPack) {
+                            EnglishPackState.CHECKING -> "CHECKING"
+                            EnglishPackState.READY -> "INSTALLED"
+                            EnglishPackState.MISSING -> "MISSING"
+                            EnglishPackState.INCOMPLETE -> "INCOMPLETE"
+                            EnglishPackState.FAILED -> "SETUP FAILED"
+                        }, englishPack == EnglishPackState.READY)
                         HorizontalDivider(color = colors.outlineVariant)
                         EngineCheckRow("English Command (Moonshine)", if (moonshineInstalled) "INSTALLED" else "MISSING", moonshineInstalled)
                         HorizontalDivider(color = colors.outlineVariant)
@@ -471,7 +482,7 @@ internal fun ModelTabContent(
                         Text("Privacy", style = MaterialTheme.typography.labelSmall, color = colors.primary)
                         EngineCheckRow("Local Vault Encryption", "AES-256-GCM", true)
                         EngineCheckRow("Network Security Config", "HTTPS-ONLY", true)
-                        EngineCheckRow("WebView Summarizer", "SSRF ISOLATED", true)
+                        EngineCheckRow("Web article reader", if (BuildConfig.DEBUG) "EXPERIMENTAL" else "STATIC ONLY", true)
                     }
                     // 5. Full Control Center & Diagnostics Shortcuts
                     PrototypeCard {
@@ -517,10 +528,10 @@ internal fun ModelTabContent(
                                 modifier = Modifier.fillMaxWidth(),
                                 label = { Text("Prompt") },
                                 maxLines = 5,
-                                enabled = !run.running,
+                                enabled = !running,
                                 shape = RoundedCornerShape(12.dp),
                             )
-                            if (run.running) {
+                            if (running) {
                                 Button(
                                     onClick = viewModel::cancelDebugGeneration,
                                     shape = RoundedCornerShape(12.dp),
@@ -537,14 +548,7 @@ internal fun ModelTabContent(
                                     Text("Stream Smoke Test")
                                 }
                             }
-                            run.loadMs?.let { Text("Model load: $it ms", style = MaterialTheme.typography.bodySmall, fontFamily = PrototypeMono) }
-                            run.firstChunkMs?.let { Text("First output: $it ms after load", style = MaterialTheme.typography.bodySmall, fontFamily = PrototypeMono) }
-                            run.chunksPerSecond?.let { Text("Approx. $it text chunks/sec", style = MaterialTheme.typography.bodySmall, fontFamily = PrototypeMono) }
-                            run.message?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant) }
-                            if (run.output.isNotBlank()) {
-                                HorizontalDivider(color = colors.outlineVariant)
-                                Text(run.output, style = MaterialTheme.typography.bodyMedium)
-                            }
+                            DebugRunOutput(viewModel, performance)
                         }
                         PrototypeCard {
                             Text("GATE L — IMAGE INPUT", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)

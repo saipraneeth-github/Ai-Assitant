@@ -72,14 +72,19 @@ internal data class ReminderClock(
             return ReminderClock(hour, minute, period.ifEmpty { null }, before.ifEmpty { after }.ifEmpty { null })
         }
 
-        fun requestClock(text: String): Pair<String, ReminderClock>? {
+        data class RequestParts(val task: String, val time: String, val clock: ReminderClock)
+
+        /** Keep the literal time span for the same slot-grounding and policy checks as model output. */
+        fun requestParts(text: String): RequestParts? {
             val trailing = trailingTime.matchEntire(text)
             val leading = leadingTime.matchEntire(text)
             val task = trailing?.groupValues?.get(1) ?: leading?.groupValues?.get(2) ?: return null
             val time = trailing?.groupValues?.get(2) ?: leading?.groupValues?.get(1) ?: return null
-            val clock = parse(time) ?: return null
-            return task to clock
+            return RequestParts(task, time, parse(time) ?: return null)
         }
+
+        fun requestClock(text: String): Pair<String, ReminderClock>? =
+            requestParts(text)?.let { it.task to it.clock }
 
         fun ambiguousRequest(text: String): Pair<String, ReminderClock>? =
             requestClock(text)?.takeIf { it.second.needsPeriod }

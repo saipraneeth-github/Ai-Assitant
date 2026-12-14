@@ -35,12 +35,15 @@ import androidx.compose.ui.unit.dp
 import com.example.myassistant.AppContainer
 import com.example.myassistant.MyAssistantApp
 import com.example.myassistant.core.AssistantResponse
+import com.example.myassistant.core.PendingAction
+import com.example.myassistant.core.Utterance
 import com.example.myassistant.data.ActionLogEntity
 import com.example.myassistant.data.LocalDocumentReader
 import com.example.myassistant.data.NoteEntity
 import com.example.myassistant.llm.InterpreterLanguage
 import com.example.myassistant.llm.LocalTranslator
 import com.example.myassistant.llm.Translation
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -107,6 +110,7 @@ private fun ShareScreen(payload: SharePayload, container: AppContainer, onClose:
     var textReady by remember(payload) { mutableStateOf(false) }
     var savedNoteResponse by remember(payload) { mutableStateOf<AssistantResponse?>(null) }
     var response by remember(payload, selectedAction, targetLanguage) { mutableStateOf<AssistantResponse?>(null) }
+    var pageApproval by remember(payload, selectedAction) { mutableStateOf<PendingAction?>(null) }
     var loadError by remember(payload) { mutableStateOf<String?>(null) }
     var actionError by remember(payload, selectedAction, targetLanguage) { mutableStateOf<String?>(null) }
 
@@ -151,14 +155,14 @@ private fun ShareScreen(payload: SharePayload, container: AppContainer, onClose:
             response = when (selectedAction) {
                 ShareAction.SUMMARIZE -> {
                     val url = if (payload.streamUri == null) extractCleanUrl(text) else null
-                    if (url != null) container.privatePipeline.summarizeUrl(url)
+                    if (url != null) container.offerSharedPage(url)
                     else container.privatePipeline.summarizeText(text)
                 }
                 ShareAction.SAVE_NOTE -> {
                     savedNoteResponse ?: run {
                         val prefix = documentTitle?.let { "[$it] " }.orEmpty()
                         val clean = (prefix + text.trim()).take(4_000)
-                        withContext(Dispatchers.IO) {
+                        val documentIndexFailed = withContext(Dispatchers.IO) {
                             val rowId = container.database.noteDao().insert(
                                 NoteEntity(text = clean, createdAt = System.currentTimeMillis()),
                             )
@@ -172,18 +176,27 @@ private fun ShareScreen(payload: SharePayload, container: AppContainer, onClose:
                                     undone = false,
                                 ),
                             )
-                            if (documentTitle != null) {
-                                container.personalDocumentStore.add(
-                                    title = documentTitle ?: "Shared document",
-                                    sourceType = if (payload.mimeType?.contains("pdf", ignoreCase = true) == true) "pdf" else "text",
-                                    text = text,
-                                )
+                            val indexFailed = try {
+                                documentTitle?.let { title ->
+                                    container.personalDocumentStore.add(
+                                        title = title,
+                                        sourceType = if (payload.mimeType?.contains("pdf", ignoreCase = true) == true) "pdf" else "text",
+                                        text = text,
+                                    ) == null
+                                } ?: false
+                            } catch (_: IOException) {
+                                true
                             }
                             container.personalKnowledgeIndex.invalidate()
+                            indexFailed
                         }
-                        AssistantResponse("Saved to your local Notes.", display = "Saved to Notes:\n$clean").also {
-                            savedNoteResponse = it
+                        val spoken = if (documentIndexFailed) {
+                            "Saved to Notes, but couldn't index the document in Second Brain."
+                        } else {
+                            "Saved to your local Notes."
                         }
+                        val display = if (documentIndexFailed) "$spoken\n\n$clean" else "Saved to Notes:\n$clean"
+                        AssistantResponse(spoken, display = display).also { savedNoteResponse = it }
                     }
                 }
                 ShareAction.TRANSLATE -> {
@@ -206,6 +219,19 @@ private fun ShareScreen(payload: SharePayload, container: AppContainer, onClose:
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             actionError = "Couldn't complete ${selectedAction.label.lowercase()} for that share."
+        }
+    }
+
+    LaunchedEffect(payload, selectedAction, pageApproval) {
+        val approval = pageApproval ?: return@LaunchedEffect
+        try {
+            response = approval.onReply(Utterance("yes"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            actionError = "Couldn't complete the approved page lookup."
+        } finally {
+            pageApproval = null
         }
     }
 
@@ -260,9 +286,12 @@ private fun ShareScreen(payload: SharePayload, container: AppContainer, onClose:
             val currentResponse = response
             when {
                 currentError != null -> Text(currentError, color = MaterialTheme.colorScheme.error)
-                currentResponse == null -> CircularProgressIndicator()
+                currentResponse == null || pageApproval != null -> CircularProgressIndicator()
                 else -> {
                     Text(currentResponse.display, style = MaterialTheme.typography.bodyLarge)
+                    currentResponse.pending?.let { approval ->
+                        Button(onClick = { if (pageApproval == null) pageApproval = approval }) { Text("Open and summarize") }
+                    }
                     currentResponse.keyPoints.forEach { Text("• $it", style = MaterialTheme.typography.bodyMedium) }
                     currentResponse.sources.forEach { Text(it.url, style = MaterialTheme.typography.bodySmall) }
                 }

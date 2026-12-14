@@ -4,7 +4,7 @@ object Spoken {
     const val DIDNT_CATCH = "I didn't catch that."
     const val BUSY = "I'm busy right now. Try again in a moment."
     const val STT_UNAVAILABLE = "On-device speech recognition is unavailable. You can type a command instead."
-    const val NEED_MIC = "I need microphone permission to listen."
+    const val NEED_MIC = "Allow microphone access for Jarvis to use voice, or type instead."
     const val NETWORK = "I can't reach the internet right now."
     const val OFFLINE = "I'm offline right now. I can still do timers, notes, and calls."
     const val CANCELLED = "Okay, cancelled."

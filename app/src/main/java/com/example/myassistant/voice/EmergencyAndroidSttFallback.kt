@@ -26,7 +26,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.withContext
 
 /**
- * Uses Android's on-device [SpeechRecognizer] when local PCM decoding cannot produce a result.
+ * Uses Android's on-device [SpeechRecognizer] if no PCM decoder is available before capture.
  *
  * Caller MUST invoke this inside [AudioCaptureManager.withExclusiveAudioRelease] so [AudioRecord]
  * is 100% stopped and released before Android's recognizer touches the microphone.
@@ -48,28 +48,27 @@ class EmergencyAndroidSttFallback(
         onPartial: (String) -> Unit,
         onRmsChanged: (Float) -> Unit,
         stitchDictation: Boolean = false,
+        onMicReady: () -> Unit = {},
     ): SttResult = withContext(Dispatchers.Main.immediate) {
         val stitchSpeech = !confirmation && stitchDictation
         val session = SpeechSession(stitch = stitchSpeech) { confirm ->
-            recognize(confirm, locale, keyterms)
+            recognize(confirm, locale, keyterms, onMicReady)
         }
         activeSession.set(session)
         try {
-            val primary = session.listen(confirmation, onPartial, onRmsChanged)
-            if (primary is SttResult.Failure &&
-                (primary.reason == SttFailure.UNAVAILABLE || primary.reason == SttFailure.NETWORK)
-            ) {
+            val primary = session.listenAttempt(confirmation, onPartial, onRmsChanged)
+            if (primary.needsRegionalFallback()) {
                 val enFallback = offlineEnglishFallback(locale)
                 if (enFallback != null) {
                     val retrySession = SpeechSession(stitch = stitchSpeech) { confirm ->
-                        recognize(confirm, enFallback, keyterms)
+                        recognize(confirm, enFallback, keyterms, onMicReady)
                     }
                     onPartial("")
                     activeSession.set(retrySession)
                     return@withContext retrySession.listen(confirmation, onPartial, onRmsChanged)
                 }
             }
-            primary
+            primary.result
         } finally {
             activeSession.set(null)
         }
@@ -80,6 +79,7 @@ class EmergencyAndroidSttFallback(
         confirmation: Boolean,
         locale: Locale,
         keyterms: List<String>,
+        onMicReady: () -> Unit,
     ) = callbackFlow {
         fun finish(event: RecognitionEvent) {
             trySend(event)
@@ -94,35 +94,38 @@ class EmergencyAndroidSttFallback(
         }
 
         val rec = try {
-            VoiceForegroundService.newOfflineRecognizer(context, allowOnlineFallback = true)
+            VoiceForegroundService.newOfflineRecognizer(context)
         } catch (e: SecurityException) {
-            Log.e(TAG, "tier3 permission denied", e)
+            Log.e(TAG, "tier3 permission denied")
             finish(RecognitionEvent.Error(SttFailure.NO_PERMISSION))
             return@callbackFlow
         } catch (e: RuntimeException) {
-            Log.e(TAG, "tier3 recognizer creation failed: ${e.message}", e)
-            finish(RecognitionEvent.Error(SttFailure.OTHER, retryable = true))
+            Log.e(TAG, "tier3 recognizer creation failed: ${e.javaClass.simpleName}")
+            finish(RecognitionEvent.Error(SttFailure.OTHER, retryable = true, setupFailure = true))
             return@callbackFlow
         }
 
         if (rec == null) {
-            finish(RecognitionEvent.Error(SttFailure.UNAVAILABLE))
+            finish(RecognitionEvent.Error(SttFailure.UNAVAILABLE, setupFailure = true))
             return@callbackFlow
         }
 
+        val setup = RecognitionSetupGuard()
         var started = false
         var ready = false
         var lastRmsEmitMs = 0L
 
         val listener = object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
+                setup.markCapture()
                 if (ready || started) return
                 ready = true
                 Log.i(TAG, "tier3=ready locale=${locale.toLanguageTag()}")
-                trySend(RecognitionEvent.Ready)
+                if (trySend(RecognitionEvent.Ready).isSuccess) onMicReady()
             }
 
             override fun onBeginningOfSpeech() {
+                setup.markCapture()
                 if (!started) {
                     started = true
                     trySend(RecognitionEvent.SpeechStarted)
@@ -130,6 +133,7 @@ class EmergencyAndroidSttFallback(
             }
 
             override fun onPartialResults(partialResults: Bundle?) {
+                setup.markCapture()
                 val text = partialResults.bestTranscript() ?: return
                 if (!started) {
                     started = true
@@ -138,11 +142,11 @@ class EmergencyAndroidSttFallback(
                 trySend(RecognitionEvent.Partial(text))
             }
 
-            override fun onEndOfSpeech() {}
+            override fun onEndOfSpeech() = setup.markCapture()
 
             override fun onError(error: Int) {
                 Log.i(TAG, "tier3=error code=$error")
-                finish(mapError(error))
+                finish(setup.error(error))
             }
 
             override fun onResults(results: Bundle?) {
@@ -151,13 +155,14 @@ class EmergencyAndroidSttFallback(
             }
 
             override fun onRmsChanged(rmsdB: Float) {
+                setup.markCapture()
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastRmsEmitMs < 45L) return
                 lastRmsEmitMs = now
                 trySend(RecognitionEvent.Rms(((rmsdB + 2f) / 12f).coerceIn(0f, 1f)))
             }
 
-            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onBufferReceived(buffer: ByteArray?) = setup.markCapture()
             override fun onEvent(eventType: Int, params: Bundle?) {}
         }
 
@@ -165,11 +170,11 @@ class EmergencyAndroidSttFallback(
             rec.setRecognitionListener(listener)
             rec.startListening(buildIntent(confirmation, locale, keyterms))
         } catch (e: SecurityException) {
-            Log.e(TAG, "tier3 startListening permission denied", e)
+            Log.e(TAG, "tier3 startListening permission denied")
             finish(RecognitionEvent.Error(SttFailure.NO_PERMISSION))
         } catch (e: RuntimeException) {
-            Log.e(TAG, "tier3 startListening failed: ${e.message}", e)
-            finish(RecognitionEvent.Error(SttFailure.OTHER, retryable = true))
+            Log.e(TAG, "tier3 startListening failed: ${e.javaClass.simpleName}")
+            finish(RecognitionEvent.Error(SttFailure.OTHER))
         }
 
         awaitClose {
@@ -218,22 +223,6 @@ class EmergencyAndroidSttFallback(
             if (bestText != null) return bestText
         }
         return candidates.firstOrNull { !it.isNullOrBlank() }?.trim()
-    }
-
-    private fun mapError(error: Int): RecognitionEvent.Error = when (error) {
-        SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> RecognitionEvent.Error(SttFailure.NO_PERMISSION)
-        SpeechRecognizer.ERROR_NO_MATCH -> RecognitionEvent.Error(SttFailure.NO_MATCH)
-        SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> RecognitionEvent.Error(SttFailure.TIMEOUT)
-        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED, SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE ->
-            RecognitionEvent.Error(SttFailure.UNAVAILABLE)
-        SpeechRecognizer.ERROR_RECOGNIZER_BUSY, SpeechRecognizer.ERROR_TOO_MANY_REQUESTS ->
-            RecognitionEvent.Error(SttFailure.BUSY, retryable = true)
-        SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
-            RecognitionEvent.Error(SttFailure.NETWORK)
-        SpeechRecognizer.ERROR_SERVER, SpeechRecognizer.ERROR_SERVER_DISCONNECTED,
-        SpeechRecognizer.ERROR_CLIENT, SpeechRecognizer.ERROR_AUDIO ->
-            RecognitionEvent.Error(SttFailure.OTHER, retryable = true)
-        else -> RecognitionEvent.Error(SttFailure.OTHER)
     }
 
     companion object {

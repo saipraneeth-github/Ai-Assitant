@@ -35,6 +35,7 @@ object DeviceParser {
 
     fun parse(text: String): DeviceCommand? {
         val t = text.trim().trimEnd('?', '!', '.').replace(politePrefix, "").trim()
+        TeluguEnglishCommands.appTarget(t)?.let { return DeviceCommand(DeviceAction.OPEN_APP, it) }
         return when {
             Regex("""^(?:turn on|switch on|enable)\s+(?:the\s+)?(?:flashlight|torch)$""").matches(t) ->
                 DeviceCommand(DeviceAction.FLASHLIGHT_ON)

@@ -7,7 +7,7 @@ Status: **file-level AES-256-GCM at rest implemented via [`LocalFileCrypto`](../
   - `PersonalMemoryStore` (`memory.md`)
   - `ChatHistoryStore` (`chat_history.json`)
   - `CustomRoutineStore` (`custom_routines.json`)
-- **Seamless migration & JVM testability:** `LocalFileCrypto.decryptFromBytes()` transparently reads both `MYA1` ciphertext and legacy plaintext UTF-8 files so older data migrates on the next write; when `AndroidKeyStore` is absent (plain JVM unit tests), it falls back to UTF-8 plaintext cleanly.
+- **Fail-closed encryption and migration:** The file cipher reads both authenticated `MYA1` ciphertext and legacy UTF-8. Legacy data migrates only after a successful encrypted write. A missing/locked key, invalid ciphertext, or I/O error keeps existing bytes intact; opening existing ciphertext never creates a replacement key. A malformed routine file is retained in place rather than treated as an empty list. JVM fixtures explicitly inject a test AES key, not a production plaintext fallback.
 - **No extra crypto dependency added:** implemented directly on standard `javax.crypto` + `android.security.keystore` without deprecated `security-crypto`, Tink, or SQLCipher.
 
 ## What we will NOT use

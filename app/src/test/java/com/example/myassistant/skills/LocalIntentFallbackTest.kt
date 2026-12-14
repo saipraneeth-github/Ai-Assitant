@@ -128,6 +128,19 @@ class LocalIntentFallbackTest {
         assertEquals(19, Instant.ofEpochMilli(slots.getValue("triggerAt").toLong()).atZone(ZoneId.systemDefault()).hour)
     }
 
+    @Test fun explicit_reminder_keeps_its_task_time_and_cancel_without_calling_the_model() = runTest {
+        for (request in listOf("Nudge me to pack my bag at seven", "Could you remind me at 7 to pack my bag?")) {
+            val model = QueuedLlm()
+            val reminder = RecordingSkill("reminder")
+            val fallback = LocalIntentFallback(model, RecordingSkill("timer"), reminder)
+            val result = checkNotNull(fallback.handle(stubContext, Utterance(request)))
+            assertEquals("A.M. or P.M.?", result.spoken)
+            checkNotNull(result.pending).onReply(Utterance("cancel"))
+            assertTrue(reminder.calls.isEmpty())
+            assertTrue(model.prompts.isEmpty())
+        }
+    }
+
     @Test fun direct_reminder_clarifies_both_written_and_spoken_bare_hours() {
         for (time in listOf("7", "seven")) {
             val (text, clock) = checkNotNull(ReminderClock.ambiguousRequest("remind me to bring the charger at $time"))
@@ -185,10 +198,73 @@ class LocalIntentFallbackTest {
     @Test fun pre_gate_skips_llm_for_informational_and_live_queries_without_tool_keywords() {
         assertTrue(LocalIntentFallback.shouldSkipToolClassification("can you brief me about today's news", hasKeywordMatch = false))
         assertTrue(LocalIntentFallback.shouldSkipToolClassification("explain photosynthesis", hasKeywordMatch = false))
+        assertTrue(LocalIntentFallback.shouldSkipToolClassification("what if it freezes", hasKeywordMatch = false))
+        assertTrue(LocalIntentFallback.shouldSkipToolClassification("would they dissolve if the water were warmer", hasKeywordMatch = false))
+        assertTrue(LocalIntentFallback.shouldSkipToolClassification("would that still work tomorrow", hasKeywordMatch = false))
+        assertTrue(LocalIntentFallback.shouldSkipToolClassification("could it happen twice", hasKeywordMatch = false))
+        assertFalse(LocalIntentFallback.shouldSkipToolClassification("could it start a timer", hasKeywordMatch = true))
+        assertFalse(LocalIntentFallback.shouldSkipToolClassification("would it show my calendar", hasKeywordMatch = false))
+        assertFalse(LocalIntentFallback.shouldSkipToolClassification("would it send a reminder if the phone were locked", hasKeywordMatch = true))
+        assertTrue(LocalIntentFallback.shouldSkipToolClassification("what would happen if it freezes", hasKeywordMatch = false))
+        assertFalse(LocalIntentFallback.shouldSkipToolClassification("what if i need a timer", hasKeywordMatch = true))
+        assertFalse(LocalIntentFallback.shouldSkipToolClassification("what if my phone is offline", hasKeywordMatch = false))
         assertTrue(LocalIntentFallback.shouldSkipToolClassification("yes go ahead", hasKeywordMatch = false))
         assertFalse(LocalIntentFallback.shouldSkipToolClassification("the milk is already in my basket", hasKeywordMatch = false))
         assertFalse(LocalIntentFallback.shouldSkipToolClassification("what is on my calendar today", hasKeywordMatch = false))
         assertFalse(LocalIntentFallback.shouldSkipToolClassification("give me five minutes to stretch", hasKeywordMatch = true))
+    }
+
+    @Test fun acoustic_follow_ups_and_telugu_explanations_skip_tool_model_without_losing_chat() = runTest {
+        val model = QueuedLlm(*Array(10) { """{"intent":"none"}""" })
+        val timer = RecordingSkill("timer")
+        val reminder = RecordingSkill("reminder")
+        val fallback = LocalIntentFallback(model, timer, reminder,
+            additionalTools = listOf(phoneSkillDelegation(emptyList())))
+        val answered = mutableListOf<String>()
+        val router = SkillRouter(emptyList(), localFallback = fallback::handle,
+            offlineAnswer = { _, u -> answered += u.raw; AssistantResponse("Chat answer") })
+        val questions = listOf(
+            "With that change if I were standing on a hill.",
+            "That would still happen if the water were colder?",
+            "బ్లూటూత్ ఎయిర్‌ఫోన్స్ లో శబ్దం ఆలస్యంగా ఎందుకు వస్తుంది",
+            "ఆకాశం నీలంగా ఎందుకు కనిపిస్తుంది",
+        )
+        questions.forEach { assertEquals("Chat answer", router.handle(stubContext, Utterance(it)).spoken) }
+        assertEquals(questions, answered)
+        assertEquals(0, model.prompts.size)
+        assertTrue(timer.calls.isEmpty() && reminder.calls.isEmpty())
+    }
+
+    @Test fun explanatory_fast_path_keeps_tool_and_indirect_command_controls() {
+        val shouldSkip = LocalIntentFallback::shouldSkipToolClassification
+        assertFalse(shouldSkip("with that said remind me if i am late", true))
+        assertFalse(shouldSkip("that could send it if i were out of town", false))
+        assertFalse(shouldSkip("ఎందుకు ఆలస్యం అవుతుందో చూసి పాట వెతకండి", false))
+        assertFalse(shouldSkip("ఎందుకు ఆలస్యం అవుతుందో చూసి సెట్టింగ్స్ తెరవండి", false))
+        assertFalse(shouldSkip("the milk is already in my basket", false))
+    }
+
+    @Test fun fallback_cannot_rewrite_music_or_unknown_speech_as_a_reminder_operation() = runTest {
+        val skill = ReminderStatusSkill(TestReminderDao())
+        val tool = phoneSkillDelegation(listOf(skill))
+        val registry = LocalToolRegistry(tool)
+        fun proposal(command: String) = JSONObject().put("intent", "phone_skill")
+            .put("skill", "reminder_status").put("command", command)
+        suspend fun prepare(request: String, command: String) =
+            registry.prepare(proposal(command), stubContext, Utterance(request), request, setOf(tool.name))
+
+        listOf(
+            "Such first OneDrive",
+            "Can you find the next song?",
+            "Search for the song Reminder in OpenTune",
+            "What's the weather tomorrow?",
+        ).forEach { assertNull(it, prepare(it, "show my reminders")) }
+        assertNull(skill.match(Utterance("What song is Reminder by The Weeknd?")))
+        assertTrue(skill.match(Utterance("Show my reminders to play a song")) != null)
+        assertNull(prepare("Any pending items?", "delete my reminder about milk"))
+        assertNull(prepare("Remove the reminder about milk", "delete my reminder about rent"))
+        assertTrue(prepare("Any pending items?", "show my reminders") != null)
+        assertTrue(prepare("Can you show my reminders for tomorrow?", "show my reminders for tomorrow") != null)
     }
 
     private class QueuedLlm(vararg replies: String) : LlmEngine {

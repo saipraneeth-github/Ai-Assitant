@@ -11,6 +11,7 @@ import com.example.myassistant.core.Utterance
 import com.example.myassistant.data.ActionLogEntity
 import com.example.myassistant.data.AppDatabase
 import com.example.myassistant.data.NoteEntity
+import com.example.myassistant.nlu.NoteCommand
 import com.example.myassistant.nlu.NoteParser
 
 /** Saves, reads, and deletes local notes. Creation is logged transactionally for undo (T-081). */
@@ -21,7 +22,9 @@ class NotesSkill(private val database: AppDatabase) : Skill {
 
     override fun match(utterance: Utterance): Match? {
         if (looksLikeCapture(utterance.text)) return null
-        val cmd = NoteParser.parse(utterance.text) ?: return null
+        val cmd = NoteParser.parse(utterance.raw)?.takeIf { it.op == NoteCommand.Op.ADD }
+            ?: NoteParser.parse(utterance.text)?.takeUnless { it.op == NoteCommand.Op.ADD }
+            ?: return null
         val slots = mutableMapOf("op" to cmd.op.name.lowercase())
         if (cmd.text.isNotEmpty()) slots["text"] = cmd.text
         return Match(1.0f, slots)

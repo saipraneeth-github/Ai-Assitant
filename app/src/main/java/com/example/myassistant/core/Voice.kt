@@ -1,10 +1,37 @@
 package com.example.myassistant.core
 
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+
+/** Marks automatic Live listening, not an approval or mic opened during playback. */
+internal object LiveVoiceCapture : AbstractCoroutineContextElement(Key) {
+    object Key : CoroutineContext.Key<LiveVoiceCapture>
+}
+
 enum class SttFailure { NO_PERMISSION, NO_MATCH, TIMEOUT, BUSY, NETWORK, UNAVAILABLE, OTHER }
 
 sealed interface SttResult {
     data class Text(val text: String) : SttResult
     data class Failure(val reason: SttFailure) : SttResult
+}
+
+internal enum class CaptureStage { PREPARING, READY, PROCESSING }
+
+/** Scoped to the active recognition call, including handoffs between recognizers. */
+internal class CaptureCue(private val publish: (CaptureStage) -> Unit) : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<CaptureCue>
+    private var stage = CaptureStage.PREPARING
+
+    fun update(next: CaptureStage) {
+        if (stage != next) {
+            stage = next
+            publish(next)
+        }
+    }
+
+    fun frame(samples: Int, gated: Boolean) {
+        if (samples > 0 && !gated) update(CaptureStage.READY)
+    }
 }
 
 interface SttEngine {

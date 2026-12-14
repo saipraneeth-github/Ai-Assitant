@@ -2,9 +2,33 @@ package com.example.myassistant.voice
 
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class LiveVoiceBargeInTest {
+
+    @Test
+    fun `echo cancelled profile catches an early short interruption`() {
+        val detector = BargeInDetector()
+        repeat(3) { assertFalse(detector.feed(0.12f, 0.02f)) }
+        assertTrue((1..5).any { detector.feed(0.95f, 0.4f) })
+    }
+
+    @Test
+    fun `forwards both early speech and its tail in one recording`() {
+        val capture = BargeInCaptureBuffer(BargeInDetector(warmupFrames = 0, consecutiveFramesRequired = 2))
+        assertEquals(BargeInCaptureBuffer.Event.Continue, capture.feed(shortArrayOf(10), 0.1f, 0.02f))
+        assertEquals(BargeInCaptureBuffer.Event.Continue, capture.feed(shortArrayOf(20), 0.95f, 0.4f))
+        assertEquals(BargeInCaptureBuffer.Event.Interrupted, capture.feed(shortArrayOf(30), 0.95f, 0.4f))
+        assertEquals(BargeInCaptureBuffer.Event.Continue, capture.feed(shortArrayOf(40), 0.95f, 0.4f))
+        var final: BargeInCaptureBuffer.Event = BargeInCaptureBuffer.Event.Continue
+        repeat(32) { final = capture.feed(shortArrayOf(0), 0.1f, 0.02f) }
+        assertArrayEquals(
+            shortArrayOf(10, 20, 30, 40, 0, 0, 0, 0, 0, 0, 0),
+            (final as BargeInCaptureBuffer.Event.Complete).pcm,
+        )
+    }
 
     @Test
     fun `ignores speech frames during warmup window`() {

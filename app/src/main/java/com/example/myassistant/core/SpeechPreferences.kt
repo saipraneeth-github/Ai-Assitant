@@ -7,6 +7,7 @@ data class SpeechPreferences(
     val voiceId: String = "",
     val rate: Float = 1f,
     val stitchDictation: Boolean = false,
+    val localVoicePreview: Boolean = false,
 ) {
     fun locale(deviceLocale: Locale = Locale.getDefault()): Locale =
         if (languageTag in LANGUAGE_TAGS) Locale.forLanguageTag(languageTag) else deviceLocale

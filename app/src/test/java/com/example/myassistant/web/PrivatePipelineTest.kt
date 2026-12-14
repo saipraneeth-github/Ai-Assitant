@@ -3,7 +3,10 @@ package com.example.myassistant.web
 import com.example.myassistant.core.FakeLlmEngine
 import com.example.myassistant.core.FakeTts
 import com.example.myassistant.core.LlmEngine
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -137,6 +140,51 @@ class PrivatePipelineTest {
         assertTrue(result.spoken.contains("98,500"))
         assertTrue(capturedPrompt.contains("User question: today gold price"))
         assertTrue(capturedPrompt.contains("98,500"))
+    }
+
+    @Test fun one_inaccessible_source_keeps_the_other_source_and_does_not_repeat_search() = runTest {
+        val events = mutableListOf<String>()
+        val hits = listOf(
+            WebHit("A", "https://example.org/failed", ""),
+            WebHit("B", article.url, ""),
+        )
+        val pipeline = pipeline(events = events, fetch = { url ->
+            events += url
+            if (url != article.url) throw IOException("synthetic failure")
+            delay(5)
+            article
+        })
+        val response = pipeline.answer("railway station", hits, onStreamTts = false)
+        assertTrue(response.display.contains("railway station"))
+        assertEquals(listOf("preload", hits[0].url, hits[1].url), events)
+    }
+
+    @Test fun unreadable_shared_url_offers_recovery_without_exposing_exception_details() = runTest {
+        val pipeline = pipeline(fetch = { throw SecurityException("PRIVATE-TEST-MARKER") })
+        val response = pipeline.summarizeUrl(article.url)
+        assertTrue(response.spoken.contains("HTTPS"))
+        assertFalse(response.spoken.contains("PRIVATE-TEST-MARKER"))
+    }
+
+    @Test fun cancellation_during_fetch_cleans_up_and_does_not_speak_or_generate() = runTest {
+        val tts = FakeTts()
+        val llm = ScriptedLlm(listOf("SUMMARY: Must not run."))
+        var released = false
+        val pipeline = pipeline(llm = llm, tts = tts, fetch = {
+            try { delay(6_000); article } finally { released = true }
+        })
+        val task = async { pipeline.summarizeUrl(article.url) }
+        advanceTimeBy(100)
+        task.cancelAndJoin()
+        advanceUntilIdle()
+        assertTrue(released)
+        assertEquals(0, llm.calls)
+        assertTrue(tts.spoken.isEmpty())
+    }
+
+    @Test fun explicit_cancellation_is_not_an_unreadable_page() = runTest {
+        val pipeline = pipeline(fetch = { throw CancellationException("stop") })
+        assertTrue(runCatching { pipeline.summarizeUrl(article.url) }.exceptionOrNull() is CancellationException)
     }
 
     private fun pipeline(

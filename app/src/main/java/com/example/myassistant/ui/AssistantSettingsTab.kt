@@ -29,6 +29,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -176,6 +177,8 @@ internal fun SettingsTabContent(
     onUnlockModelRamChange: (Boolean) -> Unit,
     continuousVoiceChat: Boolean,
     onContinuousVoiceChatChange: (Boolean) -> Unit,
+    showQuickActions: Boolean,
+    onShowQuickActionsChange: (Boolean) -> Unit,
     speechRate: Float,
     onSpeechRateChange: (Float) -> Unit,
     onSaveHomeCity: (String) -> Unit,
@@ -197,6 +200,8 @@ internal fun SettingsTabContent(
 ) {
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
+    val preview = (context.applicationContext as? com.example.myassistant.MyAssistantApp)
+        ?.container?.takeIf { it.previewBackend != null }
     var nameDraft by remember(assistantName) { mutableStateOf(assistantName) }
     var userNameDraft by remember(userDisplayName) { mutableStateOf(userDisplayName) }
     var cityDraft by remember(homeCity) { mutableStateOf(homeCity) }
@@ -217,7 +222,8 @@ internal fun SettingsTabContent(
     val sectionScroll = remember(section) { androidx.compose.foundation.ScrollState(0) }
     Column(Modifier.fillMaxSize()) {
         AssistantSectionTabs(
-            listOf("General", "Voice & AI", "Privacy"),
+            if (preview != null) listOf("General", "Voice & AI", "AI Model", "Privacy")
+            else listOf("General", "Voice & AI", "Privacy"),
             section,
             { it },
             { section = it },
@@ -229,6 +235,33 @@ internal fun SettingsTabContent(
         ) {
             when (section) {
                 "General" -> {
+                    PrototypeCard {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .toggleable(
+                                    value = showQuickActions,
+                                    role = Role.Switch,
+                                    onValueChange = onShowQuickActionsChange,
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Show Quick actions", style = MaterialTheme.typography.labelLarge)
+                                Text(
+                                    "Show shortcuts above the chat box.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurfaceVariant,
+                                )
+                            }
+                            androidx.compose.material3.Switch(
+                                checked = showQuickActions,
+                                onCheckedChange = null,
+                            )
+                        }
+                    }
                     PrototypeCard {
                         Text(
                             text = "Identity and internet access",
@@ -276,9 +309,9 @@ internal fun SettingsTabContent(
                             saveEnabled = userNameDraft.trim() != userDisplayName,
                             onSave = { onSaveUserDisplayName(userNameDraft) },
                         )
-                        Text("Connectivity mode", style = MaterialTheme.typography.labelLarge)
+                        Text("Internet lookups", style = MaterialTheme.typography.labelLarge)
                         Text(
-                            "In Auto mode, the AI stays offline for local/personal tasks and only checks the web when live info is needed.",
+                            "Gemma runs on this phone. Choose when Jarvis can offer web lookups. The app shows what would be shared before a search.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
                         )
@@ -408,6 +441,7 @@ internal fun SettingsTabContent(
                         }
                     }
                 }
+                "AI Model" -> preview?.let { PreviewBackendCard(it) }
                 "Voice & AI" -> {
                     PrototypeCard {
                         Text(

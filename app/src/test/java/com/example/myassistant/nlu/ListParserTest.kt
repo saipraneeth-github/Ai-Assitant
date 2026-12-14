@@ -26,6 +26,31 @@ class ListParserTest {
     @Test fun clear_list() = assertEquals(ListCommand(ListCommand.Op.CLEAR, "shopping"), p("clear my shopping list"))
     @Test fun clear_named() = assertEquals(ListCommand(ListCommand.Op.CLEAR, "todo"), p("clear my todo list"))
 
+    @Test fun store_context_reads_pending_purchases_without_guessing_an_item() {
+        listOf(
+            "i'm by the supermarket shelves. what was i supposed to pick up?",
+            "i’m at the grocery store, what do i still need to buy?",
+            "we're in the supermarket what were we supposed to get",
+            "just got to the market what should i pick up",
+            "what's left on my shopping list",
+            "what do i still have to get",
+        ).forEach { assertEquals(it, ListCommand(ListCommand.Op.REMAINING), p(it)) }
+    }
+
+    @Test fun only_open_ended_remaining_shopping_questions_are_read_as_lists() {
+        listOf(
+            "what was i supposed to pick up",
+            "i'm at the supermarket what should i pick up for dinner",
+            "i'm by the supermarket shelves did i pick up milk",
+            "i'm at the supermarket what did i pick up",
+            "i'm at the store call mom",
+            "can i buy milk here",
+            "what's left on my moving list",
+            "what was the supermarket supposed to pick up",
+        ).forEach { assertNull(it, p(it)) }
+        assertEquals(ListCommand(ListCommand.Op.CHECK, item = "milk"), p("picked up milk"))
+    }
+
     // negatives
     @Test fun unrelated() = assertNull(p("call mom"))
     @Test fun no_list_word() = assertNull(p("add eggs"))

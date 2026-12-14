@@ -34,12 +34,30 @@ class MigrationTest {
             }
 
             val db = Room.databaseBuilder(context, AppDatabase::class.java, name)
-                .addMigrations(AppDatabase.MIGRATION_1_2)
+                .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3)
                 .build()
             try {
                 assertEquals("keep note", db.noteDao().latest(5).single().text)
                 assertEquals("milk", db.listItemDao().items("shopping").single().text)
                 assertEquals("keep reminder", db.reminderDao().pending().single().text)
+
+                val dao = db.reminderDao()
+                val row = dao.pending().single()
+                assertTrue(row.triggeredAt == null && row.notificationRequested == null)
+                assertEquals(1, dao.claimDelivery(row.id, row.triggerAt, 42L))
+                assertEquals(0, dao.claimDelivery(row.id, row.triggerAt, 43L))
+                assertEquals(1, dao.recordNotification(row.id, 42L, false))
+                assertEquals(42L, dao.byId(row.id)?.triggeredAt)
+                assertEquals(false, dao.byId(row.id)?.notificationRequested)
+                assertEquals(0, dao.deleteUnchanged(row.id, row.triggerAt, false, row.text))
+                assertEquals(1, dao.postpone(row.id, row.triggerAt, 100L))
+                assertEquals(0, dao.recordNotification(row.id, 42L, true))
+                assertTrue(dao.pending().single().triggeredAt == null)
+                assertTrue(dao.pending().single().notificationRequested == null)
+
+                assertEquals(0, dao.movePending(row.id, 99L, row.text, 200L))
+                assertEquals(1, dao.movePending(row.id, 100L, row.text, 200L))
+                assertEquals(200L, dao.pending().single().triggerAt)
 
                 val logId = db.actionLogDao().insert(
                     ActionLogEntity(

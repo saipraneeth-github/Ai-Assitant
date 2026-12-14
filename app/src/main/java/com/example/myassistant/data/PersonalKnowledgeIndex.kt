@@ -88,12 +88,21 @@ class PersonalKnowledgeIndex(
         limit: Int = 5,
         maxTotalChars: Int = 1_200,
         minScore: Double = 0.45,
+    ): List<RetrievedItem> = ranked(query, limit, maxTotalChars, minScore, implicit = false)
+
+    private suspend fun ranked(
+        query: String, limit: Int, maxTotalChars: Int, minScore: Double, implicit: Boolean,
     ): List<RetrievedItem> {
         val rawTerms = tokenize(query)
         val expandedTerms = expandSynonyms(rawTerms)
         if (expandedTerms.isEmpty()) return emptyList()
 
-        val docs = ensureLoaded()
+        // OfflineAnswer already reads fresh saved facts, reminders and only the active chat.
+        // Explicit personal search can still find all sources.
+        val corpus = ensureLoaded()
+        val docs = if (implicit) corpus.filterNot {
+            it.source == "memory" || it.source == "reminder" || it.source.startsWith("Past chat (")
+        } else corpus
         if (docs.isEmpty()) return emptyList()
 
         val queryEmbedding = withContext(Dispatchers.Default) {
@@ -114,10 +123,13 @@ class PersonalKnowledgeIndex(
         }
 
         val rawTermSet = rawTerms.toSet()
+        val labels = LocalRecall.labels(query)
         val scored = ArrayList<RetrievedItem>(docs.size)
         val n = docs.size.toDouble()
 
         for (doc in docs) {
+            // A partial lexical/embedding hit cannot substitute a different labelled item.
+            if (!LocalRecall.matchesLabels(doc.text, labels)) continue
             var bm25 = 0.0
             var matchedRawTerms = 0
             val dl = doc.terms.size.toDouble()
@@ -181,7 +193,7 @@ class PersonalKnowledgeIndex(
     /** Formats top personal hits into compact single-line strings ready for Gemma prompt grounding. */
     suspend fun formatForGemma(query: String, limit: Int = 4, maxTotalChars: Int = 900): List<String> {
         if (tokenize(query).size < 2 && query.trim().length < 12) return emptyList()
-        return search(query, limit = limit, maxTotalChars = maxTotalChars, minScore = 0.55)
+        return ranked(query, limit, maxTotalChars, minScore = 0.55, implicit = true)
             .map { "[${it.source}] ${it.text.replace(Regex("\\s+"), " ").take(220)}" }
     }
 

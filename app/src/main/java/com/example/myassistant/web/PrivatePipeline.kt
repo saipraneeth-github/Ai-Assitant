@@ -7,11 +7,14 @@ import com.example.myassistant.core.Source
 import com.example.myassistant.core.SummaryStreamParser
 import com.example.myassistant.core.TtsEngine
 import com.example.myassistant.core.speakStream
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -40,7 +43,7 @@ internal class PrivatePipeline(
         if (!isModelInstalled()) return MODEL_MISSING
         val parsed = parseUrl(url) ?: return AssistantResponse("Paste a public HTTPS article link.")
         return withWatchdog(onStreamTts) { firstToken ->
-            val article = withTimeoutOrNull(fetchTimeoutMs) { fetchArticle(parsed) }
+            val article = fetchForSummary(parsed)
                 ?: return@withWatchdog AssistantResponse("I couldn't read that page. Try the final HTTPS link to a public article.")
             val sentences = SentenceSplitter.split(article.text.take(24_000)).take(80)
             val ranked = rankWithinBudget(sentences, query = null)
@@ -104,7 +107,7 @@ internal class PrivatePipeline(
             // Fetch top candidate pages concurrently so slow sites never serialize latency.
             val fetchedArticles = coroutineScope {
                 candidates.map { url ->
-                    async { withTimeoutOrNull(fetchTimeoutMs) { fetchArticle(url) } }
+                    async { fetchForSummary(url) }
                 }.awaitAll().filterNotNull()
             }
             val articleSentences = fetchedArticles.flatMap { article ->
@@ -129,21 +132,31 @@ internal class PrivatePipeline(
         }
     }
 
+    // A failed source should not cancel its siblings or discard already approved snippets.
+    private suspend fun fetchForSummary(url: String): Article? {
+        currentCoroutineContext().ensureActive()
+        val article = try {
+            withTimeoutOrNull(fetchTimeoutMs) { fetchArticle(url) }
+        } catch (_: IOException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+        currentCoroutineContext().ensureActive()
+        return article
+    }
+
     private suspend fun withWatchdog(
         onStreamTts: Boolean,
         block: suspend (CompletableDeferred<Unit>) -> AssistantResponse,
     ): AssistantResponse = coroutineScope {
         val firstToken = CompletableDeferred<Unit>()
-        val speech = if (onStreamTts) tts else SilentTts
+        if (!onStreamTts) return@coroutineScope block(firstToken)
         val watchdog = launch {
-            if (withTimeoutOrNull(watchdogMs) { firstToken.await() } == null) speech.speak("Working on it.")
+            if (withTimeoutOrNull(watchdogMs) { firstToken.await() } == null) tts.speak("Working on it.")
         }
         try {
             block(firstToken)
-        } catch (e: Throwable) {
-            firstToken.complete(Unit)
-            watchdog.cancel()
-            throw e
         } finally {
             firstToken.complete(Unit)
             watchdog.cancel()

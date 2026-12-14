@@ -19,6 +19,8 @@ data class Source(val title: String, val url: String)
 
 enum class AnswerOrigin { LOCAL, GEMMA, WEB }
 
+enum class ResponsePanel { REMINDERS, ROUTINE, WEATHER, MEDIA }
+
 data class AssistantResponse(
     val spoken: String,
     val display: String = spoken,
@@ -33,6 +35,7 @@ data class AssistantResponse(
     /** An optional query suggested with a local answer. Selecting it still requires approval. */
     val lookupSuggestion: String? = null,
     val origin: AnswerOrigin = AnswerOrigin.LOCAL,
+    val panel: ResponsePanel? = null,
 )
 
 interface PendingAction {

@@ -11,55 +11,75 @@ import com.example.myassistant.core.Utterance
 import com.example.myassistant.nlu.TimeParser
 
 /**
- * Sets a system alarm via [AlarmClock.ACTION_SET_ALARM].
- *
- * Note: AlarmClock intents schedule the next occurrence of hour:minute; they cannot target a
- * specific calendar date. "tomorrow at 7" is parsed (dayOffset slot) but the system alarm fires
- * at the next 7:00. Exact-date reminders are ReminderSkill's job (T-025, AlarmManager).
+ * Hands off an undated, one-off alarm to Android Clock. ACTION_SET_ALARM has
+ * no one-off date field; EXTRA_DAYS controls repetition, not the requested date.
  */
-class AlarmSkill : Skill {
+class AlarmSkill(
+    private val openClock: (SkillContext, Int, Int) -> Unit = ::launchClock,
+) : Skill {
     override val id = "alarm"
 
     override fun match(utterance: Utterance): Match? {
-        val t = utterance.text
-        if (!setAlarm.containsMatchIn(t)) return null
-        val parsed = TimeParser.parse(t) ?: return null
-        return Match(
-            1.0f,
-            mapOf(
-                "hour" to parsed.hour.toString(),
-                "minute" to parsed.minute.toString(),
-                "dayOffset" to parsed.dayOffset.toString(),
-            ),
-        )
+        val text = utterance.text
+        if (!setAlarm.containsMatchIn(text)) return null
+        val parsed = TimeParser.parse(text)
+        val unsupportedSchedule = parsed?.dayOffset == 1 || scheduleQualifier.containsMatchIn(text)
+        if (parsed == null && !unsupportedSchedule) return null
+        return Match(1f, buildMap {
+            if (parsed != null) {
+                put("hour", parsed.hour.toString())
+                put("minute", parsed.minute.toString())
+                put("dayOffset", parsed.dayOffset.toString())
+            }
+            if (unsupportedSchedule) put("unsupportedSchedule", "true")
+        })
     }
 
     private companion object {
         val setAlarm = Regex(
             """^(?:(?:please|can you|could you|would you) )*(?:(?:(?:set|create|add|start) (?:an? |my )?)?alarm\b|wake me(?: up)?\b|wake up at\b)""",
         )
+        val scheduleQualifier = Regex(
+            """\b(?:today|tonight|tomorrow|yesterday|next|every|each|daily|weekly|monthly|weekdays?|weekends?|this (?:morning|afternoon|evening|night)|(?:mon|tues|wednes|thurs|fri|satur|sun)days?|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|in\b.*?\b(?:days?|weeks?|months?|hours?|minutes?)|on (?:the )?\d+(?:st|nd|rd|th)?\b|for (?:the )?\d+(?:st|nd|rd|th)\b)\b|\b\d{1,4}[-/.]\d{1,2}(?:[-/.]\d{1,4})?\b""",
+        )
+
+        fun launchClock(ctx: SkillContext, hour: Int, minute: Int) {
+            ctx.appContext.startActivity(
+                Intent(AlarmClock.ACTION_SET_ALARM).apply {
+                    putExtra(AlarmClock.EXTRA_HOUR, hour)
+                    putExtra(AlarmClock.EXTRA_MINUTES, minute)
+                    putExtra(AlarmClock.EXTRA_MESSAGE, "MyAssistant alarm")
+                    putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                },
+            )
+        }
     }
 
     override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match): AssistantResponse {
-        val hour = match.slots.getValue("hour").toInt()
-        val minute = match.slots.getValue("minute").toInt()
-        val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
-            putExtra(AlarmClock.EXTRA_HOUR, hour)
-            putExtra(AlarmClock.EXTRA_MINUTES, minute)
-            putExtra(AlarmClock.EXTRA_MESSAGE, "MyAssistant alarm")
-            putExtra(AlarmClock.EXTRA_SKIP_UI, true)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (match.slots["unsupportedSchedule"] == "true" || match.slots["dayOffset"] == "1") {
+            return AssistantResponse(
+                "I didn't set an alarm. I can only send a time to Clock, not that schedule. " +
+                    "You can ask me for a dated reminder or check your Clock app.",
+            )
+        }
+        val hour = match.slots["hour"]?.toIntOrNull()?.takeIf { it in 0..23 }
+        val minute = match.slots["minute"]?.toIntOrNull()?.takeIf { it in 0..59 }
+        if (hour == null || minute == null) {
+            return AssistantResponse("I didn't set an alarm. What time should I use?")
         }
         return try {
-            ctx.appContext.startActivity(intent)
-            AssistantResponse("Alarm set for ${formatClock(hour, minute)}.")
-        } catch (e: ActivityNotFoundException) {
+            openClock(ctx, hour, minute)
+            AssistantResponse("I sent the ${formatClock(hour, minute)} alarm request to Clock.")
+        } catch (_: ActivityNotFoundException) {
             AssistantResponse("I couldn't find a clock app to set the alarm.")
+        } catch (_: SecurityException) {
+            AssistantResponse("Android didn't let me send the alarm request to Clock.")
         }
     }
 }
 
-/** "6:30 AM", "7 PM" — matches the spoken replies in docs/SPEC_INTENTS.md. */
+/** "6:30 AM", "7 PM" - spoken clock formats. */
 fun formatClock(hour: Int, minute: Int): String {
     val ampm = if (hour < 12) "AM" else "PM"
     val h12 = when {

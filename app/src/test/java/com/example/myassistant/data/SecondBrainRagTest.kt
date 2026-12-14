@@ -13,7 +13,7 @@ class SecondBrainRagTest {
     fun `indexes lists places and chunked documents alongside notes and memories`() = runBlocking {
         val tmpDir = Files.createTempDirectory("second_brain_test").toFile()
         try {
-            val docStore = PersonalDocumentStore(tmpDir)
+            val docStore = PersonalDocumentStore(tmpDir, testLocalFileCipher)
             val saved = docStore.add(
                 title = "Lease Agreement.pdf",
                 sourceType = "pdf",

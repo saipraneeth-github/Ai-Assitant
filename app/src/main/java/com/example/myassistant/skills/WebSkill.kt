@@ -37,6 +37,8 @@ internal class WebSkill(
     private val readPage: (suspend (HttpUrl) -> SearchResult?)? = null,
     private val privateSynthesis: (suspend (String, SearchResult) -> AssistantResponse?)? = null,
     private val requireConfirmation: suspend () -> Boolean = { true },
+    private val onSearchSubmitted: (String) -> Unit = {},
+    private val toolPermission: suspend () -> ToolPermission = { ToolPermission.AUTO_RUN },
     private val openBrowser: (SkillContext, String) -> Unit = { ctx, query ->
         GoogleHandoff.openInGoogle(ctx.appContext, query)
     },
@@ -54,8 +56,8 @@ internal class WebSkill(
         return Match(query.score, mapOf("query" to query.query))
     }
 
-    suspend fun offerLookup(ctx: SkillContext, question: Utterance): AssistantResponse =
-        offer(ctx, question, WebQueryParser.lookupText(question.raw))
+    suspend fun offerLookup(ctx: SkillContext, question: Utterance, forceConfirmation: Boolean = false): AssistantResponse =
+        offer(ctx, question, WebQueryParser.lookupText(question.raw), forceConfirmation = forceConfirmation)
 
     override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match): AssistantResponse {
         if (utterance.origin != InputOrigin.DIRECT_USER) return AssistantResponse("I can look up queries you provide directly.")
@@ -64,7 +66,13 @@ internal class WebSkill(
         return offer(ctx, utterance, match.slots.getValue("query").trim().trimEnd('?', '!').trimEnd())
     }
 
-    private suspend fun offer(ctx: SkillContext, utterance: Utterance, query: String, wikiOnly: Boolean = false): AssistantResponse {
+    private suspend fun offer(
+        ctx: SkillContext,
+        utterance: Utterance,
+        query: String,
+        wikiOnly: Boolean = false,
+        forceConfirmation: Boolean = false,
+    ): AssistantResponse {
         if (utterance.origin != InputOrigin.DIRECT_USER) {
             return AssistantResponse("I can look up queries you provide directly.")
         }
@@ -74,13 +82,15 @@ internal class WebSkill(
         unavailable(query)?.let { return it }
         val available = if (wikiOnly) listOfNotNull(wikipedia) else providers()
         val provider = available.firstOrNull() ?: return offerBrowser(ctx, query)
-        val confirm = requireConfirmation()
+        val confirm = forceConfirmation || needsApproval()
 
-        val execute: suspend () -> AssistantResponse = {
+        val execute: suspend () -> AssistantResponse = execute@{
             if (confirm) {
                 if (!provider.allowed()) {
                     AssistantResponse("That search provider is disabled. Try again.")
                 } else {
+                    unavailable(query)?.let { return@execute it }
+                    onSearchSubmitted(query)
                     val result = provider.search(query)
                     if (result != null) {
                         cache.put(query, result)
@@ -101,7 +111,10 @@ internal class WebSkill(
                 var anyAllowed = false
                 for (candidate in available) {
                     if (!candidate.allowed()) continue
+                    unavailable(query)?.let { return@execute it }
+                    if (needsApproval()) return@execute offer(ctx, utterance, query, wikiOnly, forceConfirmation = true)
                     anyAllowed = true
+                    onSearchSubmitted(query)
                     val result = candidate.search(query)
                     if (result != null) {
                         matchedResult = result
@@ -130,18 +143,41 @@ internal class WebSkill(
     }
 
     private suspend fun offerPage(raw: String): AssistantResponse {
-        val url = PublicPageReader.parseUrl(raw) ?: return AssistantResponse("Paste a public HTTPS article link.")
         val read = readPage ?: return AssistantResponse("Page reading is unavailable.")
-        unavailable(url.toString())?.let { return it }
-        val execute: suspend () -> AssistantResponse = {
+        return offerPage(raw, forceConfirmation = false) { url ->
             val result = read(url)
             if (result == null) AssistantResponse("I couldn't read that page. Try the final HTTPS link to a public article.")
             else toResponse(result)
         }
-        return if (requireConfirmation()) approve(url.host, url.toString(), execute) else execute()
     }
 
+    /** A URL supplied by the share sheet or clipboard always needs a deliberate approval. */
+    suspend fun offerSharedPage(raw: String, read: suspend (HttpUrl) -> AssistantResponse): AssistantResponse =
+        offerPage(raw, forceConfirmation = true, read = read)
+
+    private suspend fun offerPage(
+        raw: String,
+        forceConfirmation: Boolean,
+        read: suspend (HttpUrl) -> AssistantResponse,
+    ): AssistantResponse {
+        val url = PublicPageReader.parseUrl(raw) ?: return AssistantResponse("Paste a public HTTPS article link.")
+        val address = url.toString()
+        unavailable(address)?.let { return it }
+        if (!forceConfirmation && !needsApproval()) return unavailable(address) ?: read(url)
+        return AssistantResponse(
+            spoken = "Open the page on ${url.host}?",
+            display = "${url.host} will receive a request for this address:\n$address",
+            pending = Confirm(onYes = { unavailable(address) ?: read(url) }),
+        )
+    }
+
+    private suspend fun needsApproval(): Boolean =
+        requireConfirmation() || toolPermission() == ToolPermission.ASK_FIRST
+
     private suspend fun unavailable(query: String): AssistantResponse? {
+        if (toolPermission() == ToolPermission.DISABLED) {
+            return AssistantResponse("That tool is turned off in Settings.")
+        }
         val enabled = lookupsEnabled()
         if (enabled && isOnline()) return null
         val cached = cache.get(query)
@@ -170,6 +206,7 @@ internal class WebSkill(
     private fun browserConfirmation(ctx: SkillContext, query: String) = Confirm(onYes = {
         unavailable(query) ?: try {
             openBrowser(ctx, query)
+            onSearchSubmitted(query)
             AssistantResponse("Opening Google Search.", origin = AnswerOrigin.WEB)
         } catch (_: android.content.ActivityNotFoundException) {
             AssistantResponse("I couldn't open a browser.")

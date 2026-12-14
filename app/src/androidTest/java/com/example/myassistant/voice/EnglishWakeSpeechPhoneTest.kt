@@ -124,15 +124,18 @@ class EnglishWakeSpeechPhoneTest {
     fun whisper_recovers_same_recording_after_empty_decode() = runBlocking {
         assumeTrue(InstrumentationRegistry.getArguments().getString("testWhisperRecovery") == "true")
         val app = ApplicationProvider.getApplicationContext<MyAssistantApp>()
-        val samples = fixture(app, "english-open-test.pcm")
-        val pcm = ShortArray(samples.size) { (samples[it] * 32768f).toInt().toShort() }
+        fun pcm(name: String): ShortArray = fixture(app, name).let { samples ->
+            ShortArray(samples.size) { (samples[it] * 32768f).toInt().toShort() }
+        }
+        val settingsPcm = pcm("english-open-test.pcm")
+        val musicPcm = pcm("english-play-test.pcm")
         val request = com.example.myassistant.core.SpeechRequest(languageCode = "en-IN")
         var attempts = 0
         val emptyDecoder = object : OfflineAsrBackend {
             override val name = "empty_fixture_decoder"
             override fun supports(languageCode: String) = true
             override suspend fun transcribe(samples16k: ShortArray, request: com.example.myassistant.core.SpeechRequest): String {
-                assertTrue(samples16k === pcm)
+                assertTrue(samples16k === if (attempts == 0) settingsPcm else musicPcm)
                 attempts++
                 return ""
             }
@@ -140,9 +143,79 @@ class EnglishWakeSpeechPhoneTest {
         val whisper = SherpaWhisperAsr(app.filesDir.resolve("asr/sherpa-onnx-whisper-tiny"))
         assertTrue("Install the Whisper recovery pack", whisper.supports(request.languageCode))
         val engine = OfflineAsrEngine(app.cacheDir.resolve("no-other-models"), listOf(emptyDecoder, whisper))
-        val result = engine.transcribe(pcm, request).orEmpty()
-        assertTrue("Whisper should recover the fixture command", result.contains("settings", ignoreCase = true))
-        assertEquals(1, attempts)
+        val settings = engine.transcribe(settingsPcm, request).orEmpty()
+        val open = DeviceSkill().match(Utterance(settings))
+        assertEquals("Expected the fixture to open an app", "OPEN_APP", open?.slots?.get("action"))
+        assertEquals("Expected the fixture to identify Settings", "settings", open?.slots?.get("appName"))
+        val music = engine.transcribe(musicPcm, request).orEmpty()
+        assertEquals("Expected independent playback fixture to route correctly", "PLAY",
+            MediaSkill().match(Utterance(music))?.slots?.get("action"))
+        assertEquals(2, attempts)
+    }
+
+    /** Opt-in native decoder diagnostics on seeded synthetic fixtures; never logs transcripts. */
+    @Test
+    fun whisper_fixture_decode_probe() = runBlocking {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("testWhisperProbe") == "true")
+        val app = ApplicationProvider.getApplicationContext<MyAssistantApp>()
+        val raw = fixture(app, "english-open-test.pcm").map { (it * 32768f).toInt().toShort() }.toShortArray()
+        val play = fixture(app, "english-play-test.pcm").map { (it * 32768f).toInt().toShort() }.toShortArray()
+        val prepared = prepareWhisperWaveform(raw)
+        val modes = listOf(
+            Triple(1000, 6, raw),
+            Triple(1000, 6, prepared),
+            Triple(1000, 12, raw),
+            Triple(1000, 12, prepared),
+            Triple(100, 6, raw),
+            Triple(3000, 6, raw),
+        )
+        val tag = "WhisperFixtureProbe"
+        fun probe(model: String, tail: Int, limit: Int, audio: ShortArray, withControl: Boolean) {
+            val dir = app.filesDir.resolve("asr/sherpa-onnx-whisper-$model")
+            if (!SherpaWhisperAsr(dir, model).supports("en-IN")) return
+            val config = com.k2fsa.sherpa.onnx.OfflineRecognizerConfig(
+                modelConfig = com.k2fsa.sherpa.onnx.OfflineModelConfig(
+                    whisper = com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig(
+                        encoder = dir.resolve("$model-encoder.int8.onnx").path,
+                        decoder = dir.resolve("$model-decoder.int8.onnx").path,
+                        language = "en",
+                        task = "transcribe",
+                        tailPaddings = tail,
+                    ),
+                    modelType = "whisper", tokens = dir.resolve("$model-tokens.txt").path, numThreads = 3,
+                ),
+            )
+            val recognizer = com.k2fsa.sherpa.onnx.OfflineRecognizer(config = config)
+            try {
+                fun decode(pcm: ShortArray): com.k2fsa.sherpa.onnx.OfflineRecognizerResult {
+                    val stream = recognizer.createStream()
+                    try {
+                        stream.setOption("max_tokens_per_second", limit.toString())
+                        stream.acceptWaveform(FloatArray(pcm.size) { pcm[it] / 32768f }, 16000)
+                        recognizer.decode(stream)
+                        return recognizer.getResult(stream)
+                    } finally {
+                        stream.release()
+                    }
+                }
+                val result = decode(audio)
+                val usable = OfflineAsrEngine.sanitizeTranscript(result.text, "en-IN", raw.size / 16L)
+                val route = usable?.let { DeviceSkill().match(Utterance(it)) }
+                val settings = route?.slots?.get("action") == "OPEN_APP" && route.slots["appName"] == "settings"
+                val control = if (withControl && settings) {
+                    val controlAudio = if (audio === prepared) prepareWhisperWaveform(play) else play
+                    val controlText = OfflineAsrEngine.sanitizeTranscript(decode(controlAudio).text, "en-IN", play.size / 16L)
+                    controlText?.let { MediaSkill().match(Utterance(it)) }?.slots?.get("action") == "PLAY"
+                } else null
+                android.util.Log.i(tag, "model=$model tail=$tail limit=$limit samples=${audio.size} rawBlank=${result.text.isBlank()} tokens=${result.tokens.size} usable=${usable != null} settings=$settings playControl=$control")
+            } finally {
+                recognizer.release()
+            }
+        }
+        withContext(Dispatchers.IO) {
+            for ((tail, limit, pcm) in modes) probe("tiny", tail, limit, pcm, withControl = true)
+            probe("base", 1000, 6, raw, withControl = true)
+        }
     }
 
     @Test

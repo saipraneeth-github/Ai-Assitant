@@ -11,7 +11,9 @@ import kotlinx.coroutines.withContext
 import androidx.core.content.ContextCompat
 import com.example.myassistant.core.AnswerOrigin
 import com.example.myassistant.core.AssistantResponse
+import com.example.myassistant.core.InputOrigin
 import com.example.myassistant.core.Match
+import com.example.myassistant.core.PermissionNeeded
 import com.example.myassistant.core.Skill
 import com.example.myassistant.core.SkillContext
 import com.example.myassistant.core.Utterance
@@ -21,25 +23,42 @@ import com.example.myassistant.core.Utterance
  * from Android's runtime APIs—and automatically retries after permission grant instead of dropping
  * or auto-cancelling the user's request.
  */
-class CapabilitySkill(private val contactResolver: ContactResolver) : Skill {
+class CapabilitySkill internal constructor(
+    private val resolveContact: suspend (String) -> List<ScoredContact>,
+    private val canReadContacts: (SkillContext) -> Boolean,
+) : Skill {
+    constructor(contactResolver: ContactResolver) : this(
+        resolveContact = { name -> withContext(Dispatchers.IO) { contactResolver.resolve(name) } },
+        canReadContacts = {
+            ContextCompat.checkSelfPermission(it.appContext, Manifest.permission.READ_CONTACTS) ==
+                PackageManager.PERMISSION_GRANTED
+        },
+    )
     override val id = "capability"
 
     override fun match(utterance: Utterance): Match? {
-        val t = utterance.text
+        if (utterance.origin != InputOrigin.DIRECT_USER) return null
+        val t = politePrefix.replaceFirst(utterance.text, "").removeSuffix(" please").trim()
         return when {
-            contactsAccessQuery.containsMatchIn(t) -> Match(1.0f, mapOf("kind" to "contacts_access"))
+            contactsAccessQuery.matches(t) -> Match(1.0f, mapOf("kind" to "contacts_access"))
             permissionsQuery.containsMatchIn(t) -> Match(1.0f, mapOf("kind" to "permissions"))
             bluetoothQuery.containsMatchIn(t) -> Match(0.95f, mapOf("kind" to "bluetooth"))
-            listContactsQuery.containsMatchIn(t) -> Match(0.98f, mapOf("kind" to "list_contacts"))
-            else -> extractContactQuery(t)?.let {
-                Match(0.98f, mapOf("kind" to "find_contact", "name" to it))
-            }
+            listContactsQuery.matches(t) -> Match(0.98f, mapOf("kind" to "list_contacts"))
+            else -> extractContactLookup(t)
         }
     }
 
     override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match): AssistantResponse {
+        if (utterance.origin != InputOrigin.DIRECT_USER) {
+            return AssistantResponse("I can only look up contacts from your own requests.", origin = AnswerOrigin.LOCAL)
+        }
+        val kind = match.slots.getValue("kind")
+        if (kind == "find_contact") return lookupContact(ctx, match.slots.getValue("name"))
+        if (kind == "contact_needs_name") {
+            return AssistantResponse("Which contact should I look up? Say find contact followed by their name.", origin = AnswerOrigin.LOCAL)
+        }
         val context = ctx.appContext
-        return when (match.slots.getValue("kind")) {
+        return when (kind) {
             "contacts_access" -> {
                 if (hasPermission(context, Manifest.permission.READ_CONTACTS)) {
                     val count = countContacts(context)
@@ -69,18 +88,6 @@ class CapabilitySkill(private val contactResolver: ContactResolver) : Skill {
                     )
                 }
                 listContactsSummary(context)
-            }
-            "find_contact" -> {
-                val name = match.slots.getValue("name")
-                if (!hasPermission(context, Manifest.permission.READ_CONTACTS)) {
-                    return AssistantResponse(
-                        spoken = "Allow Contacts permission so I can search for $name.",
-                        needsPermission = Manifest.permission.READ_CONTACTS,
-                        afterPermissionGranted = { lookupContact(name) },
-                        origin = AnswerOrigin.LOCAL,
-                    )
-                }
-                lookupContact(name)
             }
             "permissions" -> {
                 val checks = buildList {
@@ -120,11 +127,23 @@ class CapabilitySkill(private val contactResolver: ContactResolver) : Skill {
         }
     }
 
-    private suspend fun lookupContact(name: String): AssistantResponse {
+    private suspend fun lookupContact(ctx: SkillContext, name: String, canRequestPermission: Boolean = true): AssistantResponse {
+        fun needsContactsPermission() = AssistantResponse(
+            spoken = if (canRequestPermission) "Allow Contacts permission so I can look that up."
+                else "I couldn't read your contacts. You can enable Contacts access in Settings.",
+            needsPermission = Manifest.permission.READ_CONTACTS.takeIf { canRequestPermission },
+            afterPermissionGranted = if (canRequestPermission) {
+                { lookupContact(ctx, name, canRequestPermission = false) }
+            } else null,
+            origin = AnswerOrigin.LOCAL,
+        )
+        if (!canReadContacts(ctx)) return needsContactsPermission()
         val matches = try {
-            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { contactResolver.resolve(name) }
-        } catch (e: com.example.myassistant.core.PermissionNeeded) {
-            return AssistantResponse("I need permission to read your contacts first.", needsPermission = e.permission)
+            scopeShortLookup(name, resolveContact(name))
+        } catch (_: PermissionNeeded) {
+            return needsContactsPermission()
+        } catch (_: SecurityException) {
+            return needsContactsPermission()
         }
         if (matches.isEmpty()) {
             return AssistantResponse(
@@ -164,24 +183,43 @@ class CapabilitySkill(private val contactResolver: ContactResolver) : Skill {
         names.size
     }.getOrDefault(0)
 
-    private fun extractContactQuery(t: String): String? {
-        for (regex in contactLookupPatterns) {
-            val hit = regex.find(t)?.groupValues?.getOrNull(1)?.trim()
-                ?.removePrefix("for ")?.removePrefix("named ")?.trim()
-            if (!hit.isNullOrEmpty() && hit !in setOf("me", "my", "contact", "contacts")) {
-                return hit
+    private fun extractContactLookup(text: String): Match? {
+        if (nonLookupLead.containsMatchIn(text) || nonLocalScope.containsMatchIn(text)) return null
+        val hit = contactLookupPatterns.firstNotNullOfOrNull { it.matchEntire(text) } ?: return null
+        val name = localScopeSuffix.replaceFirst(hit.groupValues[1], "")
+            .replaceFirst(nameQualifier, "")
+            .trim().trim('"').trim()
+        if (name.isEmpty() || name in missingName) {
+            return Match(0.98f, mapOf("kind" to "contact_needs_name"))
+        }
+        if (name.length > 80 || name.count { it == ' ' } >= 8 || !contactName.matches(name) ||
+            name.none(Char::isLetter) || secondAction.containsMatchIn(name)
+        ) return null
+        return Match(0.98f, mapOf("kind" to "find_contact", "name" to name))
+    }
+
+    // An initial or two-letter abbreviation may be exact (including an alias), but an
+    // edit-distance guess for such a short query can disclose the wrong person's number.
+    private fun scopeShortLookup(name: String, matches: List<ScoredContact>): List<ScoredContact> {
+        val query = ContactMatcher.normalize(name)
+        val compact = query.replace(" ", "")
+        if (compact.length > 2) return matches
+        return matches.filter { (contact, _) ->
+            (listOf(contact.name) + contact.aliases).any { display ->
+                val candidate = ContactMatcher.normalize(display)
+                candidate.replace(" ", "") == compact || query in candidate.split(' ') ||
+                    (compact.length == 2 && query in candidate)
             }
         }
-        return null
     }
 
     private fun hasPermission(context: Context, permission: String): Boolean =
         ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
     private companion object {
+        val politePrefix = Regex("""^(?:(?:please|just|(?:can|could|would|will) you)\s+)+""")
         val contactsAccessQuery = Regex(
-            """\b(?:do you have|can you|have you got|do u have)\s+(?:access(?:\s+to)?\s+|read\s+|see\s+|view\s+|use\s+)?(?:my\s+)?contacts?\b|\bcontacts?\s+permission\b""",
-            RegexOption.IGNORE_CASE,
+            """(?:(?:do you have|have you got|do u have)\s+(?:access(?:\s+to)?\s+)?|(?:read|see|view|use|access)\s+)(?:my\s+)?contacts?|(?:(?:check|show|do i have)\s+)?(?:my\s+)?contacts?\s+permission""",
         )
         val permissionsQuery = Regex(
             """\b(?:what|which|check|show|list)\s+(?:my\s+|your\s+)?permissions?\b|\bdo you have permission\b""",
@@ -191,19 +229,24 @@ class CapabilitySkill(private val contactResolver: ContactResolver) : Skill {
             """\b(?:check|is|status of)\s+(?:my\s+)?bluetooth\b|\bbluetooth\s+(?:status|permission|headset)\b""",
             RegexOption.IGNORE_CASE,
         )
-        val listContactsQuery = Regex(
-            """\b(?:how many|list|show|check)\s+(?:my\s+)?contacts\b$""",
-            RegexOption.IGNORE_CASE,
+        val listContactsQuery = Regex("""(?:how many\s+(?:saved\s+)?contacts\s+do i have|(?:how many|list|show|check)\s+(?:my\s+)?contacts)""")
+        const val CONTACT_SCOPE = """(?:(?:my|the|saved|phone|local)\s+){0,3}contacts?"""
+        val localScopeSuffix = Regex("""\s+(?:in|from|among)\s+$CONTACT_SCOPE$""")
+        val nameQualifier = Regex(
+            """^(?:for|named|called|by the name of|by name|with (?:the )?name(?: of)?|whose name is|name(?: of| is)?)\b\s*""",
         )
+        val missingName = setOf("me", "my", "someone", "anyone", "contact", "contacts")
+        val contactName = Regex("""[\p{L}\p{M}\p{N} .'\u2019-]+""")
+        val nonLookupLead = Regex("""^(?:do not|don['\u2019]t|never|stop|not|how|why|when|where|who|call|dial|text|message|send|delete|add|edit|create)\s+""")
+        val nonLocalScope = Regex("""\b(?:search online|search the web|on (?:the )?(?:web|internet|google)|online|near me)\b""")
+        val secondAction = Regex("""\b(?:and(?: then)?|or|then)\s+(?:call|text|message|send|delete|open|share)\b""")
         val contactLookupPatterns = listOf(
-            // "search my contacts for Mom", "search contacts for Rahul"
-            Regex("""(?:search|check|look in)\s+(?:my\s+)?contacts?\s+(?:for\s+)?(.+)$""", RegexOption.IGNORE_CASE),
-            // "find Mom in my contacts", "look up Rahul in contacts"
-            Regex("""(?:find|look up|get)\s+(.+?)\s+(?:in|from)\s+(?:my\s+)?contacts?\b""", RegexOption.IGNORE_CASE),
-            // "find contact Mom", "what is the phone number for Rahul"
-            Regex("""(?:find|search|look up|check|get|what is|what's)\s+(?:the\s+)?(?:contact|phone number|mobile number|number)\s+(?:for|of|named)?\s*(.+)$""", RegexOption.IGNORE_CASE),
-            // "Mom's phone number", "Rahul's number"
-            Regex("""^(?:what is |what's |get |find |give me )?(.+?)['’]s\s+(?:phone |mobile )?number\b""", RegexOption.IGNORE_CASE),
+            // Explicit device-contact noun: accepts both direct English and spoken name qualifiers.
+            Regex("""(?:find|search(?: for)?|look up|look in|look through|check|get|show(?: me)?|give me|do i have|is there|are there)\s+(?:(?:a|an|any|some)\s+)?$CONTACT_SCOPE(?:\s+(.+))?"""),
+            Regex("""(?:find|search for|look up|get|do i have|is there)\s+(.+?)\s+(?:in|from|among)\s+$CONTACT_SCOPE"""),
+            Regex("""(?:find|search|look up|check|get|show(?: me)?|give me|what is|what['\u2019]s)\s+(?:the\s+)?(?:phone|mobile)\s+number\s+(?:(?:for|of)\s+)?(.+)"""),
+            Regex("""(?:find|get|show(?: me)?|give me|what is|what['\u2019]s)\s+(?:the\s+)?number\s+for\s+(.+)"""),
+            Regex("""(?:(?:what is|what['\u2019]s|get|find|give me)\s+)?(.+?)['\u2019]s\s+(?:(?:phone|mobile)\s+)?number"""),
         )
     }
 }

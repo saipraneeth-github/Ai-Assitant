@@ -8,6 +8,7 @@ import com.example.myassistant.core.Utterance
 import com.example.myassistant.core.stubContext
 import com.example.myassistant.data.NoteEntity
 import com.example.myassistant.data.PersonalMemoryStore
+import com.example.myassistant.data.testLocalFileCipher
 import com.example.myassistant.data.ReminderEntity
 import java.nio.file.Files
 import kotlinx.coroutines.flow.Flow
@@ -22,7 +23,7 @@ import org.junit.Test
 
 class PersonalSearchSkillTest {
     private val dir = Files.createTempDirectory("memory-test").toFile()
-    private val memory = PersonalMemoryStore(dir)
+    private val memory = PersonalMemoryStore(dir, testLocalFileCipher)
     private val notes = TestNoteDao()
     private val reminders = TestReminderDao()
 

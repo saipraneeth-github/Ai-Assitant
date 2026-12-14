@@ -7,6 +7,7 @@ import com.example.myassistant.core.Match
 import com.example.myassistant.core.PendingAction
 import com.example.myassistant.core.Skill
 import com.example.myassistant.core.SkillContext
+import com.example.myassistant.core.Spoken
 import com.example.myassistant.core.Utterance
 import com.example.myassistant.nlu.ReminderClock
 import com.example.myassistant.nlu.ReminderParser
@@ -123,6 +124,7 @@ internal class CaptureSkill(
      */
     private suspend fun refineWithModel(raw: String, fallback: CaptureProposal): CaptureProposal? {
         if (!modelAvailable() || fallback.question != null) return null
+        val clauses = capturePattern.find(Utterance(raw).text)?.groupValues ?: return null
         val prompt = """
             Split the user's spoken sentence into a note and a reminder.
             Reply with ONLY one JSON object, no markdown:
@@ -147,14 +149,19 @@ internal class CaptureSkill(
             val task = obj.optString("reminder_text").trim()
             val time = obj.optString("reminder_time").trim()
             if (note.length !in 3..350 || task.isEmpty() || task.length > 160 || time.isEmpty()) return null
-            val spoken = raw.lowercase()
-            if (!spoken.contains(note.lowercase()) || !spoken.contains(task.lowercase()) || !spoken.contains(time.lowercase())) return null
-            val trigger = resolveTimePhrase(time) ?: return null
-            CaptureProposal(note, task, trigger, question = null)
+            if (!containsPhrase(clauses[1], note) || !containsPhrase(clauses[2], task) ||
+                !containsPhrase(clauses[2], time) || resolveTimePhrase(time) == null) return null
+            // The deterministic reminder parse is authoritative about when the alarm fires.
+            fallback.copy(note = note, reminderText = task)
         } catch (e: Exception) {
             if (e is CancellationException) throw e
             null
         }
+    }
+
+    private fun containsPhrase(clause: String, phrase: String): Boolean {
+        val normalized = Utterance(phrase).text
+        return normalized.isNotBlank() && " $clause ".contains(" $normalized ")
     }
 
     /** Local validation of a model-proposed time phrase: weekday+period, relative, or clock. */
@@ -204,34 +211,87 @@ internal class CaptureSkill(
             spoken = "Save a note and set a reminder for $whenText?",
             display = "Note: ${proposal.note}\nReminder: ${proposal.reminderText}\nWhen: $whenText",
             keyPoints = listOf("Note: ${proposal.note}", "Reminder: ${proposal.reminderText}", "When: $whenText"),
-            pending = Confirm(onYes = {
-                val noteMatch = Match(1f, mapOf("op" to "add", "text" to proposal.note))
-                val remMatch = Match(1f, mapOf("text" to proposal.reminderText, "triggerAt" to proposal.triggerAt.toString()))
-                val noteResult = notes.run(ctx, utterance, noteMatch)
-                val reminderResult = reminders.run(ctx, utterance, remMatch)
-                when {
-                    reminderResult.needsPermission != null -> AssistantResponse(
-                        spoken = "Note saved. ${reminderResult.spoken}",
-                        display = "Note: ${noteResult.display}\nReminder: ${reminderResult.display}",
-                        keyPoints = listOf("Note: ${noteResult.spoken}", "Reminder: ${reminderResult.spoken}"),
-                        needsPermission = reminderResult.needsPermission,
-                        afterPermissionGranted = reminderResult.afterPermissionGranted,
-                    )
-                    noteResult.pending != null || reminderResult.pending != null -> AssistantResponse(
-                        spoken = listOfNotNull(noteResult.spoken.takeIf { it.isNotBlank() }, reminderResult.spoken.takeIf { it.isNotBlank() }).joinToString(" "),
-                        display = "Capture partial",
-                        keyPoints = listOf("Note: ${noteResult.display}", "Reminder: ${reminderResult.display}"),
-                        pending = reminderResult.pending ?: noteResult.pending,
-                    )
-                    else -> AssistantResponse(
-                        spoken = "Saved the note and set the reminder.",
-                        display = "Captured",
-                        keyPoints = listOf("Note: ${noteResult.spoken}", "Reminder: ${reminderResult.spoken}"),
-                    )
-                }
-            }),
+            pending = Confirm(onYes = { captureWrites(ctx, utterance, proposal) }),
         )
     }
+
+    /**
+     * Complete one step at a time. A tool response without a continuation may be a refusal or
+     * failure, so report its actual status rather than guessing from the response shape.
+     */
+    private suspend fun captureWrites(
+        ctx: SkillContext,
+        utterance: Utterance,
+        proposal: CaptureProposal,
+    ): AssistantResponse {
+        val noteMatch = Match(1f, mapOf("op" to "add", "text" to proposal.note))
+        val remMatch = Match(1f, mapOf("text" to proposal.reminderText, "triggerAt" to proposal.triggerAt.toString()))
+        return runNoteStep({ notes.run(ctx, utterance, noteMatch) }, { reminders.run(ctx, utterance, remMatch) })
+    }
+
+    private suspend fun runNoteStep(
+        writeNote: suspend () -> AssistantResponse,
+        writeReminder: suspend () -> AssistantResponse,
+    ): AssistantResponse {
+        val note = try {
+            writeNote()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return captureResult(
+                AssistantResponse("I couldn't confirm that the note was saved."),
+                AssistantResponse("I didn't try to set the reminder."),
+            )
+        }
+
+        val pending = note.pending
+        val afterPermission = note.afterPermissionGranted
+        if (pending != null || note.needsPermission != null) {
+            return note.copy(
+                pending = pending?.let { action -> object : PendingAction {
+                    override suspend fun onReply(reply: Utterance): AssistantResponse =
+                        runNoteStep({ action.onReply(reply) }, writeReminder)
+                } },
+                afterPermissionGranted = afterPermission?.let { resume ->
+                    suspend { runNoteStep(resume, writeReminder) }
+                },
+            )
+        }
+        if (note.spoken == Spoken.CANCELLED) {
+            return captureResult(note, AssistantResponse("I didn't try to set the reminder."))
+        }
+        return runReminderStep(note, writeReminder)
+    }
+
+    private suspend fun runReminderStep(
+        note: AssistantResponse,
+        writeReminder: suspend () -> AssistantResponse,
+    ): AssistantResponse {
+        val reminder = try {
+            writeReminder()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            AssistantResponse("I couldn't confirm that the reminder was set.")
+        }
+        val pending = reminder.pending
+        val afterPermission = reminder.afterPermissionGranted
+        return captureResult(note, reminder.copy(
+            pending = pending?.let { action -> object : PendingAction {
+                override suspend fun onReply(reply: Utterance): AssistantResponse =
+                    runReminderStep(note) { action.onReply(reply) }
+            } },
+            afterPermissionGranted = afterPermission?.let { resume ->
+                suspend { runReminderStep(note, resume) }
+            },
+        ))
+    }
+
+    private fun captureResult(note: AssistantResponse, reminder: AssistantResponse): AssistantResponse = reminder.copy(
+        spoken = "Note: ${note.spoken} Reminder: ${reminder.spoken}",
+        display = "Note: ${note.display}\nReminder: ${reminder.display}",
+        keyPoints = note.keyPoints + reminder.keyPoints,
+    )
 
     /** Exactly one AM/PM question; an unclear answer cancels instead of asking again. */
     private fun periodAnswer(ctx: SkillContext, utterance: Utterance, proposal: CaptureProposal, q: PeriodQuestion): PendingAction =

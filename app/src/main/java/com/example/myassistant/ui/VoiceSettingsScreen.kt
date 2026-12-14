@@ -115,7 +115,7 @@ internal fun VoiceSettingsScreen(viewModel: AssistantViewModel, onClose: () -> U
                             if (tag != draft.languageTag) draft = draft.copy(languageTag = tag, voiceId = "")
                         }
                         Text(
-                            "Recognition language: ${draft.locale().toLanguageTag()}. AI Chat uses an installed Nova speech pack or Android’s offline recognizer. Use English for device commands.",
+                            "Recognition language: ${draft.locale().toLanguageTag()}. Use English for device commands.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
                         )
@@ -128,6 +128,18 @@ internal fun VoiceSettingsScreen(viewModel: AssistantViewModel, onClose: () -> U
                         VoiceSettingMenu(draft.stitchDictation.toString(), listOf(
                             "false" to "Command (first final phrase)", "true" to "Dictation (allow pauses)",
                         ), !saving) { draft = draft.copy(stitchDictation = it.toBoolean()) }
+                        Text("VOICE PIPELINE", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                        VoiceSettingMenu(draft.localVoicePreview.toString(), listOf(
+                            "false" to "Legacy", "true" to "On-device preview",
+                        ), !saving) { draft = draft.copy(localVoicePreview = it.toBoolean()) }
+                        if (draft.localVoicePreview) {
+                            Text(
+                                if (draft.stitchDictation) "Dictation uses Legacy. Choose Command to use on-device preview."
+                                else "Commands and Live Voice use an installed speech pack. If a pack is missing, Legacy handles that language. Tap to interrupt playback.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
                         Text("OFFLINE VOICE", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                         val installed = voices
                         val options = listOf("" to "Automatic") + installed.orEmpty().map {

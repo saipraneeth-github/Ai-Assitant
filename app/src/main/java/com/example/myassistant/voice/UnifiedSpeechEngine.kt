@@ -41,7 +41,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * - Tier 2 (Offline On-Device):
  *   - For Indic languages with installed `IndicConformer` ONNX packs (`te`, `or`, etc.): runs ONNX directly on trimmed VAD-segmented PCM.
  *   - Sherpa Qwen3-ASR and Moonshine decode buffered audio from installed local packs.
- * - Tier 3 (Emergency Fallback): Single-instance Android `SpeechRecognizer`, invoked strictly after `AudioCaptureManager` releases `AudioRecord`.
+ * - Tier 3 (Emergency Fallback): Android `SpeechRecognizer` only when neither PCM route is available at preflight.
  */
 class UnifiedSpeechEngine(
     private val context: Context,
@@ -81,6 +81,21 @@ class UnifiedSpeechEngine(
     internal fun prepareForListen() {
         ttsEpoch.incrementAndGet()
         audioCapture.unmuteGate()
+    }
+
+    /** Decodes the complete local interruption captured continuously during Live Voice. */
+    internal suspend fun transcribeInterruption(samples16k: ShortArray): SttResult? {
+        val tag = speechLocale().toLanguageTag()
+        val engine = tier2Offline?.takeIf { it.hasModelFor(tag) } ?: return null
+        val text = engine.transcribe(
+            samples16k,
+            SpeechRequest(
+                mode = AsrMode.CODEMIX,
+                languageCode = tag,
+                preferOffline = true,
+            ),
+        ) ?: return null
+        return SttResult.Text(text)
     }
 
     /** Called when TTS starts speaking: gates the mic immediately and moves state to SPEAKING. */
@@ -202,12 +217,12 @@ class UnifiedSpeechEngine(
                 offlineLanguage = tag,
                 onPartial = onPartial,
                 onRmsChanged = onRmsChanged,
+                legacyOfflineFallback = !confirmation,
             )
-            val result = turn?.sttResult
+            val result = turn.sttResult
             val status = when (result) {
                 is SttResult.Text -> "recognized"
                 is SttResult.Failure -> result.reason.name
-                null -> "unavailable"
             }
             Log.i(TAG, "offline_mic done lang=$tag status=$status")
             result
@@ -224,14 +239,16 @@ class UnifiedSpeechEngine(
         request: SpeechRequest,
         onPartial: (String) -> Unit = {},
         onRmsChanged: (Float) -> Unit = {},
+        onMicReady: (() -> Unit)? = null,
     ): SpeechTurnResult = VoiceForegroundService.withMicrophone {
-        listenUnderAudioLock(request, onPartial, onRmsChanged)
+        listenUnderAudioLock(request, onPartial, onRmsChanged, onMicReady?.let(::MicReadySignal))
     }
 
     private suspend fun listenUnderAudioLock(
         request: SpeechRequest,
         onPartial: (String) -> Unit,
         onRmsChanged: (Float) -> Unit,
+        readiness: MicReadySignal?,
     ): SpeechTurnResult {
         val startedAt = SystemClock.elapsedRealtime()
         val job = currentCoroutineContext().job
@@ -251,7 +268,6 @@ class UnifiedSpeechEngine(
             stateMachine.transitionTo(VoiceState.ACTIVE_LISTENING, "listen_start")
             val canUseTier1 = !request.preferOffline && tier1Client?.isConfigured() == true && isOnline()
             val canUseTier2 = tier2Offline?.hasModelFor(offlineLanguage) == true
-            var tier2Result: SpeechTurnResult? = null
             if (canUseTier1 || canUseTier2) {
                 val pcmResult = runPcmVadSession(
                     request = request,
@@ -259,25 +275,20 @@ class UnifiedSpeechEngine(
                     offlineLanguage = offlineLanguage,
                     onPartial = onPartial,
                     onRmsChanged = onRmsChanged,
+                    readiness = readiness,
                 )
-                if (pcmResult != null) {
-                    val timed = pcmResult.copy(latencyMs = SystemClock.elapsedRealtime() - startedAt)
-                    val res = timed.sttResult
-                    val canFallbackToAndroid = tier3Fallback != null && !finishRequested.get() &&
-                        res is SttResult.Failure && res.reason in setOf(SttFailure.NO_MATCH, SttFailure.OTHER)
-                    if (!canFallbackToAndroid) return timed
-                    tier2Result = timed
-                }
+                // A rejected utterance belongs to this turn. Tier 3 cannot re-decode that PCM.
+                return pcmResult.copy(latencyMs = SystemClock.elapsedRealtime() - startedAt)
             }
 
-            // Tier 3 Emergency Fallback: strictly AFTER AudioRecord is released.
+            // Tier 3 is selected before any PCM recording starts.
             if (tier3Fallback != null && !finishRequested.get()) {
-                val fallback = runAndroidFallback(request.copy(languageCode = offlineLanguage), onPartial, onRmsChanged, startedAt)
-                if (fallback.sttResult is SttResult.Text || tier2Result == null) return fallback
-                return tier2Result
+                return runAndroidFallback(
+                    request.copy(languageCode = offlineLanguage), onPartial, onRmsChanged, startedAt, readiness,
+                )
             }
 
-            return tier2Result ?: SpeechTurnResult(
+            return SpeechTurnResult(
                 sttResult = SttResult.Failure(
                     if (finishRequested.get()) SttFailure.NO_MATCH else SttFailure.UNAVAILABLE,
                 ),
@@ -293,7 +304,7 @@ class UnifiedSpeechEngine(
                 latencyMs = SystemClock.elapsedRealtime() - startedAt,
             )
         } catch (e: Exception) {
-            Log.e(TAG, "listenWithConfig failed: ${e.message}", e)
+            Log.e(TAG, "listenWithConfig failed: ${e.javaClass.simpleName}")
             return SpeechTurnResult(
                 sttResult = SttResult.Failure(SttFailure.OTHER),
                 tier = _activeTier.value,
@@ -317,6 +328,7 @@ class UnifiedSpeechEngine(
         onPartial: (String) -> Unit,
         onRmsChanged: (Float) -> Unit,
         startedAt: Long,
+        readiness: MicReadySignal?,
     ): SpeechTurnResult {
         _activeTier.value = AsrTier.ANDROID_FALLBACK
         val fallbackLocale = resolveFallbackLocale(request.languageCode)
@@ -341,6 +353,9 @@ class UnifiedSpeechEngine(
                     onRmsChanged(level)
                 },
                 stitchDictation = !request.preferOffline && isOnline(),
+                onMicReady = {
+                    if (!finishRequested.get()) readiness?.onPlatformReady()
+                },
             )
         }
         return SpeechTurnResult(
@@ -354,7 +369,7 @@ class UnifiedSpeechEngine(
     /**
      * Runs a single AudioCaptureManager + VadSegmenter session, streaming to Tier 1 if available
      * and automatically failing over to Tier 2 on the already-captured PCM buffer if Tier 1 drops.
-     * Returns `null` ONLY if both Tier 1 failed and Tier 2 has no installed model (signaling Tier 3).
+     * Only preflight (neither tier available) may select Android instead of opening PCM.
      */
     private suspend fun runPcmVadSession(
         request: SpeechRequest,
@@ -362,7 +377,12 @@ class UnifiedSpeechEngine(
         offlineLanguage: String,
         onPartial: (String) -> Unit,
         onRmsChanged: (Float) -> Unit,
-    ): SpeechTurnResult? = coroutineScope {
+        readiness: MicReadySignal? = null,
+        legacyOfflineFallback: Boolean = false,
+    ): SpeechTurnResult = coroutineScope {
+        val conditionEnglishInput = legacyOfflineFallback && !useTier1 && request.preferOffline &&
+            !request.confirmation && request.mode == AsrMode.CODEMIX &&
+            offlineLanguage.substringBefore('-').substringBefore('_').equals("en", ignoreCase = true)
         val scorer = withContext(Dispatchers.IO) { vadFactory() }
         val vad = VadSegmenter(
             scorer = scorer,
@@ -377,6 +397,7 @@ class UnifiedSpeechEngine(
         var wsCollector: Job? = null
         val wsFinalDeferred = CompletableDeferred<SaarasStreamEvent.Final?>()
         var tier1Active = false
+        var capturedPcm: ShortArray? = null
 
         try {
             if (useTier1 && tier1Client != null) {
@@ -419,7 +440,6 @@ class UnifiedSpeechEngine(
                 _activeTier.value = AsrTier.OFFLINE_ONNX
             }
 
-            var capturedPcm: ShortArray? = null
             var timedOut = false
             val useBtCommunicationMic = (context.getSystemService(Context.AUDIO_SERVICE) as? android.media.AudioManager)
                 ?.mode == android.media.AudioManager.MODE_IN_COMMUNICATION
@@ -427,14 +447,22 @@ class UnifiedSpeechEngine(
             audioCapture.captureFrames(
                 mode = "unified_stt",
                 useCommunicationSource = useBtCommunicationMic,
+                applyFrameBoost = !conditionEnglishInput,
             ) { frame ->
-                withContext(Dispatchers.Main.immediate) { onRmsChanged(frame.rms) }
+                val detectionPcm = if (conditionEnglishInput && !frame.gated)
+                    AudioCaptureManager.boostLowLevelSpeech(frame.samples.copyOf()) else frame.samples
+                val displayRms = if (conditionEnglishInput && !frame.gated)
+                    AudioCaptureManager.computeNormalizedRms(detectionPcm) else frame.rms
+                withContext(Dispatchers.Main.immediate) {
+                    if (!finishRequested.get()) readiness?.onPcmFrame(frame.samples.size, frame.gated)
+                    onRmsChanged(displayRms)
+                }
                 if (finishRequested.get()) {
                     capturedPcm = vad.forceCommit()
                     if (capturedPcm != null && tier1Active) wsSession?.sendSpeechEnd()
                     return@captureFrames false
                 }
-                when (val decision = vad.process(frame.samples, gated = frame.gated)) {
+                when (val decision = vad.process(detectionPcm, gated = frame.gated, retainedFrame = frame.samples)) {
                     VadSegmenter.Decision.WaitingForSpeech -> true
                     is VadSegmenter.Decision.SpeechStart -> {
                         _isSpeechActive.value = true
@@ -497,7 +525,18 @@ class UnifiedSpeechEngine(
             val pcm = capturedPcm
             if (pcm != null && tier2Offline?.hasModelFor(offlineLanguage) == true) {
                 _activeTier.value = AsrTier.OFFLINE_ONNX
-                val text = tier2Offline.transcribe(pcm, request.copy(languageCode = offlineLanguage))
+                val localRequest = request.copy(languageCode = offlineLanguage)
+                val text = if (conditionEnglishInput) {
+                    val original = LegacyOfflineDecodeGain.originalFrameBoost(pcm)
+                    try {
+                        val uniform = LegacyOfflineDecodeGain.uniformCandidate(pcm, original)
+                        val shaped = uniform?.let { input ->
+                            try { tier2Offline.transcribeUniformEnglishFallback(input, localRequest) }
+                            finally { input.fill(0) }
+                        }
+                        if (!shaped.isNullOrBlank()) shaped else tier2Offline.transcribe(original, localRequest)
+                    } finally { original.fill(0) }
+                } else tier2Offline.transcribe(pcm, localRequest)
                 if (!text.isNullOrBlank()) {
                     _partialTranscript.value = text
                     return@coroutineScope SpeechTurnResult(
@@ -512,8 +551,14 @@ class UnifiedSpeechEngine(
                 )
             }
 
-            return@coroutineScope null
+            // No decoder for this recording. Never substitute a second recording or report
+            // silence: a no-match could trigger the live-mode timeout retry upstream.
+            return@coroutineScope SpeechTurnResult(
+                sttResult = SttResult.Failure(SttFailure.UNAVAILABLE),
+                tier = _activeTier.value,
+            )
         } finally {
+            capturedPcm?.fill(0)
             wsCollector?.cancel()
             wsSession?.close()
             scorer.close()

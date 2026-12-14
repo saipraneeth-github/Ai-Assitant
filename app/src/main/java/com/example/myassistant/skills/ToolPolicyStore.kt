@@ -14,6 +14,10 @@ internal class ToolPolicyStore(private val dao: ToolPolicyDao) {
         return clamp(toolName, saved ?: default)
     }
 
+    /** Missing or malformed preferences cannot enable background inference. */
+    suspend fun allowsPassiveMemory(): Boolean =
+        effective("memory", ToolPermission.DISABLED) == ToolPermission.AUTO_RUN
+
     suspend fun set(toolName: String, policy: ToolPermission) {
         dao.upsert(ToolPolicyEntity(toolName, clamp(toolName, policy).name))
     }
@@ -62,7 +66,7 @@ internal object ToolPolicyCatalog {
         ToolPolicyDefinition("whatsapp_reply", "WhatsApp reply", ToolPermission.ASK_FIRST),
         ToolPolicyDefinition("list", "Lists", ToolPermission.AUTO_RUN),
         ToolPolicyDefinition("clear_list", "Clear a list", ToolPermission.ASK_FIRST),
-        ToolPolicyDefinition("memory", "Saved memory", ToolPermission.AUTO_RUN),
+        ToolPolicyDefinition("memory", "Saved memory (Auto also learns from chat)", ToolPermission.ASK_FIRST),
         ToolPolicyDefinition("clear_memory", "Clear saved memory", ToolPermission.ASK_FIRST),
         ToolPolicyDefinition("web", "Web lookup", ToolPermission.AUTO_RUN),
         ToolPolicyDefinition("weather", "Weather", ToolPermission.AUTO_RUN),

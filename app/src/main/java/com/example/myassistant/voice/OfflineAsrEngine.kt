@@ -4,12 +4,11 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import android.util.Log
+import com.example.myassistant.BuildConfig
 import com.example.myassistant.core.AsrMode
 import com.example.myassistant.core.SpeechRequest
 import com.example.myassistant.core.Utterance
 import com.example.myassistant.nlu.CallParser
-import com.example.myassistant.nlu.DeviceParser
-import com.example.myassistant.nlu.MediaParser
 import java.io.File
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
@@ -55,9 +54,16 @@ class OfflineAsrEngine(
         ),
     )
 
+    // Deliberately not bundled or considered in release builds. Stage a complete paired pack
+    // to compare the higher-precision acoustic encoder on one local English turn at a time.
+    private val englishEncoderTrial = if (BuildConfig.DEBUG) MoonshineOnnxBackend(
+        listOf(filesDir.resolve("asr/moonshine-encoder-trial")),
+        precision = MoonshinePrecision.FP32_ENCODER,
+    ) else null
+
     private val qwenBackend = SherpaQwenAsr(filesDir.resolve("asr/sherpa-onnx-qwen3-asr-0.6B-int8-2026-03-25"))
 
-    private val whisperBaseBackend = SherpaWhisperAsr(filesDir.resolve("asr/sherpa-onnx-whisper-base"), "base")
+    private val whisperBaseBackend = SherpaWhisperAsr(filesDir.resolve(EnglishPack.PATH), "base")
     private val whisperBackend = SherpaWhisperAsr(filesDir.resolve("asr/sherpa-onnx-whisper-tiny"))
 
     private val backends: List<OfflineAsrBackend>
@@ -69,15 +75,38 @@ class OfflineAsrEngine(
     suspend fun transcribe(samples16k: ShortArray, request: SpeechRequest): String? =
         transcribe(samples16k, request, skipMoonshine = false)
 
+    /** One guarded trial of the existing Whisper Base on uniformly conditioned PCM. */
+    internal suspend fun transcribeUniformEnglishFallback(samples16k: ShortArray, request: SpeechRequest): String? =
+        transcribe(samples16k, request, skipMoonshine = true, primaryOnly = whisperBaseBackend)
+
+    internal fun hasLocalVoiceChatModel(language: String, model: LocalVoiceChatModel): Boolean = when (model) {
+        LocalVoiceChatModel.ENGLISH_GENERAL -> hasModelFor(language)
+        LocalVoiceChatModel.INDIC_DEDICATED -> indicBackend.supports(language)
+    }
+
+    /** An explicitly selected Indic preview must not fall through to a different model. */
+    internal suspend fun transcribeLocalVoiceChat(samples16k: ShortArray, request: SpeechRequest): String? =
+        when (LocalVoiceChatPolicy.modelFor(request.languageCode)) {
+            LocalVoiceChatModel.ENGLISH_GENERAL -> transcribe(samples16k, request)
+            LocalVoiceChatModel.INDIC_DEDICATED ->
+                transcribe(samples16k, request, skipMoonshine = true, primaryOnly = indicBackend)
+            null -> null
+        }
+
     internal suspend fun recoverEnglishCommand(samples: FloatArray): String? {
         val pcm = ShortArray(samples.size) { (samples[it] * 32768f).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort() }
-        return transcribe(pcm, SpeechRequest(languageCode = "en"), skipMoonshine = true)
+        return try {
+            transcribe(pcm, SpeechRequest(languageCode = "en"), skipMoonshine = true)
+        } finally {
+            pcm.fill(0)
+        }
     }
 
     private suspend fun transcribe(
         samples16k: ShortArray,
         request: SpeechRequest,
         skipMoonshine: Boolean,
+        primaryOnly: OfflineAsrBackend? = null,
     ): String? =
         withContext(Dispatchers.IO) {
             if (!hasSufficientSpeechEnergy(samples16k)) {
@@ -86,30 +115,71 @@ class OfflineAsrEngine(
             }
             val durationMs = samples16k.size * 1000L / 16_000L
             inferenceLock.withLock {
-                val ordered = if (request.confirmation && !skipMoonshine) {
-                    extraBackends + listOf(indicBackend, moonshineBackend, qwenBackend, whisperBaseBackend, whisperBackend)
-                } else {
-                    backends
+                val ordered = when {
+                    primaryOnly != null -> listOf(primaryOnly)
+                    request.confirmation && !skipMoonshine ->
+                        extraBackends + listOf(indicBackend, moonshineBackend, qwenBackend, whisperBaseBackend, whisperBackend)
+                    prefersEnglishSpeechModel(request, durationMs, skipMoonshine) ->
+                        extraBackends + listOfNotNull(englishEncoderTrial, moonshineBackend,
+                            qwenBackend, whisperBaseBackend, whisperBackend)
+                    else -> backends
                 }
-                for (target in ordered) {
-                    if (skipMoonshine && target === moonshineBackend) continue
-                    if (!target.supports(request.languageCode)) continue
+                suspend fun decode(target: OfflineAsrBackend): String? {
+                    if (!target.supports(request.languageCode)) return null
                     currentCoroutineContext().ensureActive()
+                    val pack = when {
+                        target === englishEncoderTrial -> " pack=english_encoder_trial"
+                        target === moonshineBackend -> " pack=${moonshineBackend.diagnosticPackSlot()}"
+                        else -> ""
+                    }
+                    var failure: String? = null
                     val raw = try {
-                        Log.i(TAG, "offline_asr start backend=${target.name} samples=${samples16k.size}")
-                        target.transcribe(samples16k, request)?.trim()
+                        Log.i(TAG, "offline_asr start backend=${target.name} samples=${samples16k.size}$pack")
+                        val decoded = if (primaryOnly === indicBackend && target === indicBackend) {
+                            indicBackend.transcribeChecked(samples16k, request)
+                        } else {
+                            target.transcribe(samples16k, request)
+                        }
+                        decoded?.trim()
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        Log.w(TAG, "offline_asr failed backend=${target.name} type=${e.javaClass.simpleName}")
+                        failure = "decoder_error"
+                        Log.w(TAG, "offline_asr failed backend=${target.name}$pack type=${e.javaClass.simpleName}")
                         null
-                    } catch (e: LinkageError) {
-                        Log.w(TAG, "offline_asr native runtime unavailable backend=${target.name}")
+                    } catch (_: LinkageError) {
+                        failure = "native_unavailable"
+                        Log.w(TAG, "offline_asr native runtime unavailable backend=${target.name}$pack")
                         null
                     }
                     val cleaned = sanitizeTranscript(raw, request.languageCode, durationMs, request.confirmation)
-                    Log.i(TAG, "offline_asr done backend=${target.name} usable=${!cleaned.isNullOrEmpty()}")
-                    if (!cleaned.isNullOrEmpty()) return@withLock cleaned
+                    val status = failure ?: when {
+                        raw.isNullOrBlank() -> "blank"
+                        cleaned.isNullOrEmpty() -> "rejected"
+                        else -> "usable"
+                    }
+                    // Metadata only: never log a transcript, asset filename, or directory.
+                    Log.i(TAG, "offline_asr done backend=${target.name} usable=${!cleaned.isNullOrEmpty()} status=$status$pack")
+                    return cleaned
+                }
+
+                val checkCommandDecoder = !skipMoonshine && !request.confirmation &&
+                    request.mode == AsrMode.CODEMIX && durationMs <= SHORT_COMMAND_MS &&
+                    request.languageCode.substringBefore('-').substringBefore('_').equals("en", true)
+                var attemptedMoonshine = false
+                for (target in ordered) {
+                    if (skipMoonshine && target === moonshineBackend) continue
+                    if (target === moonshineBackend) attemptedMoonshine = true
+                    val cleaned = decode(target) ?: continue
+                    // Compare only when the general decoder independently heard a short call
+                    // to a named person. The call skill confirms that recipient before dialing.
+                    // Never change a number or a device/media target with another hypothesis.
+                    if (checkCommandDecoder && !attemptedMoonshine &&
+                        target !== englishEncoderTrial && target !in extraBackends && namedCall(cleaned)
+                    ) {
+                        return@withLock preserveCommandTranscript(cleaned, decode(moonshineBackend))
+                    }
+                    return@withLock cleaned
                 }
                 null
             }
@@ -120,6 +190,24 @@ class OfflineAsrEngine(
         private const val MIN_SAMPLES = 1_600 // 100ms at 16 kHz
         private const val MIN_PEAK_AMPLITUDE = 450
         private const val MIN_RMS_SPEECH = 0.0035f
+        private const val SHORT_COMMAND_MS = 4_500L
+        private const val MAX_ENGLISH_PRIMARY_MS = 10_000L
+
+        /** Compact English decoder first for short conversational turns; other paths stay unchanged. */
+        internal fun prefersEnglishSpeechModel(request: SpeechRequest, durationMs: Long, skipMoonshine: Boolean): Boolean =
+            !skipMoonshine && !request.confirmation && request.mode == AsrMode.CODEMIX &&
+                durationMs in 1..MAX_ENGLISH_PRIMARY_MS &&
+                request.languageCode.substringBefore('-').substringBefore('_').equals("en", ignoreCase = true)
+
+        private fun namedCall(text: String): Boolean =
+            CallParser.parse(Utterance(text).text)?.let { name ->
+                name.any(Char::isLetter) && name.none(Char::isDigit)
+            } == true
+
+        internal fun preserveCommandTranscript(general: String, command: String?): String {
+            if (!namedCall(general)) return general
+            return command?.takeIf(::namedCall) ?: general
+        }
 
         private val BRACKET_TAG_REGEX = Regex("""\([^)]{1,48}\)|\[[^\]]{1,48}\]|<[^>]{1,48}>|[♪♫]+""")
         private val PHANTOM_HALLUCINATIONS = setOf(
@@ -225,7 +313,17 @@ internal class IndicConformerOnnxBackend(private val rootDir: File) : OfflineAsr
         return REQUIRED_FILES.all { dir.resolve(it).let { f -> f.isFile && f.length() > 0L } }
     }
 
-    override suspend fun transcribe(samples16k: ShortArray, request: SpeechRequest): String? {
+    override suspend fun transcribe(samples16k: ShortArray, request: SpeechRequest): String? =
+        transcribe(samples16k, request, checkLeadingSpeech = false)
+
+    suspend fun transcribeChecked(samples16k: ShortArray, request: SpeechRequest): String? =
+        transcribe(samples16k, request, checkLeadingSpeech = true)
+
+    private suspend fun transcribe(
+        samples16k: ShortArray,
+        request: SpeechRequest,
+        checkLeadingSpeech: Boolean,
+    ): String? {
         val code = langPrefix(request.languageCode)
         if (!supports(code)) return null
         val pack = rootDir.resolve(code)
@@ -234,45 +332,57 @@ internal class IndicConformerOnnxBackend(private val rootDir: File) : OfflineAsr
             val sep = line.lastIndexOf(' ')
             line.substring(sep + 1).toInt() to line.substring(0, sep)
         }
+        val blank = vocab.entries.single { it.value == "<blk>" }.key
         val env = OrtEnvironment.getEnvironment()
-        return OrtSession.SessionOptions().use { opts ->
-            opts.setIntraOpNumThreads(2)
-            opts.setInterOpNumThreads(1)
-            val shape = longArrayOf(1, floats.size.toLong())
-            val lenBuf = LongBuffer.wrap(longArrayOf(floats.size.toLong()))
-            env.createSession(pack.resolve("nemo80.onnx").path, opts).use { frontend ->
-                OnnxTensor.createTensor(env, FloatBuffer.wrap(floats), shape).use { wave ->
-                    OnnxTensor.createTensor(env, lenBuf, longArrayOf(1)).use { length ->
-                        frontend.run(mapOf("waveforms" to wave, "waveforms_lens" to length)).use { features ->
+        return try {
+            OrtSession.SessionOptions().use { opts ->
+                opts.setIntraOpNumThreads(2)
+                opts.setInterOpNumThreads(1)
+                env.createSession(pack.resolve("nemo80.onnx").path, opts).use { frontend ->
+                    env.createSession(pack.resolve("model.int8.onnx").path, opts).use { encoder ->
+                        suspend fun recognize(samples: FloatArray): IndicDecoded {
                             currentCoroutineContext().ensureActive()
-                            val audio = features.get("features").get() as OnnxTensor
-                            val featLen = features.get("features_lens").get() as OnnxTensor
-                            val frameCount = (featLen.longBuffer.get(0).toInt() + 3) / 4
-                            env.createSession(pack.resolve("model.int8.onnx").path, opts).use { encoder ->
-                                encoder.run(
-                                    mapOf("audio_signal" to audio, "length" to featLen),
-                                    setOf("logprobs"),
-                                ).use { result ->
-                                    val scores = result[0] as OnnxTensor
-                                    val outShape = scores.info.shape
-                                    val classes = outShape[2].toInt()
-                                    val probs = scores.floatBuffer
-                                    val bestTokens = IntArray(minOf(frameCount, outShape[1].toInt())) { fi ->
-                                        val offset = fi * classes
-                                        var best = 0
-                                        for (t in 1 until classes) {
-                                            if (probs.get(offset + t) > probs.get(offset + best)) best = t
+                            val shape = longArrayOf(1, samples.size.toLong())
+                            val lenBuf = LongBuffer.wrap(longArrayOf(samples.size.toLong()))
+                            return OnnxTensor.createTensor(env, FloatBuffer.wrap(samples), shape).use { wave ->
+                                OnnxTensor.createTensor(env, lenBuf, longArrayOf(1)).use { length ->
+                                    frontend.run(mapOf("waveforms" to wave, "waveforms_lens" to length)).use { features ->
+                                        currentCoroutineContext().ensureActive()
+                                        val audio = features.get("features").get() as OnnxTensor
+                                        val featLen = features.get("features_lens").get() as OnnxTensor
+                                        val frameCount = (featLen.longBuffer.get(0).toInt() + 3) / 4
+                                        encoder.run(
+                                            mapOf("audio_signal" to audio, "length" to featLen),
+                                            setOf("logprobs"),
+                                        ).use { result ->
+                                            val scores = result[0] as OnnxTensor
+                                            val shapeOut = scores.info.shape
+                                            val classes = shapeOut[2].toInt()
+                                            val probs = scores.floatBuffer
+                                            val bestTokens = IntArray(minOf(frameCount, shapeOut[1].toInt())) { frame ->
+                                                val offset = frame * classes
+                                                var best = 0
+                                                for (t in 1 until classes) {
+                                                    if (probs.get(offset + t) > probs.get(offset + best)) best = t
+                                                }
+                                                best
+                                            }
+                                            val first = bestTokens.indexOfFirst { token ->
+                                                token != blank && vocab[token]?.let { it.isNotBlank() && it != "<unk>" } == true
+                                            }
+                                            IndicDecoded(decodeCtcTokens(bestTokens, vocab, blank), first)
                                         }
-                                        best
                                     }
-                                    val blank = vocab.entries.single { it.value == "<blk>" }.key
-                                    decodeCtcTokens(bestTokens, vocab, blank)
                                 }
                             }
                         }
+                        if (checkLeadingSpeech) IndicLeadingSpeechRecovery.decode(floats, ::recognize)
+                        else recognize(floats).text
                     }
                 }
             }
+        } finally {
+            floats.fill(0f)
         }
     }
 
@@ -296,11 +406,31 @@ internal class IndicConformerOnnxBackend(private val rootDir: File) : OfflineAsr
 /**
  * On-device Moonshine ONNX backend for low-latency offline English / auto commands.
  */
-internal class MoonshineOnnxBackend(private val candidateDirs: List<File>) : OfflineAsrBackend {
+internal enum class MoonshinePrecision(val encoderFile: String) {
+    INT8("encoder_model_int8.onnx"),
+    FP32_ENCODER("encoder_model.onnx"),
+}
+
+internal class MoonshineOnnxBackend(
+    private val candidateDirs: List<File>,
+    private val precision: MoonshinePrecision = MoonshinePrecision.INT8,
+) : OfflineAsrBackend {
     override val name: String = "moonshine-onnx"
 
     private fun activeDir(): File? = candidateDirs.firstOrNull { dir ->
-        REQUIRED_FILES.all { dir.resolve(it).let { f -> f.isFile && f.length() > 0L } }
+        listOf(precision.encoderFile, DECODER, TOKENIZER).all {
+            dir.resolve(it).let { file -> file.isFile && file.length() > 0L }
+        }
+    }
+
+    /** Identify the known priority slots without disclosing a filesystem path or file contents. */
+    internal fun diagnosticPackSlot(): String {
+        val selected = activeDir() ?: return "missing"
+        return when (candidateDirs.indexOf(selected)) {
+            0 -> "optional_english"
+            1 -> "wake_command"
+            else -> "other_local"
+        }
     }
 
     override fun supports(languageCode: String): Boolean {
@@ -323,7 +453,7 @@ internal class MoonshineOnnxBackend(private val candidateDirs: List<File>) : Off
         return OrtSession.SessionOptions().use { opts ->
             opts.setIntraOpNumThreads(2)
             opts.setInterOpNumThreads(1)
-            env.createSession(dir.resolve(ENCODER).path, opts).use { encoder ->
+            env.createSession(dir.resolve(precision.encoderFile).path, opts).use { encoder ->
                 env.createSession(dir.resolve(DECODER).path, opts).use { decoder ->
                     val limit = moonshineTokenLimit(waveform.size, MAX_TOKENS)
                     suspend fun recognize(audio: FloatArray): String {
@@ -387,10 +517,9 @@ internal class MoonshineOnnxBackend(private val candidateDirs: List<File>) : Off
     }
 
     companion object {
-        private const val ENCODER = "encoder_model_int8.onnx"
+
         private const val DECODER = "decoder_model_int8.onnx"
         private const val TOKENIZER = "tokenizer.json"
-        private val REQUIRED_FILES = listOf(ENCODER, DECODER, TOKENIZER)
         private const val START_TOKEN = 1
         private const val END_TOKEN = 2
         private const val MAX_TOKENS = 96

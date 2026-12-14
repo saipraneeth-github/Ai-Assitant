@@ -2,8 +2,12 @@ package com.example.myassistant.skills
 
 import com.example.myassistant.core.AssistantResponse
 import com.example.myassistant.core.Confirm
+import com.example.myassistant.core.InputOrigin
+import com.example.myassistant.core.Match
 import com.example.myassistant.core.Skill
 import com.example.myassistant.core.Utterance
+import com.example.myassistant.nlu.ListCommand
+import com.example.myassistant.nlu.ListParser
 
 /** Internal examples teach the model how each existing Android adapter accepts input. */
 private val commandForms = mapOf(
@@ -51,6 +55,41 @@ private val dailyDriverKeywords = setOf(
     "check", "anything", "left", "saved", "status",
 )
 
+// "Could you check off milk" is an explicit request, unlike "did I buy milk?"
+private val listQuestion = Regex(
+    """(?:^|\s)(?:(?:what|which|where|when|whether|how many|how much|did|have|has|was|were|is|are|do|does) (?:i|we|it|there|the|my|our|on|a|an|to|about)\b|(?:what|which|where|when|how many|how much) .+\b(?:list|left|buy|get|pick up|basket|cart|bought|checked off)\b|(?:tell|show|remind) me (?:what|which|whether|if)\b|(?:check|confirm|find out) (?:whether|if)\b)""",
+)
+private val rejectListMutation = Regex("""\b(?:don'?t|do not|never) (?:add|put|check off|remove|delete|clear|mark)\b""")
+
+// Ground the proposed tool domain in the current user turn, not in Gemma's rewritten command.
+private val reminderSubject = Regex(
+    """\b(?:reminded me|(?:my|our|the|a|any|next|saved|pending|upcoming|show|list|review|find) (?:saved |pending |upcoming |next )?(?:reminders?|alarms?)|(?:reminders?|alarms?) (?:for|at|on|today|tomorrow))\b|^(?:reminders?|alarms?)$""",
+)
+private val indirectReminderStatus = Regex(
+    """^(?:(?:do (?:i|we) have|are there|show me|list|check|review)\s+)?(?:any |my |our |the )?(?:pending|overdue|upcoming|due)\s+(?:items?|tasks?|to[ -]?dos?)\b""",
+)
+private val otherStatusSubject = Regex(
+    """^(?:(?:please|can you|could you|would you)\s+)*(?:(?:play|queue)\b|(?:search|find|look up|look for)\s+(?:for\s+)?(?:(?:a|the|that|this|my|some|next)\s+)*(?:song|track|album|artist|movie|video|music)\b|(?:what|which)\s+(?:song|track|album|artist|movie|video)\b)""",
+)
+
+internal fun isNonReminderMediaRequest(text: String): Boolean = otherStatusSubject.containsMatchIn(text)
+
+private fun groundedReminderDelegation(original: Utterance, command: String, proposed: Match): Boolean {
+    val request = original.text
+    // Deletion already has a deterministic entry point. Never let the model rewrite
+    // its target or turn a read request into a mutation.
+    if (proposed.slots["action"] == "follow_up") return false
+    if (proposed.slots["action"] == "delete") return request == Utterance(command).text
+    if (isNonReminderMediaRequest(request)) return false
+    return ReminderStatusSkill.isStatusQuestion(request) ||
+        reminderSubject.containsMatchIn(request) ||
+        indirectReminderStatus.containsMatchIn(request)
+}
+
+// These actions must already be recognizable in the user's own turn; a model rewrite
+// may not introduce a write, change a quantity/target, or escalate a private read.
+private val exactUserIntentSkills = setOf("alarm", "timer", "device", "note", "notifications", "media", "ir_remote")
+
 internal fun phoneSkillDelegation(skills: List<Skill>): LocalTool<Pair<Skill, String>> {
     val available = skills.filter { it.id in commandForms }.associateBy { it.id }
     val forms = available.keys.joinToString("\n") { "$it: ${commandForms.getValue(it)}" }
@@ -65,9 +104,21 @@ internal fun phoneSkillDelegation(skills: List<Skill>): LocalTool<Pair<Skill, St
             val skill = available[json.getString("skill")]
             if (skill != null && command.length in 1..400 && command.none(Char::isISOControl)) skill to command else null
         },
-        verify = { _, (skill, command) -> skill.match(Utterance(command)) != null },
-        handler = { ctx, _, _, (skill, command) ->
-            val input = Utterance(command)
+        verify = { original, (skill, command) ->
+            val match = skill.match(Utterance(command))
+            val originalList = ListParser.parse(original.text)
+            val originalReadsList = originalList?.op == ListCommand.Op.READ || originalList?.op == ListCommand.Op.REMAINING
+            original.origin == InputOrigin.DIRECT_USER && match != null && when {
+                originalReadsList -> skill.id == "list" && ListParser.parse(Utterance(command).text) == originalList
+                skill.id == "reminder_status" -> groundedReminderDelegation(original, command, match)
+                skill.id in exactUserIntentSkills -> skill.match(original)?.slots == match.slots
+                skill.id == "list" && match.slots["op"] !in setOf("read", "remaining") ->
+                    !listQuestion.containsMatchIn(original.text) && !rejectListMutation.containsMatchIn(original.text)
+                else -> true
+            }
+        },
+        handler = { ctx, original, _, (skill, command) ->
+            val input = if (skill.id in exactUserIntentSkills) original else Utterance(command)
             val match = skill.match(input)
             if (match == null) null else {
                 val autoSafe = skill.id in setOf(

@@ -9,6 +9,8 @@ import com.example.myassistant.core.Skill
 import com.example.myassistant.core.SkillContext
 import com.example.myassistant.core.Utterance
 import com.example.myassistant.core.YesNo
+import com.example.myassistant.nlu.ListCommand
+import com.example.myassistant.nlu.ListParser
 import com.example.myassistant.nlu.IntentProposal
 import com.example.myassistant.nlu.ReminderClock
 import com.example.myassistant.nlu.ReminderParser
@@ -88,7 +90,8 @@ internal class LocalIntentFallback(
             return AssistantResponse("Conversation context cleared.")
         }
         if (request.length !in 1..400 || simpleGreeting.matches(request)) return null
-        val isFollowUpRevision = promptInputOverride == null && lastToolName != null &&
+        val noteText = if (promptInputOverride == null) groundedNoteText(utterance) else null
+        val isFollowUpRevision = noteText == null && promptInputOverride == null && lastToolName != null &&
             (nowMillis() - lastToolAtMs) in 0..90_000L &&
             revisionHint.containsMatchIn(request)
         if (!isFollowUpRevision && cancelled.containsMatchIn(request)) return null
@@ -99,7 +102,8 @@ internal class LocalIntentFallback(
         }
         // Fast architectural pre-gate: avoid burning an entire 2B LLM tool-classification pass
         // on general knowledge, live-web, creative, or conversational replies that have no local-tool signal.
-        if (promptInputOverride == null && !isFollowUpRevision) {
+        val known = if (promptInputOverride == null && !isFollowUpRevision) groundedProposal(request, noteText) else null
+        if (known == null && promptInputOverride == null && !isFollowUpRevision) {
             val hasKeywordMatch = registry.hasKeywordMatch(effectiveRequest)
             if (shouldSkipToolClassification(request, hasKeywordMatch)) return null
         }
@@ -111,6 +115,12 @@ internal class LocalIntentFallback(
         val tools = registry.select(effectiveRequest)
         val allowed = tools.mapTo(mutableSetOf()) { it.name }
         lastToolName?.takeIf { isFollowUpRevision }?.let { allowed.add(it) }
+        // A parseable command must not be reclassified into an unrelated action when its tool
+        // is disabled. The regular registry still validates slots, enforces policy, and confirms.
+        if (known != null) {
+            val action = registry.prepare(known, ctx, verifyUtterance, effectiveRequest, allowed) ?: return null
+            return action()?.also { remember(request, known.getString("intent"), utterance.raw) }
+        }
         val promptInput = promptInputOverride ?: if (isFollowUpRevision && lastToolRequest != null) {
             "Previous action: $lastToolRequest\nUpdate it with: ${utterance.raw}"
         } else {
@@ -151,14 +161,32 @@ internal class LocalIntentFallback(
             null
         } ?: return null
         val response = action() ?: return null
-        if (matchedIntent != null) {
-            lastToolName = matchedIntent
-            lastToolRequest = verifyUtterance.raw.trim()
+        remember(request, matchedIntent, verifyUtterance.raw)
+        return response
+    }
+
+    private fun remember(request: String, intent: String?, raw: String) {
+        if (intent != null) {
+            lastToolName = intent
+            lastToolRequest = raw.trim()
             lastToolAtMs = nowMillis()
         }
         if (recent.size >= 6) recent.removeFirst()
         recent.addLast(request)
-        return response
+    }
+
+    private fun groundedProposal(request: String, noteText: String?): JSONObject? {
+        if (noteText != null) return JSONObject().put("intent", "add_note").put("text", noteText)
+        val parts = ReminderParser.normalizeRequest(request)?.let(ReminderClock::requestParts)
+        if (parts != null && !ReminderParser.missingTask(parts.task)) {
+            return JSONObject().put("intent", "reminder").put("text", parts.task).put("time", parts.time)
+        }
+        val list = ListParser.parse(request)
+        if (list?.op == ListCommand.Op.REMAINING && list.listName == "shopping") {
+            return JSONObject().put("intent", "phone_skill").put("skill", "list")
+                .put("command", "what do i still need to buy")
+        }
+        return null
     }
 
     private fun validTimer(request: String, proposal: IntentProposal.Timer, allowInstead: Boolean = false): Boolean {
@@ -176,7 +204,7 @@ internal class LocalIntentFallback(
 
     private fun validReminder(request: String, proposal: IntentProposal.Reminder): Boolean {
         val task = proposal.text
-        if (!reminderRequest.containsMatchIn(request) || ReminderParser.missingTask(task) ||
+        if ((ReminderParser.normalizeRequest(request) == null && !reminderRequest.containsMatchIn(request)) || ReminderParser.missingTask(task) ||
             !containsSlot(request, task)
         ) return false
         val time = proposal.time ?: return true
@@ -282,16 +310,46 @@ internal class LocalIntentFallback(
             RegexOption.IGNORE_CASE,
         )
         private val informationalOrCreative = Regex(
-            """^(?:(?:please|can you|could you|would you)\s+)*(?:what\s+(?:is|are|was|were|happened|does|do)|who\s+(?:is|was|are|were)|why\s+(?:is|are|does|do|did)|how\s+(?:does|do|did|is|are|to|much|many)|when\s+(?:is|was|did)|where\s+(?:is|are)|which\s+(?:is|are)|explain|define|compare|describe|summarize|translate|brief\s+me|tell\s+me\s+about|write\s+(?:a|an|me)|compose|draft|imagine|brainstorm|give\s+(?:me\s+)?(?:an?\s+)?(?:analogy|example|summary|overview)|make\s+it\s+(?:shorter|longer|simpler)|check\s+(?:for\s+)?(?:the\s+)?(?:price|rate|cost|news|score|status|update|weather))\b""",
+            """^(?:(?:please|can you|could you|would you)\s+)*(?:what\s+(?:is|are|was|were|happened|does|do|if|(?:would|could)\s+happen\s+if)|who\s+(?:is|was|are|were)|why\s+(?:is|are|does|do|did)|how\s+(?:does|do|did|is|are|to|much|many)|when\s+(?:is|was|did)|where\s+(?:is|are)|which\s+(?:is|are)|explain|define|compare|describe|summarize|translate|brief\s+me|tell\s+me\s+about|write\s+(?:a|an|me)|compose|draft|imagine|brainstorm|give\s+(?:me\s+)?(?:an?\s+)?(?:analogy|example|summary|overview)|make\s+it\s+(?:shorter|longer|simpler)|check\s+(?:for\s+)?(?:the\s+)?(?:price|rate|cost|news|score|status|update|weather))\b""",
             RegexOption.IGNORE_CASE,
         )
+
+        private val contextualFollowUp = Regex(
+            """^(?:would|could|will)\s+(?:it|this|that|they|those|these)\b""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        // An imperfect transcript may lose its interrogative auxiliary but keep a
+        // conversational referent and a counterfactual clause. Avoid a second model
+        // pass only when neither registered tools nor explicit action verbs apply.
+        private val counterfactualFollowUp = Regex(
+            """^(?:(?:with|without)\s+)?(?:it|this|that|they|those|these)\b.+\bif\s+(?:i|you|he|she|it|we|they|the)\b.+\b(?:were|was|had)\b""",
+        )
+        private val explicitAction = Regex(
+            """\b(?:set|change|update|move|schedule|book|order|pay|cancel|turn|send|call|dial|text|open|launch|play|search|buy|add|delete|remove|save|show|check|remind|start|stop)\s+(?:it|this|that|one|me|the|a|my|our|to|for|on|off|up|down)\b""",
+        )
+
+        // Telugu explanatory word order often puts "why" near the end. Keep the
+        // distinction between a standalone why and an indirect why-clause, and
+        // avoid taking over code-mixed turns with an explicit action.
+        private val teluguWhy = Regex("""(?<![\p{L}\p{M}])ఎందుకు(?![\p{L}\p{M}])""")
+        private val teluguAction = Regex(
+            """(?<![\p{L}\p{M}])(?:చేయి|చెయ్యి|చేయండి|చెయ్యండి|తెరువు|తెరవండి|వెతుకు|వెతకండి|పెట్టు|పెట్టండి|పంపు|పంపండి|ఆపు|ఆపండి|చూసి|కనుక్కో|కనుక్కోండి|గుర్తుచేయి|గుర్తుచేయండి|తొలగించు|తొలగించండి|మార్చు|మార్చండి)(?![\p{L}\p{M}])""",
+        )
+
+        private fun isExplanatoryWithoutAction(request: String): Boolean =
+            !explicitAction.containsMatchIn(request) &&
+                (counterfactualFollowUp.containsMatchIn(request) ||
+                    (teluguWhy.containsMatchIn(request) && !teluguAction.containsMatchIn(request)))
 
         internal fun shouldSkipToolClassification(request: String, hasKeywordMatch: Boolean): Boolean {
             if (YesNo.isStandaloneReply(request)) return true
             if (hasKeywordMatch) return false
             if (personalDeviceHint.containsMatchIn(request)) return false
             if (KnowledgeNeed.detect(request) != KnowledgeNeed.LOCAL) return true
-            return informationalOrCreative.containsMatchIn(request)
+            return informationalOrCreative.containsMatchIn(request) ||
+                ((!explicitAction.containsMatchIn(request) && contextualFollowUp.containsMatchIn(request)) ||
+                    isExplanatoryWithoutAction(request))
         }
     }
 }

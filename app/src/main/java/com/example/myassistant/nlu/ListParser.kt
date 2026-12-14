@@ -12,9 +12,28 @@ object ListParser {
     private val readPattern = Regex("""^(?:what'?s\s+on|what\s+is\s+on|read|show)\s+(?:my\s+)?(.*?)\s*list$""")
     private val clearPattern = Regex("""^clear\s+(?:my\s+)?(.*?)\s*list$""")
 
+    private val remainingShoppingQuestion = Regex(
+        """^(?:what (?:do (?:i|we) (?:still )?(?:need|have) to|(?:was|were) (?:i|we) supposed to|should (?:i|we)) (?:still )?(?:buy|get|pick up)(?: (?:here|at the store))?|what(?:'s| is) (?:still )?left (?:to buy|on (?:my |our )?shopping list))$""",
+    )
+    private val storeContext = Regex(
+        """^(?:(?:i(?:'m| am)|we(?:'re| are)) (?:currently |already )?(?:at|by|in|inside)|just (?:got to|arrived at)) (?:the |a |my )?(?:supermarket|grocery store|market|store)(?: (?:aisles?|shelves?))? """,
+    )
+    private val explicitShoppingRead = Regex(
+        """^(?:what do (?:i|we) (?:still )?(?:need|have) to buy|what(?:'s| is) (?:still )?left (?:to buy|on (?:my |our )?shopping list)|what (?:do (?:i|we) still (?:need|have) to|should (?:i|we) still) (?:buy|get|pick up))$""",
+    )
+
+    private fun isRemainingShoppingQuestion(text: String): Boolean {
+        val withoutStore = text.replaceFirst(storeContext, "")
+        return if (withoutStore != text) remainingShoppingQuestion.matches(withoutStore)
+        else explicitShoppingRead.matches(text)
+    }
+
     fun parse(text: String): ListCommand? {
-        val t = text.trim()
-        if (t in setOf("i'm at the store", "i am at the store", "what do i still need to buy", "what do i need to buy", "shopping list")) {
+        val t = text.trim().replace('’', '\'')
+        val shoppingQuestion = t.replace(Regex("""[.!?,;]+"""), " ").replace(Regex("""\s+"""), " ").trim()
+        if (shoppingQuestion in setOf("i'm at the store", "i am at the store", "shopping list") ||
+            isRemainingShoppingQuestion(shoppingQuestion)
+        ) {
             return ListCommand(ListCommand.Op.REMAINING)
         }
         checkPattern.matchEntire(t)?.let {

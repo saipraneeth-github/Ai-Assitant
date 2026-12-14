@@ -53,6 +53,94 @@ class BriefingAndRoutinesTest {
         assertEquals(listOf("Pune"), requests)
     }
 
+    @Test fun tomorrow_does_not_relabel_todays_forecast_if_second_day_is_missing() = runTest {
+        val calls = mutableListOf<String>()
+        val weather = weatherFixture(calls, tomorrow = null)
+        val router = SkillRouter(listOf(weather))
+        val request = Utterance("Weather in Fixture City tomorrow")
+        val prompt = router.handle(stubContext, request)
+        assertTrue(calls.isEmpty())
+        val result = router.handle(stubContext, Utterance("yes"), checkNotNull(prompt.pending))
+        assertEquals(listOf("geocode:fixture city", "forecast:Fixture City"), calls)
+        assertTrue(result.spoken.contains("don't have a forecast for tomorrow"))
+        assertTrue(!result.spoken.contains("31") && !result.spoken.contains("27"))
+    }
+
+    @Test fun briefing_can_neither_offer_nor_run_weather_when_the_tool_is_disabled() = runTest {
+        var toolEnabled = false
+        val calls = mutableListOf<String>()
+        val weather = weatherFixture(calls, toolEnabled = { toolEnabled })
+        val briefing = BriefingSkill(reminders, notes, lists, weather, countNotifications = { 0 }) { "Fixture City" }
+        val router = SkillRouter(listOf(briefing))
+        val request = Utterance("Daily briefing with weather")
+
+        val blocked = router.handle(stubContext, request)
+        assertNull(blocked.pending)
+        assertTrue(blocked.spoken.contains("Weather is turned off"))
+        assertTrue(blocked.keyPoints.any { it.contains("shopping list") })
+        assertTrue(calls.isEmpty())
+
+        toolEnabled = true
+        val prompt = router.handle(stubContext, request)
+        assertTrue(prompt.display.contains("Open-Meteo") && prompt.display.contains("Fixture City"))
+        assertTrue(calls.isEmpty())
+        toolEnabled = false
+        val revoked = router.handle(stubContext, Utterance("yes"), checkNotNull(prompt.pending))
+        assertTrue(revoked.spoken.contains("Weather is turned off"))
+        assertTrue(revoked.keyPoints.any { it.contains("shopping list") })
+        assertTrue(calls.isEmpty())
+
+        toolEnabled = true
+        val fresh = router.handle(stubContext, request)
+        val approved = router.handle(stubContext, Utterance("yes"), checkNotNull(fresh.pending))
+        assertEquals(listOf("geocode:Fixture City", "forecast:Fixture City"), calls)
+        assertTrue(approved.keyPoints.any { it.contains("27 degrees") })
+    }
+
+    @Test fun revocation_during_geocoding_does_not_send_coordinates_for_the_forecast() = runTest {
+        var enabled = true
+        val calls = mutableListOf<String>()
+        val weather = weatherFixture(calls, toolEnabled = { enabled }, onGeocode = { enabled = false })
+        val router = SkillRouter(listOf(weather))
+        val prompt = router.handle(stubContext, Utterance("weather"))
+        val blocked = router.handle(stubContext, Utterance("yes"), checkNotNull(prompt.pending))
+        assertEquals(listOf("geocode:Fixture City"), calls)
+        assertTrue(blocked.spoken.contains("Weather is turned off"))
+    }
+
+    @Test fun explicit_tomorrow_uses_only_the_second_day() = runTest {
+        val calls = mutableListOf<String>()
+        val weather = weatherFixture(calls)
+        val router = SkillRouter(listOf(weather))
+        val prompt = router.handle(stubContext, Utterance("Weather tomorrow"))
+        val result = router.handle(stubContext, Utterance("yes"), checkNotNull(prompt.pending))
+        assertTrue(result.spoken.contains("Tomorrow in Fixture City"))
+        assertTrue(result.spoken.contains("high 17") && !result.spoken.contains("high 31"))
+    }
+
+    private fun weatherFixture(
+        calls: MutableList<String>,
+        tomorrow: OpenMeteoClient.Day? = OpenMeteoClient.Day(17.0, 11.0, 70, 61),
+        toolEnabled: suspend () -> Boolean = { true },
+        onGeocode: () -> Unit = {},
+    ) = WeatherSkill(
+        geocode = { city ->
+            calls += "geocode:$city"
+            onGeocode()
+            OpenMeteoClient.Place("Fixture City", 1.0, 2.0)
+        },
+        forecast = { place ->
+            calls += "forecast:${place.name}"
+            OpenMeteoClient.Weather(
+                place, OpenMeteoClient.Current(27.0, 27.0, 60, 0),
+                OpenMeteoClient.Day(31.0, 21.0, 10, 0), tomorrow,
+            )
+        },
+        lookupsEnabled = { true },
+        homeCity = { "Fixture City" },
+        toolEnabled = toolEnabled,
+    )
+
     @Test fun routines_use_the_real_slots_and_report_failed_steps() = runTest {
         val calls = mutableListOf<Map<String, String>>()
         val timer = fakeSkill(TimerSkill(), calls, "Clock unavailable.")
@@ -94,11 +182,15 @@ class BriefingAndRoutinesTest {
         override suspend fun insert(reminder: ReminderEntity): Long = error("Unexpected write")
         override suspend fun byId(id: Long): ReminderEntity? = error("Unexpected read")
         override fun observeById(id: Long): kotlinx.coroutines.flow.Flow<ReminderEntity?> = error("Unexpected observation")
-        override suspend fun claimDelivery(id: Long, triggerAt: Long): Int = error("Unexpected delivery")
+        override suspend fun claimDelivery(id: Long, triggerAt: Long, now: Long): Int = error("Unexpected delivery")
+        override suspend fun recordNotification(id: Long, attempt: Long, sent: Boolean): Int = error("Unexpected delivery")
+        override suspend fun movePending(id: Long, oldTime: Long, title: String, newTime: Long): Int = error("Unexpected move")
         override suspend fun postpone(id: Long, oldTime: Long, newTime: Long): Int = error("Unexpected postpone")
         override suspend fun close(id: Long, triggerAt: Long): Int = error("Unexpected close")
         override suspend fun markFired(id: Long): Int = error("Unexpected write")
         override suspend fun delete(id: Long): Int = error("Unexpected write")
+        override suspend fun deleteUnchanged(id: Long, time: Long, fired: Boolean, title: String): Int =
+            if (byId(id)?.let { it.triggerAt == time && it.fired == fired && it.text == title } == true) delete(id) else 0
         override suspend fun deleteAll(): Int = error("Unexpected write")
     }
 

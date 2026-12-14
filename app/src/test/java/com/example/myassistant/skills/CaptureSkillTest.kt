@@ -1,6 +1,11 @@
 package com.example.myassistant.skills
 
+import com.example.myassistant.core.AssistantResponse
+import com.example.myassistant.core.Confirm
 import com.example.myassistant.core.FakeLlmEngine
+import com.example.myassistant.core.Match
+import com.example.myassistant.core.Skill
+import com.example.myassistant.core.SkillContext
 import com.example.myassistant.core.SkillRouter
 import com.example.myassistant.core.Utterance
 import com.example.myassistant.core.stubContext
@@ -8,6 +13,7 @@ import java.time.DayOfWeek
 import java.time.Instant
 import java.time.ZoneId
 import java.time.temporal.TemporalAdjusters
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -21,8 +27,8 @@ class CaptureSkillTest {
     private val bike = "The bike service is Friday at ten. Remind me Thursday evening to check the warranty"
 
     private fun skill(
-        notes: RecordingSkill = RecordingSkill("note"),
-        reminders: RecordingSkill = RecordingSkill("reminder", "Okay, I'll remind you."),
+        notes: Skill = RecordingSkill("note"),
+        reminders: Skill = RecordingSkill("reminder", "Okay, I'll remind you."),
         llm: FakeLlmEngine = FakeLlmEngine(emptyList()),
         modelAvailable: Boolean = false,
     ) = CaptureSkill(llm, notes, reminders, { modelAvailable }, { fixedNow })
@@ -48,10 +54,142 @@ class CaptureSkillTest {
         assertTrue(notes.calls.isEmpty())
         assertTrue(reminders.calls.isEmpty())
         val done = preview.pending!!.onReply(Utterance("yes"))
-        assertTrue(done.spoken.contains("Saved the note"))
+        assertEquals("Note: Saved. Reminder: Saved.", done.spoken)
         assertEquals("the bike service is friday at ten", notes.calls.single().slots["text"])
         assertEquals("check the warranty", reminders.calls.single().slots["text"])
         assertEquals(expectedThursdayEvening().toString(), reminders.calls.single().slots["triggerAt"])
+    }
+
+    @Test fun reminder_failure_preserves_the_saved_note_without_claiming_both_succeeded() = runTest {
+        val notes = RecordingSkill("note")
+        val reminders = RecordingSkill("reminder", "I couldn't schedule that reminder. Try again.")
+        val result = confirmCapture(skill(notes, reminders))
+
+        assertEquals(1, notes.calls.size)
+        assertEquals(1, reminders.calls.size)
+        assertTrue(result.spoken.contains("Note: Saved."))
+        assertTrue(result.spoken.contains("Reminder: I couldn't schedule that reminder."))
+        assertFalse(result.display.contains("Captured"))
+        assertNull(result.pending)
+    }
+
+    @Test fun a_disabled_note_is_not_reported_as_saved_when_the_reminder_succeeds() = runTest {
+        val result = confirmCapture(skill(notes = RecordingSkill("note", "That tool is turned off in Settings.")))
+
+        assertTrue(result.spoken.contains("Note: That tool is turned off in Settings."))
+        assertTrue(result.spoken.contains("Reminder: Okay, I'll remind you."))
+        assertFalse(result.spoken.contains("Saved the note"))
+    }
+
+    @Test fun an_exception_from_the_reminder_does_not_hide_the_saved_note() = runTest {
+        val notes = RecordingSkill("note")
+        val result = confirmCapture(skill(notes, respondingSkill("reminder") { error("scheduler unavailable") }))
+
+        assertEquals(1, notes.calls.size)
+        assertTrue(result.spoken.contains("Note: Saved."))
+        assertTrue(result.spoken.contains("Reminder: I couldn't confirm that the reminder was set."))
+        assertFalse(result.spoken.contains("scheduler unavailable"))
+    }
+
+    @Test fun an_exception_from_the_note_stops_before_setting_the_reminder() = runTest {
+        val reminders = RecordingSkill("reminder")
+        val result = confirmCapture(skill(respondingSkill("note") { error("database unavailable") }, reminders))
+
+        assertTrue(reminders.calls.isEmpty())
+        assertTrue(result.spoken.contains("I couldn't confirm that the note was saved."))
+        assertTrue(result.spoken.contains("I didn't try to set the reminder."))
+        assertFalse(result.spoken.contains("database unavailable"))
+    }
+
+    @Test fun reminder_permission_retries_only_that_step_and_keeps_note_status() = runTest {
+        val notes = RecordingSkill("note")
+        var permissionRetries = 0
+        val reminders = respondingSkill("reminder") {
+            AssistantResponse(
+                "Allow notifications.",
+                needsPermission = "test.permission.NOTIFICATIONS",
+                afterPermissionGranted = {
+                    permissionRetries++
+                    AssistantResponse("I couldn't schedule that reminder. Try again.")
+                },
+            )
+        }
+        val waiting = confirmCapture(skill(notes, reminders))
+
+        assertEquals("test.permission.NOTIFICATIONS", waiting.needsPermission)
+        assertEquals(0, permissionRetries)
+        assertTrue(waiting.spoken.contains("Note: Saved."))
+        val final = waiting.afterPermissionGranted!!.invoke()
+        assertEquals(1, notes.calls.size)
+        assertEquals(1, permissionRetries)
+        assertTrue(final.spoken.contains("Note: Saved."))
+        assertTrue(final.spoken.contains("Reminder: I couldn't schedule that reminder."))
+        assertNull(final.needsPermission)
+    }
+
+    @Test fun note_approval_releases_the_reminder_only_after_the_note_is_confirmed() = runTest {
+        val reminders = RecordingSkill("reminder", "Reminder set.")
+        var noteWrites = 0
+        val notes = respondingSkill("note") {
+            AssistantResponse("Allow notes for this request?", pending = Confirm(onYes = {
+                noteWrites++
+                AssistantResponse("Saved.")
+            }))
+        }
+        val capture = skill(notes, reminders)
+        val waiting = confirmCapture(capture)
+        assertEquals(0, noteWrites)
+        assertTrue(reminders.calls.isEmpty())
+        assertNotNull(waiting.pending)
+
+        val afterNo = waiting.pending!!.onReply(Utterance("no"))
+        assertTrue(afterNo.spoken.contains("I didn't try to set the reminder."))
+        assertTrue(reminders.calls.isEmpty())
+
+        val confirmed = confirmCapture(capture).pending!!.onReply(Utterance("yes"))
+        assertEquals(1, noteWrites)
+        assertEquals(1, reminders.calls.size)
+        assertTrue(confirmed.spoken.contains("Note: Saved."))
+        assertTrue(confirmed.spoken.contains("Reminder: Reminder set."))
+    }
+
+    @Test fun reminder_clarification_then_cancel_preserves_note_status() = runTest {
+        val notes = RecordingSkill("note")
+        val reminders = respondingSkill("reminder") {
+            AssistantResponse("When should I remind you?", pending = Confirm(onYes = {
+                AssistantResponse("Reminder set.")
+            }))
+        }
+        val waiting = confirmCapture(skill(notes, reminders))
+
+        assertTrue(waiting.spoken.contains("Reminder: When should I remind you?"))
+        val result = waiting.pending!!.onReply(Utterance("cancel"))
+        assertEquals(1, notes.calls.size)
+        assertTrue(result.spoken.contains("Note: Saved."))
+        assertTrue(result.spoken.contains("Reminder:"))
+        assertFalse(result.spoken.contains("Reminder set."))
+        assertNull(result.pending)
+    }
+
+    @Test fun cancelling_the_coroutine_is_not_reported_as_a_failed_write() = runTest {
+        val reminders = respondingSkill("reminder") { throw CancellationException("stop") }
+        try {
+            confirmCapture(skill(reminders = reminders))
+            throw AssertionError("Expected capture to propagate cancellation")
+        } catch (e: CancellationException) {
+            assertEquals("stop", e.message)
+        }
+    }
+
+    private suspend fun confirmCapture(capture: CaptureSkill): AssistantResponse {
+        val utterance = Utterance(bike)
+        return capture.run(stubContext, utterance, capture.match(utterance)!!).pending!!.onReply(Utterance("yes"))
+    }
+
+    private fun respondingSkill(skillId: String, response: suspend () -> AssistantResponse): Skill = object : Skill {
+        override val id = skillId
+        override fun match(utterance: Utterance): Match? = null
+        override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match): AssistantResponse = response()
     }
 
     @Test fun cancelling_the_preview_writes_nothing() = runTest {
@@ -127,6 +265,36 @@ class CaptureSkillTest {
         assertFalse(looksLikeCapture(Utterance("call mom and then remind me to buy milk").text))
         assertFalse(looksLikeCapture(Utterance("please remind me to call dad at 6 pm").text))
         assertFalse(looksLikeCapture(Utterance("can you please remind me to call mom at 5 pm").text))
+    }
+
+    @Test fun model_cannot_replace_reminder_time_with_verbatim_time_from_the_note_clause() = runTest {
+        val text = "The bike service is Friday at 10 am. Remind me Thursday evening to check the warranty"
+        val json = """{"note":"The bike service is Friday at 10 am","reminder_text":"check the warranty","reminder_time":"Friday at 10 am"}"""
+        val llm = FakeLlmEngine(listOf(json))
+        val reminders = RecordingSkill("reminder")
+        val capture = skill(reminders = reminders, llm = llm, modelAvailable = true)
+        val utterance = Utterance(text)
+
+        val preview = capture.run(stubContext, utterance, capture.match(utterance)!!)
+        assertTrue(llm.loadCount >= 1)
+        preview.pending!!.onReply(Utterance("yes"))
+        assertEquals(expectedThursdayEvening().toString(), reminders.calls.single().slots["triggerAt"])
+    }
+
+    @Test fun model_cannot_source_note_or_reminder_task_from_the_other_clause() = runTest {
+        val text = "Check the warranty next week. Remind me Thursday evening to buy milk"
+        val json = """{"note":"buy milk","reminder_text":"Check the warranty","reminder_time":"Thursday evening"}"""
+        val llm = FakeLlmEngine(listOf(json))
+        val notes = RecordingSkill("note")
+        val reminders = RecordingSkill("reminder")
+        val capture = skill(notes, reminders, llm, modelAvailable = true)
+        val utterance = Utterance(text)
+
+        val preview = capture.run(stubContext, utterance, capture.match(utterance)!!)
+        assertTrue(llm.loadCount >= 1)
+        preview.pending!!.onReply(Utterance("yes"))
+        assertEquals("check the warranty next week", notes.calls.single().slots["text"])
+        assertEquals("buy milk", reminders.calls.single().slots["text"])
     }
 
     @Test fun model_refinement_preserves_weekday_clock_date() = runTest {

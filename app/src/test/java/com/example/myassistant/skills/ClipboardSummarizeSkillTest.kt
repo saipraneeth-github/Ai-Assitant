@@ -9,6 +9,7 @@ import com.example.myassistant.core.SkillContext
 import com.example.myassistant.core.Utterance
 import com.example.myassistant.web.Article
 import com.example.myassistant.web.PrivatePipeline
+import com.example.myassistant.web.SearchCache
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -49,13 +50,16 @@ class ClipboardSummarizeSkillTest {
         assertEquals("Your clipboard is empty.", response.spoken)
     }
 
-    @Test fun url_clipboard_goes_through_summarizeUrl() = runTest {
+    @Test fun url_clipboard_requires_approval_before_summarizeUrl() = runTest {
         val fetched = mutableListOf<String>()
         val skill = skill(
             readClipboard = { "https://example.org/story" },
             fetch = { fetched += it; Article(it, "Story", "A new railway station opened on Monday. It connects two suburbs.") },
         )
-        val response = skill.run(ctx, Utterance("summarize clipboard"), Match(1f))
+        val offer = skill.run(ctx, Utterance("summarize clipboard"), Match(1f))
+        assertTrue(offer.display.endsWith("https://example.org/story"))
+        assertTrue(fetched.isEmpty())
+        val response = checkNotNull(offer.pending).onReply(Utterance("yes"))
         assertEquals(listOf("https://example.org/story"), fetched)
         assertEquals("https://example.org/story", response.sources.single().url)
     }
@@ -71,8 +75,8 @@ class ClipboardSummarizeSkillTest {
         focused: Boolean = true,
         readClipboard: (Context) -> String? = { null },
         fetch: suspend (String) -> Article? = { null },
-    ): ClipboardSummarizeSkill = ClipboardSummarizeSkill(
-        pipeline = PrivatePipeline(
+    ): ClipboardSummarizeSkill {
+        val pipeline = PrivatePipeline(
             llm = FakeLlmEngine(listOf("SUMMARY: A new railway station opened and the council approved the budget.\nKEY POINTS:\n- point")),
             preload = {},
             tts = FakeTts(),
@@ -80,10 +84,15 @@ class ClipboardSummarizeSkillTest {
             fetchArticle = fetch,
             search = { emptyList() },
             parseUrl = { it.takeIf { url -> url.startsWith("https://") } },
-        ),
-        isFocused = { focused },
-        readClipboard = readClipboard,
-    )
+        )
+        val web = WebSkill({ true }, { true }, { emptyList() }, SearchCache(), requireConfirmation = { false })
+        return ClipboardSummarizeSkill(
+            pipeline = pipeline,
+            isFocused = { focused },
+            offerUrlSummary = { url -> web.offerSharedPage(url) { pipeline.summarizeUrl(it.toString()) } },
+            readClipboard = readClipboard,
+        )
+    }
 
     private val ctx = object : SkillContext {
         override val appContext: Context = android.content.ContextWrapper(null)

@@ -1,5 +1,7 @@
 package com.example.myassistant.voice
 
+import com.example.myassistant.core.CaptureCue
+import com.example.myassistant.core.CaptureStage
 import com.example.myassistant.core.SttFailure
 import com.example.myassistant.core.SttResult
 import kotlinx.coroutines.CompletableDeferred
@@ -16,8 +18,15 @@ internal sealed interface RecognitionEvent {
     data class Rms(val level: Float) : RecognitionEvent
     data class Partial(val text: String) : RecognitionEvent
     data class Final(val text: String) : RecognitionEvent
-    data class Error(val reason: SttFailure, val retryable: Boolean = false) : RecognitionEvent
+    data class Error(
+        val reason: SttFailure,
+        val retryable: Boolean = false,
+        val setupFailure: Boolean = false,
+    ) : RecognitionEvent
 }
+
+/** A failure reason alone never proves that another microphone can be opened. */
+internal data class RecognitionAttempt(val result: SttResult, val setupFailed: Boolean = false)
 
 /** Combines finalized command segments. Only an explicit Use transcript can submit partial speech. */
 internal class SpeechSession(
@@ -35,10 +44,16 @@ internal class SpeechSession(
         confirmation: Boolean,
         onPartial: (String) -> Unit = {},
         onRmsChanged: (Float) -> Unit = {},
-    ): SttResult = try {
+    ): SttResult = listenAttempt(confirmation, onPartial, onRmsChanged).result
+
+    suspend fun listenAttempt(
+        confirmation: Boolean,
+        onPartial: (String) -> Unit = {},
+        onRmsChanged: (Float) -> Unit = {},
+    ): RecognitionAttempt = try {
         withTimeoutOrNull(if (confirmation) 5_000L else 30_000L) {
             collectTurn(confirmation, onPartial, onRmsChanged)
-        } ?: SttResult.Failure(SttFailure.TIMEOUT)
+        } ?: RecognitionAttempt(SttResult.Failure(SttFailure.TIMEOUT))
     } finally {
         onRmsChanged(0f)
     }
@@ -47,7 +62,7 @@ internal class SpeechSession(
         confirmation: Boolean,
         onPartial: (String) -> Unit,
         onRmsChanged: (Float) -> Unit,
-    ): SttResult {
+    ): RecognitionAttempt {
         var finalized = ""
         var retries = 0
         while (true) {
@@ -61,27 +76,37 @@ internal class SpeechSession(
                 onRmsChanged = onRmsChanged,
             )
             if (segment == null) {
-                return if (visible.isEmpty()) SttResult.Failure(SttFailure.NO_MATCH) else SttResult.Text(visible)
+                return RecognitionAttempt(
+                    if (visible.isEmpty()) SttResult.Failure(SttFailure.NO_MATCH) else SttResult.Text(visible),
+                )
             }
             when (val event = segment.event) {
                 is RecognitionEvent.Final -> {
                     val text = event.text.trim()
-                    if (text.isEmpty()) return SttResult.Failure(SttFailure.NO_MATCH)
+                    if (text.isEmpty()) return RecognitionAttempt(SttResult.Failure(SttFailure.NO_MATCH))
                     finalized = join(finalized, text)
-                    if (confirmation) return SttResult.Text(finalized)
+                    if (confirmation) return RecognitionAttempt(SttResult.Text(finalized))
                     visible = finalized
                     onPartial(finalized)
-                    if (!stitch) return SttResult.Text(finalized)
+                    if (!stitch) return RecognitionAttempt(SttResult.Text(finalized))
                     retries = 0
                     delay(60L)
-                    if (finishRequested.isCompleted) return SttResult.Text(visible)
+                    if (finishRequested.isCompleted) return RecognitionAttempt(SttResult.Text(visible))
                 }
                 is RecognitionEvent.Error -> {
-                    if (finalized.isNotEmpty() && segment.ready && !segment.speechStarted &&
-                        event.reason in setOf(SttFailure.NO_MATCH, SttFailure.TIMEOUT)
-                    ) return SttResult.Text(finalized)
-                    if (!event.retryable || segment.speechStarted || retries >= 2) {
-                        return if (finalized.isNotEmpty()) SttResult.Text(finalized) else SttResult.Failure(event.reason)
+                    // Revocation invalidates the entire turn, even a finalized dictation prefix.
+                    if (event.reason == SttFailure.NO_PERMISSION) {
+                        visible = ""
+                        onPartial("")
+                        return RecognitionAttempt(SttResult.Failure(event.reason))
+                    }
+                    // A failed optional continuation must never restart the whole utterance.
+                    if (finalized.isNotEmpty()) return RecognitionAttempt(SttResult.Text(finalized))
+                    val setupFailed = event.setupFailure && !segment.captureObserved &&
+                        !finishRequested.isCompleted &&
+                        event.reason in setOf(SttFailure.UNAVAILABLE, SttFailure.BUSY, SttFailure.OTHER)
+                    if (!setupFailed || !event.retryable || retries >= 2) {
+                        return RecognitionAttempt(SttResult.Failure(event.reason), setupFailed)
                     }
                     delay(300L * ++retries)
                 }
@@ -90,7 +115,7 @@ internal class SpeechSession(
         }
     }
 
-    private data class Segment(val event: RecognitionEvent, val ready: Boolean, val speechStarted: Boolean)
+    private data class Segment(val event: RecognitionEvent, val captureObserved: Boolean)
 
     private suspend fun collectSegment(
         confirmation: Boolean,
@@ -99,9 +124,12 @@ internal class SpeechSession(
         onRmsChanged: (Float) -> Unit,
     ): Segment? = coroutineScope {
         if (!confirmation && finishRequested.isCompleted) return@coroutineScope null
+        val cue = coroutineContext[CaptureCue]
+        cue?.update(CaptureStage.PREPARING)
         val events = recognize(confirmation).produceIn(this)
         var ready = false
         var speechStarted = false
+        var sawLevel = false
         try {
             suspend fun nextMeaningfulEvent(): RecognitionEvent? {
                 while (true) {
@@ -113,6 +141,7 @@ internal class SpeechSession(
                         return event ?: if (finishRequested.isCompleted) null
                         else RecognitionEvent.Error(SttFailure.OTHER)
                     }
+                    sawLevel = true
                     onRmsChanged(event.level)
                 }
             }
@@ -122,32 +151,37 @@ internal class SpeechSession(
                 val event = withTimeoutOrNull(waitMs) { nextMeaningfulEvent() }
                 if (event == null) {
                     if (!confirmation && finishRequested.isCompleted) return@coroutineScope null
-                    val error = if (!ready && !speechStarted) RecognitionEvent.Error(SttFailure.BUSY, retryable = true)
+                    // Missing callbacks are not proof of failed setup. Keep the failure, not a retry.
+                    val error = if (!ready && !speechStarted) RecognitionEvent.Error(SttFailure.BUSY)
                     else RecognitionEvent.Error(SttFailure.TIMEOUT)
-                    return@coroutineScope Segment(error, ready, speechStarted)
+                    return@coroutineScope Segment(error, ready || speechStarted || sawLevel)
                 }
                 when (event) {
                     RecognitionEvent.Ready -> {
+                        cue?.update(CaptureStage.READY)
                         ready = true
                         waitMs = if (continuation) 3_000L else 7_000L
                     }
                     RecognitionEvent.SpeechStarted -> {
+                        cue?.update(CaptureStage.READY)
                         speechStarted = true
                         waitMs = 12_000L
                     }
                     is RecognitionEvent.Partial -> {
+                        if (event.text.isNotBlank()) cue?.update(CaptureStage.READY)
                         speechStarted = true
                         waitMs = 12_000L
                         if (!confirmation && event.text.isNotBlank()) onPartial(event.text.trim())
                     }
                     is RecognitionEvent.Final, is RecognitionEvent.Error ->
-                        return@coroutineScope Segment(event, ready, speechStarted)
+                        return@coroutineScope Segment(event, ready || speechStarted || sawLevel)
                     is RecognitionEvent.Rms -> error("RMS is consumed before speech events")
                 }
             }
             @Suppress("UNREACHABLE_CODE")
             null
         } finally {
+            cue?.update(CaptureStage.PROCESSING)
             events.cancel()
         }
     }

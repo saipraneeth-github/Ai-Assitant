@@ -1,5 +1,7 @@
 package com.example.myassistant.voice
 
+import com.example.myassistant.core.AsrMode
+import com.example.myassistant.core.SpeechRequest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -7,6 +9,22 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OfflineAsrHallucinationTest {
+
+    @Test
+    fun english_specialist_is_preferred_only_for_short_exact_english_voice_turns() {
+        val normal = SpeechRequest(languageCode = "en-IN", mode = AsrMode.CODEMIX)
+        fun preferred(request: SpeechRequest, ms: Long = 3_200, skip: Boolean = false) =
+            OfflineAsrEngine.prefersEnglishSpeechModel(request, ms, skip)
+
+        assertTrue(preferred(normal))
+        assertTrue(preferred(normal.copy(languageCode = "EN_us")))
+        assertFalse(preferred(normal, ms = 14_000))
+        assertFalse(preferred(normal, skip = true))
+        assertFalse(preferred(normal.copy(confirmation = true)))
+        assertFalse(preferred(normal.copy(mode = AsrMode.TRANSLATE)))
+        assertFalse(preferred(normal.copy(languageCode = "auto")))
+        assertFalse(preferred(normal.copy(languageCode = "te-IN")))
+    }
 
     @Test
     fun `rejects silent or near-floor PCM clips before offline ASR decoding`() {

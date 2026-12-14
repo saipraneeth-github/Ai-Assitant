@@ -14,11 +14,20 @@ import java.io.IOException
 import kotlin.math.roundToInt
 
 /** Answers weather questions via Open-Meteo (T-026). Falls back to the saved home city. */
-class WeatherSkill(
-    private val client: OpenMeteoClient,
+internal class WeatherSkill(
+    private val geocode: suspend (String) -> OpenMeteoClient.Place?,
+    private val forecast: suspend (OpenMeteoClient.Place) -> OpenMeteoClient.Weather,
     private val lookupsEnabled: suspend () -> Boolean,
     private val homeCity: suspend () -> String,
+    private val toolEnabled: suspend () -> Boolean = { true },
 ) : Skill {
+    constructor(
+        client: OpenMeteoClient,
+        lookupsEnabled: suspend () -> Boolean,
+        homeCity: suspend () -> String,
+        toolEnabled: suspend () -> Boolean = { true },
+    ) : this(client::geocode, client::forecast, lookupsEnabled, homeCity, toolEnabled)
+
     override val id = "weather"
 
     override fun match(utterance: Utterance): Match? {
@@ -37,41 +46,45 @@ class WeatherSkill(
         tomorrow: Boolean = false,
         afterApproval: (AssistantResponse) -> AssistantResponse = { it },
     ): AssistantResponse {
+        unavailable()?.let { return it }
         if (cityName.isEmpty()) {
             return AssistantResponse(
                 "Tell me a city, or set your home city in settings. For example, weather in London.",
             )
         }
-        if (!lookupsEnabled()) {
-            return AssistantResponse("Weather needs a lookup. Choose Private or Online to check it.")
-        }
         return AssistantResponse(
             spoken = "Send $cityName to Open-Meteo for the weather?",
             display = "Open-Meteo will receive this city and use its coordinates for the forecast:\n$cityName",
             pending = Confirm(onYes = {
-                val result = if (!lookupsEnabled()) {
-                    AssistantResponse("Internet lookups are off.")
-                } else fetch(cityName, tomorrow)
-                afterApproval(result)
+                afterApproval(unavailable() ?: fetch(cityName, tomorrow))
             }),
         )
     }
 
+    private suspend fun unavailable(): AssistantResponse? = when {
+        !toolEnabled() -> AssistantResponse("Weather is turned off in Tool approvals.")
+        !lookupsEnabled() -> AssistantResponse("Internet lookups are off. Turn them on in Settings to check weather.")
+        else -> null
+    }
+
     private suspend fun fetch(cityName: String, tomorrow: Boolean): AssistantResponse {
         val place = try {
-            client.geocode(cityName)
+            geocode(cityName)
         } catch (e: IOException) {
             return AssistantResponse(OFFLINE)
         } ?: return AssistantResponse("I couldn't find $cityName.")
 
+        // A consent or policy change during geocoding must block the second request too.
+        unavailable()?.let { return it }
         val weather = try {
-            client.forecast(place)
+            forecast(place)
         } catch (e: IOException) {
             return AssistantResponse(OFFLINE)
         }
 
         val spoken = if (tomorrow) {
-            val day = weather.tomorrow ?: weather.today
+            val day = weather.tomorrow
+                ?: return AssistantResponse("I don't have a forecast for tomorrow in ${place.name}.")
             "Tomorrow in ${place.name}: ${OpenMeteoClient.describe(day.code)}, " +
                 "high ${day.maxC.roundToInt()} and low ${day.minC.roundToInt()} degrees, " +
                 "${day.rainProb} percent chance of rain."
@@ -87,6 +100,7 @@ class WeatherSkill(
             display = spoken,
             sources = listOf(Source("Open-Meteo", "https://open-meteo.com")),
             origin = AnswerOrigin.WEB,
+            panel = com.example.myassistant.core.ResponsePanel.WEATHER,
         )
     }
 

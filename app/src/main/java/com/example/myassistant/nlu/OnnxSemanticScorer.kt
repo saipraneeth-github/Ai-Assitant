@@ -80,10 +80,10 @@ class OnnxSemanticScorer(
                     }
                 }
             } catch (e: Exception) {
-                Log.w(TAG, "ONNX semantic inference failed: ${e.message}")
+                Log.w(TAG, "ONNX semantic inference failed (${e.javaClass.simpleName})")
                 null
             } catch (e: LinkageError) {
-                Log.w(TAG, "ONNX runtime unavailable: ${e.message}")
+                Log.w(TAG, "ONNX runtime unavailable (${e.javaClass.simpleName})")
                 failed = true
                 null
             }
@@ -158,11 +158,11 @@ class OnnxSemanticScorer(
                 Log.i(TAG, "Loaded Phase 2 ONNX semantic encoder: ${modelFile.name}")
                 loadedSession to loadedTok
             } catch (e: Exception) {
-                Log.w(TAG, "Failed to load ONNX semantic model: ${e.message}")
+                Log.w(TAG, "Failed to load ONNX semantic model (${e.javaClass.simpleName})")
                 failed = true
                 null
             } catch (e: LinkageError) {
-                Log.w(TAG, "ONNX runtime linkage error: ${e.message}")
+                Log.w(TAG, "ONNX runtime linkage error (${e.javaClass.simpleName})")
                 failed = true
                 null
             }

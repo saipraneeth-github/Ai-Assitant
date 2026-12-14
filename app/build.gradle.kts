@@ -9,13 +9,15 @@ plugins {
     alias(libs.plugins.ksp)
 }
 
-// Secrets live in local.properties (git-ignored) and are injected into BuildConfig.
-// Empty defaults keep the build working when no keys are present (T-003).
-val localProps = Properties().apply {
-    val f = rootProject.file("local.properties")
-    if (f.exists()) f.inputStream().use { load(it) }
+// Developer provider credentials are for private debug builds only.
+// Never ship device-recoverable developer keys in release or another build type.
+val providerFieldNames = listOf("GEMINI_API_KEY", "SEARCH_API_KEY", "SEARCH_ENGINE_ID", "BRAVE_API_KEY")
+val debugLocalProps by lazy {
+    Properties().apply {
+        val f = rootProject.file("local.properties")
+        if (f.exists()) f.inputStream().use { load(it) }
+    }
 }
-fun secret(name: String): String = localProps.getProperty(name) ?: ""
 
 // Resolve the small VAD model at build time so a fresh install works offline.
 val sileroModel = configurations.create("sileroModel")
@@ -23,6 +25,9 @@ abstract class PrepareVadAssets : DefaultTask() {
     @get:InputFiles
     @get:PathSensitive(PathSensitivity.NONE)
     abstract val model: ConfigurableFileCollection
+    @get:InputFiles
+    @get:PathSensitive(PathSensitivity.NAME_ONLY)
+    abstract val englishPack: ConfigurableFileCollection
     @get:OutputDirectory abstract val output: DirectoryProperty
 
     @TaskAction fun prepare() {
@@ -34,6 +39,13 @@ abstract class PrepareVadAssets : DefaultTask() {
         val directory = output.get().asFile
         directory.mkdirs()
         directory.resolve("silero_vad.onnx").writeBytes(bytes)
+        val pack = directory.resolve("whisper-base")
+        // A previous private build must never leak into a normal build.
+        if (pack.exists()) check(pack.deleteRecursively())
+        for (source in englishPack.files) {
+            check(source.isFile) { "Missing private Whisper file: ${source.name}" }
+            source.copyTo(pack.resolve(source.name))
+        }
     }
 }
 
@@ -55,6 +67,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (providers.gradleProperty("privateEnglish").orNull == "true") {
+                applicationIdSuffix = ".englishqa"
+            }
+        }
         release {
             // Keep minification off until the app is tested on the phone (revisit in T-062).
             isMinifyEnabled = false
@@ -88,28 +105,26 @@ android {
 // AGP 9 variant API for custom BuildConfig fields (replaces the old defaultConfig.buildConfigField).
 // Verified against the official android/gradle-recipes "addCustomBuildConfigFields" recipe (agp-9.0 branch).
 androidComponents {
+    // Exercise release BuildConfig, not debug constants, in the release gate.
+    beforeVariants(selector().withBuildType("release")) { builder -> builder.hostTests[com.android.build.api.variant.HostTestBuilder.UNIT_TEST_TYPE]?.enable = true }
     onVariants { variant ->
+        val bundleEnglish = variant.buildType == "debug" &&
+            providers.gradleProperty("privateEnglish").orNull == "true"
+        val pack = rootProject.file(".gradle/private-english/whisper-base")
         val prepareVad = tasks.register<PrepareVadAssets>("prepare${variant.name.replaceFirstChar(Char::uppercase)}VadAssets") {
             model.from(sileroModel)
+            if (bundleEnglish) {
+                englishPack.from(listOf("base-encoder.int8.onnx", "base-decoder.int8.onnx", "base-tokens.txt").map { pack.resolve(it) })
+            }
         }
         variant.sources.assets?.addGeneratedSourceDirectory(prepareVad, PrepareVadAssets::output)
-        variant.buildConfigFields?.put(
-            "GEMINI_API_KEY",
-            BuildConfigField(type = "String", value = "\"${secret("GEMINI_API_KEY")}\"", comment = "From local.properties"),
-        )
-        variant.buildConfigFields?.put(
-            "SEARCH_API_KEY",
-            BuildConfigField(type = "String", value = "\"${secret("SEARCH_API_KEY")}\"", comment = "From local.properties"),
-        )
-        // T-057: Programmable Search engine id ("cx") and Brave Search token for PRIVATE mode.
-        variant.buildConfigFields?.put(
-            "SEARCH_ENGINE_ID",
-            BuildConfigField(type = "String", value = "\"${secret("SEARCH_ENGINE_ID")}\"", comment = "From local.properties"),
-        )
-        variant.buildConfigFields?.put(
-            "BRAVE_API_KEY",
-            BuildConfigField(type = "String", value = "\"${secret("BRAVE_API_KEY")}\"", comment = "From local.properties"),
-        )
+        for (fieldName in providerFieldNames) {
+            val value = if (variant.buildType == "debug") debugLocalProps.getProperty(fieldName).orEmpty() else ""
+            variant.buildConfigFields?.put(
+                fieldName,
+                BuildConfigField(type = "String", value = "\"${value}\"", comment = "Developer configuration: debug only"),
+            )
+        }
     }
 }
 
@@ -156,6 +171,8 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.org.json)   // real org.json for JVM parser tests (T-040)
+
+    implementation("androidx.media3:media3-session:1.11.1")
 
     // Instrumented DAO test (T-022). Test-only; not shipped in the app.
     androidTestImplementation(libs.androidx.test.ext.junit)

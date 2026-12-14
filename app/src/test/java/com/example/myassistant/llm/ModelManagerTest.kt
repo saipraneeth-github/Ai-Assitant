@@ -7,6 +7,8 @@ import java.io.File
 import java.nio.file.Files
 import java.security.MessageDigest
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -61,6 +63,61 @@ class ModelManagerTest {
             emit("end")
         }
         override fun unload() { loaded = false; unloadCount++ }
+    }
+
+    @Test
+    fun vision_owns_model_until_its_session_finishes() = runTest {
+        val fake = FakeLlmEngine(listOf("ok"))
+        val manager = manager(fake)
+        manager.llm.generate("Use the cached text engine")
+        val started = CompletableDeferred<Unit>()
+        val done = CompletableDeferred<Unit>()
+        val job = launch {
+            assertEquals("vision result", manager.withVisionModel { selected ->
+                assertEquals(manager.modelFile(manager.active), selected)
+                assertFalse(fake.isLoaded)
+                started.complete(Unit)
+                done.await()
+                "vision result"
+            })
+        }
+        started.await()
+
+        assertTrue(runCatching { manager.llm.generate("Would load another engine") }.exceptionOrNull() is LlmException)
+        assertEquals(null, manager.withVisionModel { error("A second vision session must not start") })
+        assertEquals(1, fake.loadCount)
+
+        done.complete(Unit)
+        job.join()
+        assertEquals("ok", manager.llm.generate("Text is available again"))
+        assertEquals(2, fake.loadCount)
+    }
+
+    @Test
+    fun busy_text_prevents_vision_and_cancelled_vision_releases_reservation() = runTest {
+        val textGate = CompletableDeferred<Unit>()
+        val fake = GatedFake(textGate)
+        val manager = manager(fake)
+        val textJob = launch { manager.llm.generate("Text generation") }
+        runCurrent()
+        assertEquals(null, manager.withVisionModel { error("Do not interrupt a running text turn") })
+        assertEquals(0, fake.unloadCount)
+
+        textGate.complete(Unit)
+        textJob.join()
+        val started = CompletableDeferred<Unit>()
+        val visionJob = launch {
+            manager.withVisionModel {
+                started.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        started.await()
+        assertEquals(1, fake.unloadCount)
+        visionJob.cancelAndJoin()
+
+        assertEquals("start end", manager.llm.generate("Try again after cancellation"))
+        assertEquals("vision can start again", manager.withVisionModel { "vision can start again" })
     }
 
     // (a) first generate triggers load once; a second generate reuses the loaded model.
@@ -129,6 +186,45 @@ class ModelManagerTest {
         advanceTimeBy(idle + 50)
         runCurrent()
         assertFalse("idle countdown starts after the generation finishes", fake.isLoaded)
+    }
+
+    @Test
+    fun defer_critical_trim_until_last_user_finishes_even_when_pinned() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val fake = GatedFake(gate)
+        val manager = ModelManager(
+            { fake }, backgroundScope, dir, unlockRamRestriction = flowOf(true),
+        )
+        val first = launch { manager.llm.generate("one") }
+        val second = launch { manager.llm.generate("two") }
+        runCurrent()
+        manager.onTrimMemory(15)
+        first.cancelAndJoin()
+        assertTrue(fake.isLoaded)
+        gate.complete(Unit)
+        second.join()
+        assertEquals(1, fake.unloadCount)
+        assertFalse(fake.isLoaded)
+        assertEquals("start end", manager.llm.generate("next"))
+        assertTrue(fake.isLoaded)
+    }
+
+    @Test
+    fun switching_off_keep_warm_restarts_idle_timer() = runTest {
+        val pinned = kotlinx.coroutines.flow.MutableStateFlow(true)
+        val fake = FakeLlmEngine(listOf("ok"))
+        val manager = ModelManager(
+            { fake }, backgroundScope, dir, flowOf(idle), unlockRamRestriction = pinned,
+        )
+        runCurrent()
+        manager.llm.generate("test")
+        advanceTimeBy(2 * idle)
+        assertTrue(fake.isLoaded)
+        pinned.value = false
+        runCurrent()
+        advanceTimeBy(idle + 50)
+        runCurrent()
+        assertFalse(fake.isLoaded)
     }
 
     // (d) onTrimMemory at RUNNING_CRITICAL (15) unloads when idle.

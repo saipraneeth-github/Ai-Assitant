@@ -146,7 +146,7 @@ class VadSegmenter(
         return flattenTrimmed(utteranceFrames, silenceMs).also { reset() }
     }
 
-    fun process(frame: ShortArray, gated: Boolean = false): Decision {
+    fun process(frame: ShortArray, gated: Boolean = false, retainedFrame: ShortArray = frame): Decision {
         if (gated) {
             return if (inSpeech) Decision.SpeechContinue else Decision.WaitingForSpeech
         }
@@ -156,7 +156,7 @@ class VadSegmenter(
 
         if (!inSpeech) {
             if (preRoll.size >= preRollFrames) preRoll.removeFirst()
-            preRoll.addLast(frame)
+            preRoll.addLast(retainedFrame)
 
             if (voiced) {
                 consecutiveSpeechMs += frameDurationMs
@@ -174,10 +174,13 @@ class VadSegmenter(
             }
 
             waitedMs += frameDurationMs
-            return if (waitedMs >= startTimeoutMs) Decision.StartTimeout else Decision.WaitingForSpeech
+            // A quiet onset may only clear the gate on the last eligible frame.
+            // Complete that contiguous run, not another listening window. The first
+            // quiet frame expires it; the normal minimum voiced duration still applies.
+            return if (waitedMs >= startTimeoutMs && !voiced) Decision.StartTimeout else Decision.WaitingForSpeech
         }
 
-        utteranceFrames.add(frame)
+        utteranceFrames.add(retainedFrame)
         utteranceMs += frameDurationMs
 
         if (voiced) {

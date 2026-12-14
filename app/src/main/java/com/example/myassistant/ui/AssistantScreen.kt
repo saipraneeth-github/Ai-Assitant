@@ -1,5 +1,6 @@
 package com.example.myassistant.ui
 
+import com.example.myassistant.core.CaptureStage
 import androidx.compose.material3.NavigationBarItem
 
 import android.Manifest
@@ -60,8 +61,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.InputTransformation
 import androidx.compose.foundation.text.input.TextFieldDecorator
 import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.maxLength
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -73,11 +74,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -92,6 +95,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -103,6 +108,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -111,26 +117,30 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.myassistant.BuildConfig
 import com.example.myassistant.core.AnswerOrigin
 import com.example.myassistant.core.ApprovalPrompt
 import com.example.myassistant.core.AssistantState
 import com.example.myassistant.core.InternetLookups
 import com.example.myassistant.core.SpeechPreferences
+import com.example.myassistant.core.TranscriptCorrection
 import com.example.myassistant.data.SavedChatSession
 import com.example.myassistant.service.VoiceForegroundService
 import com.example.myassistant.skills.PatternSuggestion
 import com.example.myassistant.skills.ToolPermission
 import java.time.Instant
-import java.time.LocalTime
 import java.time.ZoneId
-import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.delay
 
 private enum class AssistantTab(val label: String, val glyph: AssistantIcon) {
     HOME("Assistant", AssistantIcon.HOME),
     MEMORY("Memory", AssistantIcon.HISTORY),
+    TOOLS("Tools", AssistantIcon.REMOTE),
+    SETTINGS("Settings", AssistantIcon.SETTINGS),
     IR_LAB("IR Lab", AssistantIcon.REMOTE),
     ENGINE("Engine", AssistantIcon.MODEL),
 }
@@ -143,7 +153,23 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     val internetLookups by viewModel.internetLookups.collectAsState()
     val undoBanner by viewModel.undoBanner.collectAsState()
     val patternSuggestion by viewModel.patternSuggestion.collectAsState()
-    val transcript by viewModel.transcript.collectAsState()
+    val savedTranscript by viewModel.transcript.collectAsState()
+    val permissionContext = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    fun hasMicrophone() = ContextCompat.checkSelfPermission(
+        permissionContext, Manifest.permission.RECORD_AUDIO,
+    ) == PackageManager.PERMISSION_GRANTED
+    var microphoneGranted by remember(permissionContext) { mutableStateOf(hasMicrophone()) }
+    DisposableEffect(lifecycle, permissionContext) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) microphoneGranted = hasMicrophone()
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    val transcript = remember(savedTranscript, microphoneGranted) {
+        visibleChatEntries(savedTranscript, microphoneGranted)
+    }
     val chatSessions by viewModel.chatSessions.collectAsState()
     val activeSessionId by viewModel.activeSessionId.collectAsState()
     val reminders by viewModel.reminders.collectAsState()
@@ -154,6 +180,8 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     val speechPreferences by viewModel.speechPreferences.collectAsState(initial = SpeechPreferences())
     val approval by viewModel.approval.collectAsState()
     val liveTranscript by viewModel.liveTranscript.collectAsState()
+    val transcriptCorrection by viewModel.transcriptCorrection.collectAsState()
+    val captureStage by viewModel.captureStage.collectAsState()
     val voiceLevel by viewModel.voiceLevel.collectAsState()
     val streamingResponse by viewModel.streamingResponse.collectAsState()
     val liveVoiceActive by viewModel.liveVoiceActive.collectAsState()
@@ -161,25 +189,29 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     val lensBusy by viewModel.lensBusy.collectAsState()
     val screenContext = LocalContext.current
     var showLensDialog by rememberSaveable { mutableStateOf(false) }
-    var pendingLensPrompt by rememberSaveable { mutableStateOf("") }
-    var pendingLensSave by rememberSaveable { mutableStateOf(true) }
 
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
-        if (bitmap != null) viewModel.analyzeCameraBitmap(bitmap, pendingLensPrompt, pendingLensSave)
+        val turn = viewModel.takeLensPick()
+        if (bitmap != null && turn != null) viewModel.analyzeCameraBitmap(bitmap, turn)
     }
     val cameraPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) runCatching { cameraLauncher.launch(null) }
+        if (granted && viewModel.hasCurrentLensPick()) {
+            runCatching { cameraLauncher.launch(null) }.onFailure { viewModel.takeLensPick() }
+        } else {
+            viewModel.takeLensPick()
+        }
     }
     val imagePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) viewModel.analyzeImageUri(uri, pendingLensPrompt, pendingLensSave)
+        val turn = viewModel.takeLensPick()
+        if (uri != null && turn != null) viewModel.analyzeImageUri(uri, turn)
     }
     val docPickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
+        val turn = viewModel.takeLensPick()
+        if (uri != null && turn != null) {
             viewModel.analyzeDocumentUri(
                 uri = uri,
                 mimeType = screenContext.contentResolver.getType(uri),
-                prompt = pendingLensPrompt,
-                saveToSecondBrain = pendingLensSave,
+                turn = turn,
             )
         }
     }
@@ -189,6 +221,7 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     val idleTimeoutMs by viewModel.idleTimeoutMs.collectAsState()
     val unlockModelRam by viewModel.unlockModelRam.collectAsState()
     val continuousVoiceChat by viewModel.continuousVoiceChat.collectAsState()
+    val showQuickActions by viewModel.showQuickActions.collectAsState()
     val preferredMusicApp by viewModel.preferredMusicApp.collectAsState()
     val wakeStatus by VoiceForegroundService.wakeStatus.collectAsState()
 
@@ -201,6 +234,15 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     requester.RationaleDialog()
 
     var activeTab by rememberSaveable { mutableStateOf(AssistantTab.HOME) }
+    // Key both typed edits and spoken corrections before rendering. No draft goes into saved state.
+    val chatOwner = viewModel.chatSelectionGeneration.collectAsState().value
+    val editor = remember(chatOwner) { TranscriptComposerDraft(TextFieldState()) }
+    val chatProblem by viewModel.chatProblem.collectAsState()
+    fun editTranscript(id: Long) {
+        val offered = viewModel.beginTranscriptCorrection(id) ?: return
+        editor.begin(offered)
+        activeTab = AssistantTab.HOME
+    }
     val pageState = rememberSaveableStateHolder()
     var showSettings by rememberSaveable { mutableStateOf(false) }
     var showVoiceSettings by rememberSaveable { mutableStateOf(false) }
@@ -256,6 +298,7 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
             assistantName = assistantName,
             state = state,
             voiceLevel = voiceLevel,
+            captureStage = captureStage,
             liveTranscript = liveTranscript,
             streamingResponse = streamingResponse,
             bargeInTriggered = bargeInTriggered,
@@ -264,6 +307,10 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
             onApproval = { approved -> approval?.let { viewModel.onApproval(it.id, approved) } },
             onInterrupt = viewModel::onTalk,
             onEndLive = viewModel::stopLiveVoice,
+            tapToInterruptOnly = speechPreferences.localVoicePreview,
+            onEditTranscript = transcriptCorrection?.takeIf {
+                permission == null && approval == null && state != AssistantState.THINKING
+            }?.let { offer -> { editTranscript(offer.id) } },
         )
         return
     }
@@ -303,6 +350,8 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                     onUnlockModelRamChange = viewModel::setUnlockModelRam,
                     continuousVoiceChat = continuousVoiceChat,
                     onContinuousVoiceChatChange = viewModel::setContinuousVoiceChat,
+                    showQuickActions = showQuickActions,
+                    onShowQuickActionsChange = viewModel::setShowQuickActions,
                     speechRate = speechPreferences.rate,
                     onSpeechRateChange = viewModel::setSpeechRate,
                     onSaveHomeCity = viewModel::setHomeCity,
@@ -331,10 +380,26 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
         return
     }
 
+    val toolDetail = activeTab == AssistantTab.IR_LAB || activeTab == AssistantTab.ENGINE
+    androidx.activity.compose.BackHandler(enabled = toolDetail && !showLensDialog) {
+        activeTab = AssistantTab.TOOLS
+    }
     val wakeArmed = wakeStatus == VoiceForegroundService.WakeStatus.Enabled
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = {
+            chatProblem?.let { problem ->
+                Snackbar(
+                    modifier = Modifier.imePadding().padding(12.dp),
+                    action = {
+                        TextButton(onClick = viewModel::dismissChatProblem) {
+                            Text("Dismiss", color = MaterialTheme.colorScheme.inversePrimary)
+                        }
+                    },
+                ) { Text(problem) }
+            }
+        },
         topBar = {
             AssistantTopBar(
                 title = if (activeTab == AssistantTab.HOME) assistantName else activeTab.label,
@@ -344,12 +409,14 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                 showNewChat = activeTab == AssistantTab.HOME && transcript.isNotEmpty(),
                 onNewChat = viewModel::startNewChat,
                 onCycleLookups = viewModel::cycleInternetLookups,
-                onStartLiveVoice = viewModel::startLiveVoice,
-                onOpenInterpreter = { showInterpreter = true },
-                onOpenSettings = { showSettings = true },
+                onBack = if (toolDetail) ({ activeTab = AssistantTab.TOOLS }) else null,
             )
         },
-        bottomBar = { AssistantNavigation(activeTab) { activeTab = it } },
+        bottomBar = {
+            AssistantNavigation(if (toolDetail) AssistantTab.TOOLS else activeTab) {
+                if (it == AssistantTab.SETTINGS) showSettings = true else activeTab = it
+            }
+        },
     ) { padding ->
         Box(
             modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding(),
@@ -359,11 +426,13 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                 when (activeTab) {
                     AssistantTab.HOME -> AssistantHomeContent(
                         assistantName = assistantName,
+                        showQuickActions = showQuickActions,
                         state = state,
                         transcript = transcript,
                         approval = approval,
                         liveTranscript = liveTranscript,
                         voiceLevel = voiceLevel,
+                        captureStage = captureStage,
                         streamingResponse = streamingResponse,
                         internetLookups = internetLookups,
                         permissionActive = permission != null,
@@ -381,13 +450,23 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                         onEnterCommute = { showCommuteMode = true },
                         onDismissBluetooth = viewModel::dismissBluetoothBanner,
                         userDisplayName = userDisplayName,
-                        pendingReminderCount = reminders.size,
+                        reminders = reminders,
+                        onVoiceSettings = { showVoiceSettings = true },
                         onOpenIrRemote = {
                             irSweepCategory = null
                             activeTab = AssistantTab.IR_LAB
                         },
-                        onText = viewModel::onText,
+                        onText = { text ->
+                            if (chatOwner == viewModel.chatSelectionGeneration.value) viewModel.onText(text)
+                        },
                         onApproval = viewModel::onApproval,
+                        command = editor.command,
+                        editingTranscript = editor.correctionId != null,
+                        correctionCurrent = editor.correctionId != null && editor.correctionId == transcriptCorrection?.id,
+                        onSendCorrection = { text -> editor.send(text, viewModel::submitTranscriptCorrection) },
+                        onCancelCorrection = editor::clear,
+                        onEditTranscript = transcriptCorrection?.let { offer -> { editTranscript(offer.id) } },
+                        regenerate = viewModel::alternativeAnswer,
                     )
                     AssistantTab.MEMORY -> HistoryTabContent(
                         chatSessions = chatSessions,
@@ -412,10 +491,20 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                             activeTab = AssistantTab.HOME
                         },
                         onDeleteSession = viewModel::deleteChatSession,
+                        onEditSession = viewModel::editChatSession,
                         onClearChats = viewModel::clearChatHistory,
-                        onDeleteReminder = viewModel::deleteReminder,
-                        onClearReminders = viewModel::clearAllReminders,
+                        onDeleteReminders = viewModel::deleteReminders,
                     )
+                    AssistantTab.TOOLS -> AssistantTools(
+                        enabled = state == AssistantState.IDLE && approval == null && permission == null,
+                        onRemote = { irSweepCategory = null; activeTab = AssistantTab.IR_LAB },
+                        onEngine = { activeTab = AssistantTab.ENGINE },
+                        onTranslate = { showInterpreter = true },
+                        onVoice = viewModel::startLiveVoice,
+                        onLens = { activeTab = AssistantTab.HOME; showLensDialog = true },
+                        onCommute = { showCommuteMode = true },
+                    )
+                    AssistantTab.SETTINGS -> Unit // Settings opens over the previous tab.
                     AssistantTab.IR_LAB -> IrRemoteScreen(
                         viewModel = viewModel,
                         initialSweepCategory = irSweepCategory,
@@ -444,28 +533,30 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     if (showLensDialog) {
         PrivateLensDialog(
             onDismiss = { showLensDialog = false },
-            onPickCamera = { prompt, save ->
+            onPickCamera = camera@{ prompt, save ->
                 showLensDialog = false
-                pendingLensPrompt = prompt
-                pendingLensSave = save
+                if (!viewModel.beginLensPick(prompt, save)) return@camera
                 val hasCamera = ContextCompat.checkSelfPermission(
                     screenContext,
                     Manifest.permission.CAMERA,
                 ) == PackageManager.PERMISSION_GRANTED
-                if (hasCamera) runCatching { cameraLauncher.launch(null) }
-                else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                runCatching {
+                    if (hasCamera) cameraLauncher.launch(null)
+                    else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                }.onFailure { viewModel.takeLensPick() }
             },
             onPickImage = { prompt, save ->
                 showLensDialog = false
-                pendingLensPrompt = prompt
-                pendingLensSave = save
-                runCatching { imagePickerLauncher.launch("image/*") }
+                if (viewModel.beginLensPick(prompt, save)) {
+                    runCatching { imagePickerLauncher.launch("image/*") }.onFailure { viewModel.takeLensPick() }
+                }
             },
             onPickDocument = { prompt, save ->
                 showLensDialog = false
-                pendingLensPrompt = prompt
-                pendingLensSave = save
-                runCatching { docPickerLauncher.launch(arrayOf("application/pdf", "text/plain", "text/markdown", "text/csv")) }
+                if (viewModel.beginLensPick(prompt, save)) {
+                    runCatching { docPickerLauncher.launch(arrayOf("application/pdf", "text/plain", "text/markdown", "text/csv")) }
+                        .onFailure { viewModel.takeLensPick() }
+                }
             },
         )
     }
@@ -478,7 +569,7 @@ private fun AssistantNavigation(activeTab: AssistantTab, onSelect: (AssistantTab
         containerColor = colors.surface,
         tonalElevation = 0.dp,
     ) {
-        AssistantTab.entries.forEach { tab ->
+        listOf(AssistantTab.HOME, AssistantTab.MEMORY, AssistantTab.TOOLS, AssistantTab.SETTINGS).forEach { tab ->
             NavigationBarItem(
                 selected = activeTab == tab,
                 onClick = { onSelect(tab) },
@@ -498,17 +589,15 @@ private fun AssistantTopBar(
     showNewChat: Boolean,
     onNewChat: () -> Unit,
     onCycleLookups: () -> Unit = {},
-    onStartLiveVoice: () -> Unit = {},
-    onOpenInterpreter: () -> Unit = {},
-    onOpenSettings: () -> Unit = {},
+    onBack: (() -> Unit)? = null,
 ) {
-    AssistantHeader(title) {
+    AssistantHeader(title, onBack) {
         if (showLookupMode) {
             val mode = when (internetLookups) {
-                InternetLookups.OFF -> "Offline"
-                InternetLookups.SEARCH_ONLY -> "Search"
-                InternetLookups.ASK_FIRST -> "Ask first"
-                InternetLookups.AUTO -> "Online"
+                InternetLookups.OFF -> "Web off"
+                InternetLookups.SEARCH_ONLY -> "Web search"
+                InternetLookups.ASK_FIRST -> "Web: ask"
+                InternetLookups.AUTO -> "Web auto"
             }
             TextButton(
                 onClick = onCycleLookups,
@@ -523,15 +612,42 @@ private fun AssistantTopBar(
             }
         }
         if (showNewChat) AssistantIconAction(AssistantIcon.PLUS, "New chat", onNewChat)
-        if (showLookupMode) AssistantIconAction(AssistantIcon.LIVE, "Live Voice", onStartLiveVoice)
-        AssistantIconAction(AssistantIcon.TRANSLATE, "Translate", onOpenInterpreter)
-        AssistantIconAction(AssistantIcon.SETTINGS, "Settings", onOpenSettings)
+    }
+}
+
+/** Keeps the normal composer draft separate from an ephemeral voice correction. */
+internal class TranscriptComposerDraft(private val typed: TextFieldState) {
+    // Never write an unsubmitted spoken correction to Android's saved-state bundle.
+    private val correction = TextFieldState()
+    var correctionId by mutableStateOf<Long?>(null)
+        private set
+    val command: TextFieldState get() = if (correctionId == null) typed else correction
+
+    fun begin(offer: TranscriptCorrection) {
+        correction.edit {
+            replace(0, length, offer.text)
+            selection = TextRange(length)
+        }
+        correctionId = offer.id
+    }
+
+    fun send(text: String, submit: (Long, String) -> Boolean): Boolean {
+        val id = correctionId ?: return false
+        if (!submit(id, text)) return false
+        clear()
+        return true
+    }
+
+    fun clear() {
+        correctionId = null
+        correction.edit { replace(0, length, "") }
     }
 }
 
 @Composable
-private fun AssistantHomeContent(
+internal fun AssistantHomeContent(
     assistantName: String,
+    showQuickActions: Boolean,
     state: AssistantState,
     transcript: List<TranscriptEntry>,
     approval: ApprovalPrompt?,
@@ -554,12 +670,22 @@ private fun AssistantHomeContent(
     onEnterCommute: () -> Unit = {},
     onDismissBluetooth: () -> Unit = {},
     userDisplayName: String = "",
-    pendingReminderCount: Int = 0,
+    captureStage: CaptureStage = CaptureStage.READY,
+    reminders: List<com.example.myassistant.data.ReminderEntity> = emptyList(),
+    onVoiceSettings: () -> Unit = {},
     onOpenIrRemote: () -> Unit = {},
     onText: (String) -> Unit,
     onApproval: (Long, Boolean) -> Unit,
+    command: TextFieldState,
+    editingTranscript: Boolean,
+    correctionCurrent: Boolean,
+    onSendCorrection: (String) -> Boolean,
+    onCancelCorrection: () -> Unit,
+    onEditTranscript: (() -> Unit)?,
+    regenerate: (suspend (String) -> String?)? = null,
 ) {
-    val command = rememberTextFieldState()
+    val commandFocus = remember { FocusRequester() }
+    LaunchedEffect(editingTranscript) { if (editingTranscript) commandFocus.requestFocus() }
     var showShortcuts by rememberSaveable { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     val colors = MaterialTheme.colorScheme
@@ -567,12 +693,18 @@ private fun AssistantHomeContent(
     val canType = !permissionActive && (idle || approval != null || state == AssistantState.SPEAKING)
     val canStartCommand = idle && approval == null
     val talking = state == AssistantState.LISTENING || state == AssistantState.THINKING
-    val canSend = canType && command.text.isNotBlank()
+    val canSend = command.text.isNotBlank() &&
+        (if (editingTranscript) canStartCommand && correctionCurrent else canType)
 
     fun send() {
         if (!canSend) return
-        onText(command.text.toString().trim())
-        command.edit { replace(0, length, "") }
+        val text = command.text.toString().trim()
+        if (editingTranscript) {
+            if (!onSendCorrection(text)) return
+        } else {
+            onText(text)
+            command.edit { replace(0, length, "") }
+        }
         focus.clearFocus()
     }
 
@@ -595,63 +727,12 @@ private fun AssistantHomeContent(
 
     Column(Modifier.fillMaxSize()) {
         if (transcript.isEmpty()) {
-            val hour = remember(transcript.size) { LocalTime.now().hour }
-            val timeGreeting = when (hour) {
-                in 5..11 -> "Good morning"
-                in 12..16 -> "Good afternoon"
-                else -> "Good evening"
-            }
-            val personalGreeting = if (userDisplayName.isNotBlank()) "$timeGreeting, $userDisplayName" else timeGreeting
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(16.dp),
-                color = colors.surfaceContainerHigh,
-                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.22f)),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = personalGreeting,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = when (pendingReminderCount) {
-                                0 -> "No pending reminders"
-                                1 -> "1 reminder pending"
-                                else -> "$pendingReminderCount reminders pending"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    Surface(
-                        onClick = { onText("daily briefing") },
-                        enabled = canStartCommand,
-                        shape = CircleShape,
-                        color = colors.primary,
-                    ) {
-                        Text(
-                            text = "Briefing",
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.onPrimary,
-                        )
-                    }
-                }
-            }
+            TodayCard(
+                name = userDisplayName,
+                reminders = reminders,
+                enabled = canStartCommand && !editingTranscript && command.text.isBlank(),
+                onCommand = onText,
+            )
         }
         if (bluetoothDevice != null) {
             Surface(
@@ -724,6 +805,20 @@ private fun AssistantHomeContent(
             approval = approval,
             onApproval = onApproval,
             modifier = Modifier.weight(1f).fillMaxWidth(),
+            canRetry = canStartCommand && !editingTranscript && command.text.isBlank(),
+            onRetry = onTalk,
+            onCommand = onText,
+            onDraft = { text ->
+                if (canStartCommand && !editingTranscript && command.text.isBlank() && text.length <= 400) {
+                    command.edit {
+                        replace(0, length, text)
+                        selection = TextRange(length)
+                    }
+                    commandFocus.requestFocus()
+                }
+            },
+            regenerate = if (lensBusy) null else regenerate,
+            onVoiceSettings = onVoiceSettings,
             canCheckOnline = canStartCommand && internetLookups.enabled,
             onLookup = { onText("find online $it") },
         )
@@ -734,31 +829,23 @@ private fun AssistantHomeContent(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (canStartCommand && undoBanner == null) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
+                    if (editingTranscript) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                text = "Quick actions · On-device",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.onSurfaceVariant,
+                                if (correctionCurrent) "Edit transcript. Send starts a new request."
+                                else "This transcript is no longer current.",
+                                modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
+                                style = MaterialTheme.typography.bodySmall,
                             )
-                            if (transcript.isNotEmpty()) {
-                                TextButton(
-                                    onClick = { showShortcuts = !showShortcuts },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                ) {
-                                    Text(
-                                        text = if (showShortcuts) "Hide" else "Show all",
-                                        style = MaterialTheme.typography.labelSmall,
-                                    )
-                                }
-                            }
+                            TextButton(onClick = onCancelCorrection) { Text("Cancel edit") }
                         }
+                    } else if (canStartCommand && onEditTranscript != null) {
+                        TextButton(onClick = onEditTranscript) { Text("Edit last transcript") }
+                    }
+                    if (showQuickActions && canStartCommand && undoBanner == null && !editingTranscript) {
                         LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.semantics { contentDescription = "Quick actions · On-device" },
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             contentPadding = PaddingValues(horizontal = 2.dp),
                         ) {
                             item {
@@ -771,39 +858,37 @@ private fun AssistantHomeContent(
                             item {
                                 FilterChip(
                                     selected = false,
-                                    onClick = onOpenLens,
-                                    label = { Text("Private Lens", style = MaterialTheme.typography.labelMedium) },
-                                )
-                            }
-                            item {
-                                FilterChip(
-                                    selected = false,
-                                    onClick = onEnterCommute,
-                                    label = { Text("Commute", style = MaterialTheme.typography.labelMedium) },
-                                )
-                            }
-                            item {
-                                FilterChip(
-                                    selected = false,
                                     onClick = { onText("show my reminders") },
                                     label = { Text("Reminders", style = MaterialTheme.typography.labelMedium) },
                                 )
                             }
                             item {
                                 FilterChip(
-                                    selected = false,
-                                    onClick = { onText("battery level") },
-                                    label = { Text("Battery", style = MaterialTheme.typography.labelMedium) },
+                                    selected = showShortcuts,
+                                    onClick = { showShortcuts = !showShortcuts },
+                                    label = { Text(if (showShortcuts) "Less" else "More") },
                                 )
                             }
-                            item {
-                                FilterChip(
-                                    selected = false,
-                                    onClick = { onText("turn on do not disturb") },
-                                    label = { Text("DND", style = MaterialTheme.typography.labelMedium) },
-                                )
-                            }
-                            if (transcript.isEmpty() || showShortcuts) {
+                        }
+                        if (showShortcuts) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                item {
+                                    FilterChip(selected = false, onClick = onEnterCommute, label = { Text("Commute") })
+                                }
+                                item {
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { onText("battery level") },
+                                        label = { Text("Battery", style = MaterialTheme.typography.labelMedium) },
+                                    )
+                                }
+                                item {
+                                    FilterChip(
+                                        selected = false,
+                                        onClick = { onText("turn on do not disturb") },
+                                        label = { Text("DND", style = MaterialTheme.typography.labelMedium) },
+                                    )
+                                }
                                 item {
                                     FilterChip(
                                         selected = false,
@@ -895,6 +980,7 @@ private fun AssistantHomeContent(
                         VoiceActivityBanner(
                             state = state,
                             voiceLevel = smoothLevel,
+                            captureStage = captureStage,
                             hasLiveTranscript = liveTranscript.isNotBlank(),
                             talking = talking,
                             permissionActive = permissionActive,
@@ -913,13 +999,13 @@ private fun AssistantHomeContent(
                             shape = RoundedCornerShape(26.dp),
                         ) {
                             Row(
-                                modifier = Modifier.padding(start = 8.dp, end = 6.dp),
+                                modifier = Modifier.padding(horizontal = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(34.dp)
+                                        .size(48.dp)
                                         .clip(CircleShape)
                                         .semantics { contentDescription = "Private Lens" }
                                         .clickable(enabled = !permissionActive && !lensBusy, role = Role.Button) {
@@ -935,8 +1021,10 @@ private fun AssistantHomeContent(
                                 }
                                 BasicTextField(
                                     state = command,
-                                    inputTransformation = InputTransformation.maxLength(400),
-                                    modifier = Modifier.weight(1f).semantics { contentDescription = "Type a command" },
+                                    inputTransformation = InputTransformation.maxLength(if (editingTranscript) 2_000 else 400),
+                                    modifier = Modifier.weight(1f).focusRequester(commandFocus).semantics {
+                                        contentDescription = if (editingTranscript) "Edit spoken transcript" else "Type a command"
+                                    },
                                     lineLimits = TextFieldLineLimits.SingleLine,
                                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
                                     cursorBrush = SolidColor(colors.primary),
@@ -967,10 +1055,12 @@ private fun AssistantHomeContent(
                                 )
                                 Box(
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .size(48.dp)
                                         .clip(CircleShape)
                                         .background(sendBg)
-                                        .semantics { contentDescription = "Run command" }
+                                        .semantics {
+                                            contentDescription = if (editingTranscript) "Send corrected transcript" else "Run command"
+                                        }
                                         .clickable(enabled = canSend, role = Role.Button) { send() },
                                     contentAlignment = Alignment.Center,
                                 ) {
@@ -982,7 +1072,7 @@ private fun AssistantHomeContent(
                             if (talking || state == AssistantState.SPEAKING) {
                                 Box(
                                     modifier = Modifier
-                                        .size(50.dp)
+                                        .size(54.dp)
                                         .scale(haloScale)
                                         .background(
                                             (if (talking) colors.error else colors.primary).copy(alpha = 0.24f),
@@ -998,7 +1088,7 @@ private fun AssistantHomeContent(
                                 contentColor = if (talking) colors.onError else colors.onPrimary,
                                 shadowElevation = 3.dp,
                                 modifier = Modifier
-                                    .size(50.dp)
+                                    .size(54.dp)
                                     .semantics { contentDescription = if (talking) "Stop" else "Talk" },
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
@@ -1016,10 +1106,17 @@ private fun AssistantHomeContent(
     }
 }
 
+internal fun captureLabel(stage: CaptureStage) = when (stage) {
+    CaptureStage.PREPARING -> "Starting microphone…"
+    CaptureStage.READY -> "Listening…"
+    CaptureStage.PROCESSING -> "Recognizing speech…"
+}
+
 @Composable
 private fun VoiceActivityBanner(
     state: AssistantState,
     voiceLevel: Float,
+    captureStage: CaptureStage,
     hasLiveTranscript: Boolean,
     talking: Boolean,
     permissionActive: Boolean,
@@ -1069,18 +1166,18 @@ private fun VoiceActivityBanner(
                 }
             }
             Text(
-                text = stateLabel(state),
+                text = if (state == AssistantState.LISTENING) captureLabel(captureStage) else stateLabel(state),
                 modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
                 style = MaterialTheme.typography.labelLarge,
                 color = colors.onPrimaryContainer,
             )
-            if (state == AssistantState.LISTENING && hasLiveTranscript) {
+            if (state == AssistantState.LISTENING && captureStage == CaptureStage.READY && hasLiveTranscript) {
                 TextButton(onClick = onFinishSpeaking, enabled = !permissionActive) {
-                    Text("Send now", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Send now", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
             TextButton(onClick = onTalk, enabled = !permissionActive) {
-                Text(if (talking) "Stop" else "Interrupt", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                Text(if (talking) "Stop" else "Interrupt", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
             }
         }
     }
@@ -1097,6 +1194,12 @@ private fun Conversation(
     onApproval: (Long, Boolean) -> Unit,
     modifier: Modifier,
     canCheckOnline: Boolean,
+    canRetry: Boolean,
+    onCommand: (String) -> Unit,
+    onDraft: (String) -> Unit,
+    regenerate: (suspend (String) -> String?)?,
+    onRetry: () -> Unit,
+    onVoiceSettings: () -> Unit,
     onLookup: (String) -> Unit,
 ) {
     val last = transcript.lastOrNull()
@@ -1132,7 +1235,21 @@ private fun Conversation(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        items(entries) { entry -> TranscriptBubble(entry, canCheckOnline, onLookup) }
+        items(entries) { entry ->
+            val issue = voiceIssue(entry)
+            if (issue == null) {
+                val question = if (canRetry && entry === last) alternativeQuestion(entries) else null
+                TranscriptBubble(
+                    entry, canCheckOnline, onLookup,
+                    onCommand = if (canRetry && entry === last) onCommand else null,
+                    onDraft = if (canRetry && entry.kind == TranscriptEntry.Kind.HEARD &&
+                        entry.text.length <= 400) onDraft else null,
+                    alternative = if (question != null && regenerate != null) {
+                        suspend { regenerate(question) }
+                    } else null,
+                )
+            } else VoiceIssueCard(issue, entry.text, canRetry && entry === last, onRetry, onVoiceSettings)
+        }
         if (liveTranscript.isNotBlank()) {
             item(key = "live-transcript") {
                 BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
@@ -1218,8 +1335,8 @@ private fun StreamingAssistantBubble(streamingText: String) {
                 if (streamingText.isNotBlank()) {
                     Text(
                         text = "$streamingText▍",
-                        style = MaterialTheme.typography.bodyMedium,
-                        lineHeight = 21.sp,
+                        style = MaterialTheme.typography.bodyLarge,
+                        lineHeight = 23.sp,
                         color = colors.onSurface,
                     )
                 }
@@ -1270,8 +1387,8 @@ private fun AssistantEmptyState(
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "Tap Talk or type what you need in your own words.",
-            style = MaterialTheme.typography.bodySmall,
+            text = "Tap the microphone to speak, or type a message.",
+            style = MaterialTheme.typography.bodyMedium,
             color = colors.onSurfaceVariant,
             textAlign = TextAlign.Center,
             modifier = Modifier.widthIn(max = 310.dp),
@@ -1322,7 +1439,7 @@ private fun ConfirmationCard(approval: ApprovalPrompt, onApproval: (Long, Boolea
                         text = "${(remaining + 999) / 1000}s",
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                         color = ink,
-                        fontSize = 11.sp,
+                        fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
                         fontFamily = PrototypeMono,
                     )
@@ -1356,7 +1473,14 @@ private fun ConfirmationCard(approval: ApprovalPrompt, onApproval: (Long, Boolea
 }
 
 @Composable
-private fun TranscriptBubble(entry: TranscriptEntry, canCheckOnline: Boolean, onLookup: (String) -> Unit) {
+private fun TranscriptBubble(
+    entry: TranscriptEntry,
+    canCheckOnline: Boolean,
+    onLookup: (String) -> Unit,
+    onCommand: ((String) -> Unit)?,
+    onDraft: ((String) -> Unit)?,
+    alternative: (suspend () -> String?)?,
+) {
     val isUser = entry.kind == TranscriptEntry.Kind.HEARD
     val colors = MaterialTheme.colorScheme
     BoxWithConstraints(
@@ -1371,44 +1495,55 @@ private fun TranscriptBubble(entry: TranscriptEntry, canCheckOnline: Boolean, on
                 bottomStart = 18.dp,
                 bottomEnd = 18.dp,
             ),
-            color = if (isUser) colors.primary else colors.surface,
+            color = if (isUser) colors.primaryContainer else colors.surface,
+            contentColor = if (isUser) colors.onPrimaryContainer else colors.onSurface,
             modifier = Modifier.widthIn(max = maxWidth * if (isUser) 0.82f else 0.92f),
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(start = 14.dp, end = 2.dp, bottom = if (isUser) 0.dp else 12.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                if (!isUser) OriginBadge(entry.origin)
-                if (!isUser && (entry.keyPoints.isNotEmpty() || entry.sources.isNotEmpty())) {
-                    ResultsPanel(entry.text, entry.keyPoints, entry.sources)
-                } else {
-                    Text(
-                        text = entry.text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        lineHeight = 21.sp,
-                        color = if (isUser) colors.onPrimary else colors.onSurface,
-                    )
-                }
-                if (canCheckOnline && entry.lookupSuggestion != null) {
-                    Surface(
-                        onClick = { onLookup(entry.lookupSuggestion) },
-                        shape = CircleShape,
-                        color = colors.primaryContainer,
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            AssistantGlyph(AssistantIcon.EXTERNAL_LINK, Modifier.size(12.dp), colors.onPrimaryContainer)
-                            Text(
-                                text = "Check online",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.onPrimaryContainer,
-                            )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f, fill = false).padding(vertical = 8.dp)) {
+                        when {
+                            isUser -> Text(entry.text, style = MaterialTheme.typography.bodyLarge)
+                            entry.panel != null -> PanelHeading(entry.panel)
+                            else -> OriginBadge(entry.origin)
                         }
                     }
+                    MessageActions(entry, onDraft, alternative)
+                }
+                if (isUser) return@Column
+                Column(Modifier.padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (entry.keyPoints.isNotEmpty() || entry.sources.isNotEmpty()) {
+                        ResultsPanel(entry.text, entry.keyPoints, entry.sources)
+                    } else if (entry.origin != AnswerOrigin.LOCAL) {
+                        FormattedAnswer(entry.text)
+                    } else {
+                        Text(entry.text, style = MaterialTheme.typography.bodyLarge)
+                    }
+                    if (entry.panel != null && onCommand != null) PanelActions(entry.panel, onCommand)
+                    if (canCheckOnline && entry.lookupSuggestion != null) {
+                        Surface(
+                            onClick = { onLookup(entry.lookupSuggestion) },
+                            shape = CircleShape,
+                            color = colors.primaryContainer,
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                AssistantGlyph(AssistantIcon.EXTERNAL_LINK, Modifier.size(12.dp), colors.onPrimaryContainer)
+                                Text(
+                                    text = "Check online",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.onPrimaryContainer,
+                                )
+                            }
+                        }
+                }
                 }
             }
         }
@@ -1420,8 +1555,8 @@ private fun OriginBadge(origin: AnswerOrigin) {
     val colors = MaterialTheme.colorScheme
     val dark = colors.background.red < 0.5f
     val (label, ink) = when (origin) {
-        AnswerOrigin.LOCAL -> "On-Device Action" to colors.secondary
-        AnswerOrigin.GEMMA -> "Gemma AI · Offline" to colors.onPrimaryContainer
+        AnswerOrigin.LOCAL -> "On device" to colors.secondary
+        AnswerOrigin.GEMMA -> "Gemma AI · On-device" to colors.onPrimaryContainer
         AnswerOrigin.WEB -> "Grounded Web" to if (dark) Color(0xFFFCD34D) else Color(0xFF92400E)
     }
     Surface(
@@ -1435,7 +1570,7 @@ private fun OriginBadge(origin: AnswerOrigin) {
             horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Box(Modifier.size(5.dp).background(ink, CircleShape))
-            Text(label, fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = ink)
+            Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = ink)
         }
     }
 }

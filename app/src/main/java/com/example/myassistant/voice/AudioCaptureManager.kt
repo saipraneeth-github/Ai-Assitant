@@ -1,5 +1,7 @@
 package com.example.myassistant.voice
 
+import com.example.myassistant.core.CaptureCue
+import com.example.myassistant.core.CaptureStage
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
@@ -15,6 +17,7 @@ import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.example.myassistant.BuildConfig
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 import kotlinx.coroutines.CancellationException
@@ -114,6 +117,41 @@ class AudioCaptureManager(private val context: Context) {
         requestAudioFocus: Boolean = true,
         useCommunicationSource: Boolean = true,
         bypassGate: Boolean = false,
+        applyFrameBoost: Boolean = true,
+        onFrame: suspend (PcmFrame) -> Boolean,
+    ) = captureFramesInternal(mode, frameSamples, requestAudioFocus, useCommunicationSource,
+        bypassGate, enableAgc = true, applyFrameBoost = applyFrameBoost, onFrame = onFrame)
+
+    internal data class CaptureDiagnosticMetadata(
+        val explicitAgcEnabled: Boolean,
+        val inputDeviceType: Int?,
+        val sampleRate: Int,
+    )
+
+    /** One-shot debug capture for instrumentation, before Jarvis's frame-by-frame boost. */
+    internal suspend fun capturePreBoostForDebug(
+        enableAgc: Boolean,
+        onMetadata: (CaptureDiagnosticMetadata) -> Unit,
+        onFrame: suspend (PcmFrame) -> Boolean,
+    ) {
+        check(BuildConfig.DEBUG)
+        captureFramesInternal(
+            "qa_gain_compare", DEFAULT_FRAME_SAMPLES, requestAudioFocus = true,
+            useCommunicationSource = false, bypassGate = false, enableAgc = enableAgc,
+            applyFrameBoost = false, onMetadata = onMetadata, onFrame = onFrame,
+        )
+    }
+
+    @SuppressLint("MissingPermission")
+    private suspend fun captureFramesInternal(
+        mode: String,
+        frameSamples: Int,
+        requestAudioFocus: Boolean,
+        useCommunicationSource: Boolean,
+        bypassGate: Boolean,
+        enableAgc: Boolean,
+        applyFrameBoost: Boolean,
+        onMetadata: ((CaptureDiagnosticMetadata) -> Unit)? = null,
         onFrame: suspend (PcmFrame) -> Boolean,
     ) = withContext(Dispatchers.IO) {
         if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
@@ -123,6 +161,7 @@ class AudioCaptureManager(private val context: Context) {
         }
 
         audioMutex.withLock {
+            coroutineContext[CaptureCue]?.update(CaptureStage.PREPARING)
             val minBufferBytes = AudioRecord.getMinBufferSize(
                 SAMPLE_RATE,
                 AudioFormat.CHANNEL_IN_MONO,
@@ -159,7 +198,7 @@ class AudioCaptureManager(private val context: Context) {
                         ?: throw IllegalStateException("Audio focus denied by system (mode=${audioManager.mode})")
                 }
                 val sessionId = recorder.audioSessionId
-                agc = attachAgc(sessionId)
+                if (enableAgc) agc = attachAgc(sessionId)
                 if (useCommunicationSource) {
                     aec = attachAec(sessionId)
                     ns = attachNs(sessionId)
@@ -179,6 +218,7 @@ class AudioCaptureManager(private val context: Context) {
 
                 val readBuffer = ShortArray(frameSamples)
                 var emptyReads = 0
+                var reportMetadata = onMetadata != null
                 while (true) {
                     currentCoroutineContext().ensureActive()
                     var filled = 0
@@ -206,17 +246,29 @@ class AudioCaptureManager(private val context: Context) {
                         filled += read
                     }
 
+                    if (reportMetadata) {
+                        reportMetadata = false
+                        onMetadata?.invoke(CaptureDiagnosticMetadata(
+                            explicitAgcEnabled = runCatching { agc?.enabled == true }.getOrDefault(false),
+                            inputDeviceType = recorder.routedDevice?.type,
+                            sampleRate = recorder.sampleRate,
+                        ))
+                    }
                     val gateOpen = bypassGate || audioGate.get()
-                    val frameCopy = if (gateOpen) boostLowLevelSpeech(readBuffer.copyOf()) else ShortArray(frameSamples)
+                    val frameCopy = if (gateOpen) {
+                        readBuffer.copyOf().also { if (applyFrameBoost) boostLowLevelSpeech(it) }
+                    } else ShortArray(frameSamples)
                     val rms = if (gateOpen) computeNormalizedRms(frameCopy) else 0f
                     _audioLevel.value = rms
 
+                    coroutineContext[CaptureCue]?.frame(frameCopy.size, !gateOpen)
                     val shouldContinue = onFrame(PcmFrame(frameCopy, rms, gated = !gateOpen))
                     if (!shouldContinue) break
                 }
             } catch (e: CancellationException) {
                 throw e
             } finally {
+                coroutineContext[CaptureCue]?.update(CaptureStage.PROCESSING)
                 _isCapturing.value = false
                 _audioLevel.value = 0f
                 aecAttached = false

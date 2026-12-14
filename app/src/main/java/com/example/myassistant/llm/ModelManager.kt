@@ -3,6 +3,7 @@ package com.example.myassistant.llm
 import android.content.ComponentCallbacks2
 import android.content.Context
 import com.example.myassistant.core.LlmEngine
+import com.example.myassistant.core.LlmException
 import java.io.File
 import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
@@ -58,6 +59,19 @@ class ModelManager(
     private var engineFile: File = modelFile(active)
     private var engine: LlmEngine = engineFactory(engineFile)
     private var busy = 0
+    private var visionReserved = false
+    private var unloadAfterWork = false
+
+    internal val textPerformance: TextPerformance?
+        get() = synchronized(lock) { (engine as? LiteRtLlmEngine)?.performance }
+
+    /** Never force a live conversation or a Private Lens reservation to stop. */
+    internal fun selectTextBackend(backend: TextBackend?): Boolean = synchronized(lock) {
+        val target = engine as? LiteRtLlmEngine ?: return@synchronized false
+        if (busy != 0 || target.isLoaded) return@synchronized false
+        target.selectBackend(backend)
+        true
+    }
     private var idleJob: Job? = null
 
     /** The ONLY LlmEngine the rest of the app uses. */
@@ -99,8 +113,10 @@ class ModelManager(
         scope.launch { idleTimeout.collect { synchronized(lock) { idleTimeoutMs = it; scheduleIdleUnload() } } }
         scope.launch {
             unlockRamRestriction.collect { unlocked ->
-                unlockRam = unlocked
-                if (unlocked) synchronized(lock) { idleJob?.cancel() }
+                synchronized(lock) {
+                    unlockRam = unlocked
+                    scheduleIdleUnload()
+                }
             }
         }
     }
@@ -131,12 +147,20 @@ class ModelManager(
      * Unloads the active engine (when idle) and awaits full native teardown so another
      * LiteRT-LM instance (such as Private Lens vision) can initialize safely without cache/RAM collision.
      */
-    suspend fun unloadAndAwait(): Boolean {
-        val target = synchronized(lock) {
-            if (busy != 0) return false
+    suspend fun unloadAndAwait(): Boolean = withVisionModel { true } ?: false
+
+    /**
+     * Hold the model slot across text teardown and the entire vision session. Reserving
+     * only teardown is insufficient: a text turn could load its model before vision
+     * initializes, leaving both native engines resident. Null means a session was busy.
+     */
+    internal suspend fun <T : Any> withVisionModel(block: suspend (File) -> T): T? {
+        val (target, selectedModel) = synchronized(lock) {
+            if (busy != 0) return null
+            visionReserved = true
             busy++
             idleJob?.cancel()
-            engine
+            engine to modelFile(active)
         }
         try {
             if (target is LiteRtLlmEngine) {
@@ -144,10 +168,12 @@ class ModelManager(
             } else {
                 target.unload()
             }
-            return true
+            return block(selectedModel)
         } finally {
             synchronized(lock) {
-                busy = (busy - 1).coerceAtLeast(0)
+                visionReserved = false
+                busy--
+                scheduleIdleUnload()
             }
         }
     }
@@ -189,12 +215,22 @@ class ModelManager(
     fun onTrimMemory(level: Int) {
         val critical = level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL ||
             level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE
-        if (critical || (!unlockRam && level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)) {
-            llm.unload()
+        synchronized(lock) {
+            if (critical || (!unlockRam && level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND)) {
+                if (busy == 0) {
+                    llm.unload()
+                } else if (critical && !visionReserved) {
+                    // Remember pressure even while a long turn has the engine pinned.
+                    unloadAfterWork = true
+                }
+            }
         }
     }
 
     private fun beginWork(): LlmEngine = synchronized(lock) {
+        if (visionReserved) {
+            throw LlmException("The local model is analyzing an image or PDF. Try again when it finishes.")
+        }
         idleJob?.cancel()
         if (busy == 0) {
             val selectedFile = modelFile(active)
@@ -210,7 +246,13 @@ class ModelManager(
 
     private fun finishWork() = synchronized(lock) {
         busy--
-        scheduleIdleUnload()
+        if (busy == 0 && unloadAfterWork) {
+            unloadAfterWork = false
+            idleJob?.cancel()
+            if (engine.isLoaded) engine.unload()
+        } else {
+            scheduleIdleUnload()
+        }
     }
 
     /** (Re)starts the idle-unload countdown. No-op while busy, unlocked, or when nothing is loaded. */

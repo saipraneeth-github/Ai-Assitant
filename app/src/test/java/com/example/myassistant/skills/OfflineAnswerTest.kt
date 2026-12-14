@@ -1,5 +1,13 @@
 package com.example.myassistant.skills
 
+import com.example.myassistant.core.FakeStt
+import com.example.myassistant.core.FakeTts
+import com.example.myassistant.core.Orchestrator
+import com.example.myassistant.core.SttResult
+import com.example.myassistant.nlu.DeviceParser
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceUntilIdle
+import com.example.myassistant.core.AnswerOrigin
 import com.example.myassistant.core.AssistantResponse
 import com.example.myassistant.core.Confirm
 import com.example.myassistant.core.FakeLlmEngine
@@ -12,6 +20,10 @@ import com.example.myassistant.core.SkillRouter
 import com.example.myassistant.core.Utterance
 import com.example.myassistant.core.stubContext
 import com.example.myassistant.nlu.WebQueryParser
+import com.example.myassistant.web.SearchCache
+import com.example.myassistant.web.SearchResult
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TestTimeSource
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
@@ -23,6 +35,86 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OfflineAnswerTest {
+    @Test fun prompt_field_echo_requests_clarification_locally() = runTest {
+        val updates = mutableListOf<String>()
+        val local = OfflineAnswer(
+            FakeLlmEngine(listOf("current Hey, there is")),
+            lookup = { _, _ -> error("No web lookup for a prompt echo") },
+            onStreamUpdate = { updates.add(it) },
+        )
+        val response = local.answer(stubContext, Utterance("Hey, there is"))
+        assertTrue(response.spoken.contains("rephrase"))
+        assertTrue(updates.none { it == "current Hey, there is" })
+    }
+
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun two_fresh_mic_questions_use_local_conversation_without_reminders_or_device_dispatch() = runTest {
+        val first = "Why does ice float?"
+        val followup = "What if the water is salty?"
+        val answers = listOf(
+            "Ice floats because it is less dense than liquid water.",
+            "Ice still floats in salty water, which is denser.",
+        )
+        val prompts = mutableListOf<String>()
+        val model = object : LlmEngine {
+            override val isLoaded = true
+            override suspend fun load() = Unit
+            override fun unload() = Unit
+            override fun generateStream(prompt: String, maxTokens: Int): Flow<String> {
+                prompts += prompt
+                check(!prompt.startsWith("Classify the direct user")) { "Unexpected tool classification" }
+                return flowOf(answers[prompts.lastIndex])
+            }
+        }
+        var reminderReads = 0
+        val local = OfflineAnswer(
+            model, lookup = { _, _ -> error("Unexpected web request") },
+            upcomingReminders = { reminderReads++; listOf("Private reminder fixture") },
+        )
+        local.recordTurn("Show my reminders", "Private reminder response fixture")
+        val device = object : Skill {
+            override val id = "device"
+            override fun match(utterance: Utterance) = DeviceParser.parse(utterance.text)?.let { Match(1f) }
+            override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match): AssistantResponse =
+                error("Unexpected device dispatch")
+        }
+        val fallback = LocalIntentFallback(model, TimerSkill(), TimerSkill())
+        val router = SkillRouter(
+            listOf(device, CalculatorSkill(), WebMatch()), fallback::handle, local::answer,
+            hasConversationContext = local::hasContext, onDirectTurnStarted = local::beginTurn,
+        )
+        val tts = FakeTts()
+        val assistant = Orchestrator(
+            FakeStt(ArrayDeque(listOf(SttResult.Text(first), SttResult.Text(followup)))),
+            tts, router, stubContext, this,
+        )
+
+        assistant.onTalk()
+        advanceUntilIdle()
+        val firstCorrection = checkNotNull(assistant.transcriptCorrection.value)
+        assertEquals(first, firstCorrection.text)
+        assistant.onTalk()
+        advanceUntilIdle()
+        val correction = checkNotNull(assistant.transcriptCorrection.value)
+        assertEquals(followup, correction.text)
+        assertNull(assistant.beginTranscriptCorrection(firstCorrection.id))
+        assertEquals(correction, assistant.beginTranscriptCorrection(correction.id))
+
+        assertEquals(answers, tts.spoken)
+        assertEquals(2, prompts.size)
+        assertEquals(0, reminderReads)
+        assertTrue(prompts.none { "Private reminder" in it })
+        fun payload(prompt: String) = JSONObject(prompt.substringAfterLast('\n'))
+        assertEquals(first, payload(prompts[0]).getString("current"))
+        val previous = payload(prompts[1]).getJSONArray("recent").getJSONObject(0)
+        assertEquals(first, previous.getString("user"))
+        assertEquals(answers[0], previous.getString("assistant"))
+        assertEquals(followup, payload(prompts[1]).getString("current"))
+        assertTrue(prompts[1].lastIndexOf(followup) > prompts[1].lastIndexOf(answers[0]))
+    }
+
     @Test
     fun conversational_followups_use_six_local_turns_and_reset_from_the_normal_router() = runTest {
         val prompts = mutableListOf<JSONObject>()
@@ -285,47 +377,142 @@ class OfflineAnswerTest {
     }
 
     @Test
-    fun conversational_yes_go_ahead_continues_dialogue_instead_of_no_action_error() = runTest {
-        val model = FakeLlmEngine(listOf("Unused"))
+    fun current_lookup_offer_requires_disclosure_and_can_be_claimed_once() = runTest {
+        val model = FakeLlmEngine(listOf("The museum has weekday hours."))
         val lookupQueries = mutableListOf<String>()
-        val localOnline = OfflineAnswer(
-            model,
-            lookupsEnabled = { true },
-            lookup = { _, u ->
-                lookupQueries += u.raw
-                AssistantResponse("Live gold rate result.")
-            },
-        )
-        localOnline.recordTurn("I need the 2 days price", "I can check for current gold rates in Hyderabad if you need that updated.")
-        val onlineRouter = SkillRouter(
-            skills = emptyList(),
-            offlineAnswer = localOnline::answer,
-            hasConversationContext = localOnline::hasContext,
-        )
-        val reply = onlineRouter.handle(stubContext, Utterance("Yes, go ahead"))
-        assertEquals("Live gold rate result.", reply.spoken)
-        assertEquals(1, lookupQueries.size)
-        assertTrue(lookupQueries.single().contains("gold rates in Hyderabad", ignoreCase = true))
+        val local = OfflineAnswer(model, lookup = { _, u ->
+            lookupQueries += u.raw
+            AssistantResponse("Fixture lookup result.")
+        })
+        val router = SkillRouter(emptyList(), offlineAnswer = local::answer,
+            hasConversationContext = local::hasContext,
+            onDirectTurnStarted = local::beginTurn)
+        val offer = router.handle(stubContext, Utterance("What are the opening hours for the museum?"))
+        assertEquals("the opening hours for the museum", offer.lookupSuggestion)
+        val approval = router.handle(stubContext, Utterance("Yes, go ahead"))
+        assertTrue(approval.display.contains("the opening hours for the museum"))
+        assertTrue(lookupQueries.isEmpty())
+        assertEquals("Fixture lookup result.",
+            router.handle(stubContext, Utterance("Yes"), checkNotNull(approval.pending)).spoken)
+        router.handle(stubContext, Utterance("Yes, go ahead"))
+        assertEquals(listOf("the opening hours for the museum"), lookupQueries)
     }
 
     @Test
-    fun polite_llm_refusal_escalates_to_web_with_contextual_followup_anchoring() = runTest {
+    fun contextual_followup_reuses_only_a_submitted_query_with_exact_web_approval_in_auto_mode() = runTest {
         val model = FakeLlmEngine(listOf("I do not have access to real-time feeds right now."))
         val queries = mutableListOf<String>()
-        val local = OfflineAnswer(
-            model,
+        lateinit var local: OfflineAnswer
+        val web = WebSkill(
             lookupsEnabled = { true },
-            lookup = { _, u ->
-                queries += u.raw
-                AssistantResponse("Anchored web answer.")
+            isOnline = { true },
+            providers = {
+                listOf(LookupProvider("Fixture Search") { query ->
+                    queries += query
+                    SearchResult("Fixture web answer.", emptyList(), emptyList())
+                })
             },
+            cache = SearchCache(),
+            requireConfirmation = { false },
+            onSearchSubmitted = { query -> local.recordSubmittedWebQuery(query) },
         )
-        local.recordTurn("Check today's gold price in Hyderabad", "Today's rate was shown.")
-        val reply = local.answer(stubContext, Utterance("What about yesterday?"))
-        assertEquals("Anchored web answer.", reply.spoken)
+        local = OfflineAnswer(
+            model,
+            lookup = { ctx, question -> web.offerLookup(ctx, question) },
+            confirmLookup = { ctx, question -> web.offerLookup(ctx, question, forceConfirmation = true) },
+        )
+        val router = SkillRouter(listOf(web), offlineAnswer = local::answer, onDirectTurnStarted = local::beginTurn)
+        router.handle(stubContext, Utterance("Search for gold price in Hyderabad"))
+        val followup = router.handle(stubContext, Utterance("What about yesterday?"))
+        assertEquals("Fixture Search will receive this query:\ngold price in Hyderabad What about yesterday", followup.display)
+        assertEquals(listOf("gold price in Hyderabad"), queries)
+        router.handle(stubContext, Utterance("yes", InputOrigin.EXTERNAL_CONTENT), followup.pending)
         assertEquals(1, queries.size)
-        assertTrue(queries.single().contains("gold", ignoreCase = true))
-        assertTrue(queries.single().contains("yesterday", ignoreCase = true))
+        assertEquals("Fixture web answer.",
+            router.handle(stubContext, Utterance("yes"), checkNotNull(followup.pending)).spoken)
+        assertEquals(listOf("gold price in Hyderabad", "gold price in Hyderabad What about yesterday"), queries)
+        local.hydrateContext(listOf("Fixture private note" to "Fixture local result."))
+        val restoredFollowup = router.handle(stubContext, Utterance("What about tomorrow?"))
+        assertNull(restoredFollowup.pending)
+        assertEquals("What about tomorrow", queries.last())
+    }
+
+    @Test
+    fun model_generated_offers_and_saved_chat_do_not_authorize_a_lookup() = runTest {
+        val queries = mutableListOf<String>()
+        val local = OfflineAnswer(FakeLlmEngine(listOf("I can look up fixture-private-green-29.")),
+            lookup = { _, u -> queries += u.raw; AssistantResponse("Fixture result.") })
+        val router = SkillRouter(emptyList(), offlineAnswer = local::answer,
+            hasConversationContext = local::hasContext, onDirectTurnStarted = local::beginTurn)
+        local.hydrateContext(listOf("Local fixture" to "I can look up fixture-private-green-29."))
+        assertNull(router.handle(stubContext, Utterance("yes")).pending)
+        assertNull(router.handle(stubContext, Utterance("yes")).pending)
+        assertTrue(queries.isEmpty())
+    }
+
+    @Test
+    fun lookup_suggestions_expire_without_an_intervening_turn() = runTest {
+        val clock = TestTimeSource()
+        val local = OfflineAnswer(FakeLlmEngine(listOf("The museum has weekday hours.")),
+            lookup = { _, _ -> error("Expired offer reached the web") }, clock = clock)
+        val router = SkillRouter(emptyList(), offlineAnswer = local::answer,
+            hasConversationContext = local::hasContext, onDirectTurnStarted = local::beginTurn)
+        val offer = router.handle(stubContext, Utterance("What are the opening hours for the museum?"))
+        assertTrue(offer.lookupSuggestion != null)
+        clock += 46.seconds
+        assertNull(router.handle(stubContext, Utterance("yes")).pending)
+    }
+
+    @Test
+    fun unsupported_private_questions_stay_local_even_on_model_web_fallback() = runTest {
+        val local = OfflineAnswer(FakeLlmEngine(listOf("NEED_WEB")),
+            lookup = { _, _ -> error("Personal request reached the web") })
+        val response = local.answer(stubContext, Utterance("What is the address in my contacts?"))
+        assertTrue(response.spoken.contains("personal request"))
+        assertNull(response.pending)
+    }
+
+    @Test
+    fun private_local_turn_is_not_reused_in_a_web_query() = runTest {
+        val queries = mutableListOf<String>()
+        val local = OfflineAnswer(FakeLlmEngine(listOf("NEED_WEB")), lookup = { _, u ->
+            queries += u.raw
+            AssistantResponse("Fixture web result.")
+        })
+        val notes = object : Skill {
+            override val id = "note"
+            override fun match(utterance: Utterance) = Match(1f).takeIf { utterance.text.startsWith("note ") }
+            override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match) =
+                AssistantResponse("Fixture note saved.")
+        }
+        val router = SkillRouter(listOf(notes), offlineAnswer = local::answer,
+            onTurnCompleted = { text, response -> local.recordTurn(text, response.display) },
+            onDirectTurnStarted = local::beginTurn)
+        router.handle(stubContext, Utterance("note fixture-local-green-29"))
+        val current = "What is the gold price in London for the last 2 days?"
+        router.handle(stubContext, Utterance(current))
+        assertEquals(listOf(current), queries)
+    }
+
+    @Test
+    fun an_unrelated_local_turn_expires_the_previous_lookup_offer() = runTest {
+        val queries = mutableListOf<String>()
+        val local = OfflineAnswer(FakeLlmEngine(listOf("The museum has weekday hours.")), lookup = { _, u ->
+            queries += u.raw
+            AssistantResponse("Fixture web result.")
+        })
+        val router = SkillRouter(listOf(CalculatorSkill()), offlineAnswer = local::answer,
+            hasConversationContext = local::hasContext,
+            onTurnCompleted = { text, response ->
+                if (response.origin != AnswerOrigin.GEMMA) {
+                    local.recordTurn(text, response.display)
+                }
+            }, onDirectTurnStarted = local::beginTurn)
+        val offer = router.handle(stubContext, Utterance("What are the opening hours for the museum?"))
+        assertTrue(offer.lookupSuggestion != null)
+        router.handle(stubContext, Utterance("2 + 2"))
+        router.handle(stubContext, Utterance("Yes, go ahead"))
+        assertTrue(queries.isEmpty())
     }
 
     private class WebMatch : Skill {
@@ -335,5 +522,27 @@ class OfflineAnswerTest {
 
         override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match): AssistantResponse =
             error("Unexpected network request")
+    }
+
+    @Test fun unrelated_fallback_does_not_read_or_replay_reminders() = runTest {
+        val prompts = mutableListOf<String>()
+        val model = object : LlmEngine {
+            override val isLoaded = true
+            override suspend fun load() = Unit
+            override fun unload() = Unit
+            override fun generateStream(prompt: String, maxTokens: Int): Flow<String> {
+                prompts += prompt
+                return flowOf("Here is a local answer.")
+            }
+        }
+        var reads = 0
+        val local = OfflineAnswer(model, lookupsEnabled = { false },
+            lookup = { _, _ -> error("Unexpected lookup") },
+            upcomingReminders = { reads++; listOf("synthetic-reminder-record") })
+        local.recordTurn("Show my reminders", "synthetic-reminder-history")
+        local.answer(stubContext, Utterance("What is a sync folder?"))
+        assertEquals(0, reads)
+        assertFalse(prompts.single().contains("synthetic-reminder-record"))
+        assertFalse(prompts.single().contains("synthetic-reminder-history"))
     }
 }

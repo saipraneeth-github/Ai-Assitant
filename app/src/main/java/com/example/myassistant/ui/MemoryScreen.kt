@@ -53,7 +53,7 @@ import androidx.compose.ui.unit.sp
 /**
  * Local saved-memory manager (T-083): view, add, edit, individually delete, and a confirmed
  * "Clear all". Everything stays in app-private `files/memory.md`; nothing is synced or logged.
- * Entries are shown newest-first but edits/deletes use the stable file-order [MemoryEntry.index].
+ * Entries are shown newest-first but edits/deletes verify the displayed fact before changing it.
  */
 @Composable
 internal fun MemoryScreen(viewModel: AssistantViewModel, onClose: () -> Unit) {
@@ -301,7 +301,7 @@ internal fun MemoryScreen(viewModel: AssistantViewModel, onClose: () -> Unit) {
             confirmButton = {
                 TextButton(
                     enabled = draft.isNotBlank(),
-                    onClick = { viewModel.editMemory(entry.index, draft); editing = null },
+                    onClick = { viewModel.editMemory(entry, draft); editing = null },
                 ) { Text("Save") }
             },
             dismissButton = { TextButton(onClick = { editing = null }) { Text("Cancel") } },
@@ -315,7 +315,7 @@ internal fun MemoryScreen(viewModel: AssistantViewModel, onClose: () -> Unit) {
             text = { Text(entry.text) },
             confirmButton = {
                 TextButton(
-                    onClick = { viewModel.deleteMemory(entry.index); deleting = null },
+                    onClick = { viewModel.deleteMemory(entry); deleting = null },
                     colors = ButtonDefaults.textButtonColors(contentColor = colors.error),
                 ) { Text("Delete") }
             },

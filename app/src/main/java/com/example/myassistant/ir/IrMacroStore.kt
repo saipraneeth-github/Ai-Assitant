@@ -36,18 +36,24 @@ class IrMacroStore(private val rootDir: File) {
 
     suspend fun save(macro: IrMacro): IrMacro = withContext(Dispatchers.IO) {
         require(macro.steps.isNotEmpty()) { "Macro must contain at least one IR step." }
-        val safeId = sanitizeId(macro.id.ifBlank { macro.name })
-        val normalized = macro.copy(id = safeId, name = macro.name.trim().ifEmpty { safeId }.take(60))
+        val name = macro.name.trim().ifEmpty { macro.id }.take(60)
+        require(name.isNotEmpty())
         mutex.withLock {
-            val current = readAllLocked().filterNot { it.id == safeId }.toMutableList()
+            val all = readAllLocked()
+            val existing = if (macro.id.isEmpty()) all.firstOrNull { it.name.equals(name, true) }
+                else all.firstOrNull { it.id == macro.id }
+            val base = sanitizeId(macro.id.ifBlank { name })
+            val safeId = existing?.id ?: if (all.none { it.id == base }) base else java.util.UUID.randomUUID().toString()
+            val normalized = macro.copy(id = safeId, name = name)
+            val current = all.filterNot { it.id == safeId }.toMutableList()
             current.add(0, normalized)
             writeAllLocked(current.take(MAX_MACROS))
+            normalized
         }
-        normalized
     }
 
     suspend fun delete(id: String): Boolean = withContext(Dispatchers.IO) {
-        val safeId = sanitizeId(id)
+        val safeId = id
         mutex.withLock {
             val current = readAllLocked()
             val updated = current.filterNot { it.id == safeId }
@@ -62,7 +68,7 @@ class IrMacroStore(private val rootDir: File) {
         if (needle.isEmpty()) return null
         val all = list()
         return all.firstOrNull { it.name.equals(needle, ignoreCase = true) }
-            ?: all.firstOrNull { needle.contains(it.name.lowercase()) || it.name.lowercase().contains(needle) }
+            ?: all.singleOrNull { needle.contains(it.name.lowercase()) || it.name.lowercase().contains(needle) }
     }
 
     private fun readAllLocked(): List<IrMacro> {

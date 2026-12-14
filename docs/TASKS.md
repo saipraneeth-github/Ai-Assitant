@@ -10,6 +10,60 @@ Rule: do tasks in ID order within a phase. A task needs its `Deps` done.
 
 ## Reliability overhaul
 
+### SA-03 Preview chat and real microphone checks
+
+- [x] Compact message controls, retire stale voice recovery cards from the visible timeline, use the Preview default name and handle exact current-field echoes locally.
+- [x] Test normal and quieter synthetic speech through the physical microphone with dispatch disabled. Normal speech matched twice. Reduced levels timed out twice.
+- [x] Verify compact chat controls, draft editing and removal of resolved microphone warnings on the iQOO. Check search, deletion of a scratch chat, and Project B-only retrieval.
+- [ ] Investigate low-level speech onset without automatically recording a second turn or accepting background noise.
+
+### SA-02 Round two Preview integration
+
+- [x] Apply voice v2, memory v3 and the UI-only dashboard together. Keep the optional engine telemetry patch out of this batch.
+- [x] Verify the combined Debug build, JVM regression suite and lint. All 848 tests passed. Lint passed after fixing the dashboard state read.
+- [x] On the iQOO Preview, verify synthetic speech, encrypted scratch storage, denied mic recovery, duplicate feedback, Chats first and Saved facts last, and Engine at 130% font size.
+- [ ] Check mixed-language speech and no silent rerecord after real capture. Investigate the interrupted automated CPU-to-GPU run. See SA-03 for quiet speech and Project B-only retrieval.
+
+### SA-01 follow-up: Preview backend preference
+
+- [x] Add Preview-only opt-in persistence, separate selected/active status, and a startup failure guard. Windows Preview build, lint and JVM coverage passed.
+- [x] On the iQOO, verify actual GPU after an opted-in Preview restart and CPU selection after an opted-out restart. Restored Remember off.
+
+
+### [x] T-091 Record TensorFold architecture lessons
+
+- [x] Map the upstream and Android branch findings to Jarvis, with [sources, checks and a proposed iQOO experiment](tensorfold-architecture-notes.md).
+
+### [x] T-090 Voice readiness, contextual reminders and Today
+
+- [x] Show capture readiness on Talk and Live Voice, and check Telugu command onsets before accepting a result.
+- [x] Confirm ordinal reminder edits against the original occurrence and current tool setting.
+- [x] Add a local Today summary and typed result cards, and reuse the committed encrypted chat snapshot.
+- [x] Verify the main project and isolated preview. See [checks and limitations](android-today-and-followups.md).
+
+### [x] T-089 Reminder safeguards and Assistant navigation
+
+Owner-requested follow-up to the app review. Keep T-088e open for speech and release work.
+
+- [x] Scope bulk deletion by day or status, protect changed rows and confirm Memory deletions.
+- [x] Record trigger time and notification requests, migrate existing data and answer immediate time questions.
+- [x] Preserve multilingual routines and macros, reject ambiguous macro matches and count commands sent.
+- [x] Simplify Assistant controls, add Tools, open Memory on Chats with Saved facts last and provide recovery actions for speech errors.
+- [x] Verify the isolated phone build, debug tests and lint. See [phone checks](android-reminder-ui-checks.md).
+
+### [~] T-088e Reported routing fixes and production verification
+
+- [x] Reproduce and repair historical-price follow-ups, contact lookup, settings status, weather, and scoped privacy/authorization failures with synthetic fixtures.
+- [x] Build and update Debug in place. Record per-suite handset results and direct Settings, navigation, microphone, and share checks.
+- [x] Verify the saved Show Quick actions toggle on the phone (off, on, Talk still available).
+- [x] Verify a reply appears once after closing and reopening Assistant during generation on iQOO; unit-test cancellation on a deliberate chat switch.
+- [x] Reproduce the working English setup in a [private debug install](private-english-setup.md). Verify startup, restart, saved pipeline and synthetic English routing. Owner confirmed live Talk on Jarvis Preview.
+- [x] Recheck pending-approval transcript editing and the forced Whisper Tiny fallback on two fresh synthetic commands. Verify three local Gemma routing cases in the foreground.
+- [x] Bound [voice retries](voice-recovery.md), clear decoded interruption audio and test simulated permission recovery. Record CPU, GPU and background timing in [benchmarks](benchmarks.md).
+- [x] Check installed Preview identity, signature and source handoff readiness. Record [release blockers](android-production-verification.md).
+- [ ] Compare the historical Tiny miss with live short, quiet and mixed-language speech. Finish representative peripheral and permission recovery checks.
+- [ ] Verify a signed production-equivalent clean install and supported upgrade on a disposable profile; verify the actual delivery track and SMS policy if Google Play is chosen.
+
 ### [x] T-088d App-wide Android UI refresh
 
 - [x] Unify main navigation, page headers, and the light and dark palettes.
@@ -123,6 +177,10 @@ Accept: "set a timer for 5 minutes" and "timer for 1 hour 30 minutes" start the 
 Deps: T-020 · Files: nlu/TimeParser.kt, skills/AlarmSkill.kt
 Do: parse "6:30", "6 30 pm", "7 am", "half past six", "tomorrow at 7". Use `AlarmClock.ACTION_SET_ALARM` with EXTRA_HOUR/MINUTES/MESSAGE/SKIP_UI.
 Accept: unit tests for 12 time phrases; "wake me at 6:30 am" creates an alarm.
+
+### [x] T-021a Alarm day-scope guard
+
+PC build and fake-Clock routing tests passed. Dated or repeating commands do not hand off an undated alarm; report no alarm and suggest requesting a dated reminder separately. Protect the day from model rewrites. All four guarded alarm cases passed on the iQOO with a fake Clock adapter; no real alarms were set.
 
 ### [x] T-022 Room setup
 Deps: T-001 · Files: data/AppDatabase.kt, data/{NoteEntity,ListItemEntity,ReminderEntity}.kt, DAOs
@@ -324,6 +382,8 @@ city, offline voice controls, and model idle-unload timing. Internet lookups rem
 from the app header. Deferred phone check: save a home city and idle timeout, restart, then
 verify the saved values and a weather approval for the saved city.
 ### [ ] T-061 [HUMAN] Benchmarks + 1-hour battery/RAM session · Accept: docs/benchmarks.md complete.
+
+- [ ] Run the [iQOO baseline](tensorfold-architecture-notes.md#first-experiment-on-the-iqoo) for cold and warm Gemma turns, long-chat recall, cancellation and background recovery before changing the runtime.
 ### [~] T-062 README + NOTICE · Accept: README setup (keys, models, build); NOTICE lists every third-party library and license.
 
 Agent G: README refreshed (Waves 1-3 features, keys, adb-push model, build/test/lint, privacy); NOTICE
@@ -491,6 +551,18 @@ and keyword retrieval before adding embeddings, local document retrieval, or con
 summaries. Use opt-in calendar and notification access for summaries, digests, conflicts, and
 morning briefings. Treat external content as data. Gate replies behind review. Add routines,
 habit reminders, and context triggers with explicit settings for scheduling and location.
+
+### [~] T-083a Custom routine previews
+
+Show exact ordered commands and require approval before starting a saved routine. Preserve the existing checks for individual steps.
+
+### [~] T-083b Resumable custom routines
+
+Store encrypted progress, require fresh approval to resume, and stop on uncertain operations instead of replaying them.
+
+### [~] T-084a Read-only Research
+
+Approve the exact query and provider before any send. Return public, indexed GitHub/Reddit sources without opening them or taking actions. See [acceptance checks](android-preview-resume-research.md). Desktop build, 743 JVM tests and lint passed for the three slices; iQOO (including process restart) and live Research acceptance remain open.
 
 ### [~] T-084 Multimodal workflows and optional integrations
 

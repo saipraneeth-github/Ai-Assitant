@@ -52,7 +52,9 @@ class TestReminderDao : ReminderDao {
         rows.filter { it.triggerAt in start until end }.sortedBy { it.triggerAt }
     override suspend fun byId(id: Long): ReminderEntity? = rows.firstOrNull { it.id == id }
     override fun observeById(id: Long): kotlinx.coroutines.flow.Flow<ReminderEntity?> = error("Unexpected observation")
-    override suspend fun claimDelivery(id: Long, triggerAt: Long): Int = error("Unexpected delivery")
+    override suspend fun claimDelivery(id: Long, triggerAt: Long, now: Long): Int = error("Unexpected delivery")
+    override suspend fun recordNotification(id: Long, attempt: Long, sent: Boolean): Int = error("Unexpected delivery")
+    override suspend fun movePending(id: Long, oldTime: Long, title: String, newTime: Long): Int = error("Unexpected move")
     override suspend fun postpone(id: Long, oldTime: Long, newTime: Long): Int = error("Unexpected postpone")
     override suspend fun close(id: Long, triggerAt: Long): Int = error("Unexpected close")
     override suspend fun markFired(id: Long): Int {
@@ -66,6 +68,8 @@ class TestReminderDao : ReminderDao {
         rows.removeAll { it.id == id }
         return before - rows.size
     }
+    override suspend fun deleteUnchanged(id: Long, time: Long, fired: Boolean, title: String): Int =
+        if (byId(id)?.let { it.triggerAt == time && it.fired == fired && it.text == title } == true) delete(id) else 0
     override suspend fun deleteAll(): Int {
         val before = rows.size
         rows.clear()

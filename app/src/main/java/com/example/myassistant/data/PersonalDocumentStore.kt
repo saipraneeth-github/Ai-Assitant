@@ -1,6 +1,8 @@
 package com.example.myassistant.data
 
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -8,6 +10,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONException
 
 /**
  * One user-ingested document or Private Lens capture stored in the local Second Brain.
@@ -25,7 +28,11 @@ data class PersonalDocument(
  * App-private, AES-256-GCM encrypted store (`files/personal_documents.json`) for documents,
  * PDFs, and Private Lens captures indexed into the on-device Second Brain RAG.
  */
-class PersonalDocumentStore(private val baseDir: File) {
+class PersonalDocumentStore internal constructor(
+    private val baseDir: File,
+    private val crypto: LocalFileCipher,
+) {
+    constructor(baseDir: File) : this(baseDir, LocalFileCrypto.cipher)
 
     private val mutex = Mutex()
     private val file: File get() = File(baseDir, FILE_NAME)
@@ -73,14 +80,19 @@ class PersonalDocumentStore(private val baseDir: File) {
 
     suspend fun clear() = mutex.withLock {
         withContext(Dispatchers.IO) {
-            if (file.exists()) file.delete()
+            Files.deleteIfExists(file.toPath())
+            Unit
         }
     }
 
     private fun readLocked(): List<PersonalDocument> {
-        if (!file.isFile) return emptyList()
+        val bytes = try {
+            Files.readAllBytes(file.toPath())
+        } catch (_: NoSuchFileException) {
+            return emptyList()
+        }
+        val raw = crypto.decryptFromBytes(bytes)
         return try {
-            val raw = LocalFileCrypto.decryptFromBytes(file.readBytes())
             if (raw.isBlank()) return emptyList()
             val array = JSONArray(raw)
             buildList(array.length()) {
@@ -102,17 +114,15 @@ class PersonalDocumentStore(private val baseDir: File) {
                     )
                 }
             }
-        } catch (_: Exception) {
+        } catch (_: JSONException) {
             quarantineCorruptFile()
             emptyList()
         }
     }
 
     private fun quarantineCorruptFile() {
-        runCatching {
-            val backup = File(baseDir, "$FILE_NAME.corrupt.${System.currentTimeMillis()}")
-            LocalFileCrypto.atomicMoveWithFallback(file.toPath(), backup.toPath())
-        }
+        val backup = File(baseDir, "$FILE_NAME.corrupt.${UUID.randomUUID()}")
+        LocalFileCrypto.atomicMoveWithFallback(file.toPath(), backup.toPath())
     }
 
     private fun writeLocked(docs: List<PersonalDocument>) {
@@ -131,7 +141,7 @@ class PersonalDocumentStore(private val baseDir: File) {
         }
         val tmp = File(baseDir, "$FILE_NAME.tmp")
         try {
-            tmp.writeBytes(LocalFileCrypto.encryptToBytes(array.toString()))
+            tmp.writeBytes(crypto.encryptToBytes(array.toString()))
             LocalFileCrypto.atomicMoveWithFallback(tmp.toPath(), file.toPath())
         } finally {
             if (tmp.exists()) tmp.delete()

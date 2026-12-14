@@ -1,5 +1,7 @@
 package com.example.myassistant.core
 
+import java.util.concurrent.atomic.AtomicBoolean
+
 object YesNo {
     private val yes = setOf(
         "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "go ahead",
@@ -21,16 +23,29 @@ class Confirm private constructor(
     private val onYes: suspend () -> AssistantResponse,
     private val onNo: AssistantResponse,
     private val allowClarification: Boolean,
+    private val routineReplyUsed: AtomicBoolean? = null,
+    private val onRoutineStop: (suspend (AssistantResponse) -> AssistantResponse)? = null,
 ) : PendingAction {
     constructor(
         onYes: suspend () -> AssistantResponse,
         onNo: AssistantResponse = AssistantResponse(Spoken.CANCELLED),
     ) : this(onYes, onNo, true)
 
-    override suspend fun onReply(reply: Utterance): AssistantResponse = when {
-        YesNo.isYes(reply.text) -> onYes()
-        YesNo.isNo(reply.text) || !allowClarification -> onNo
-        else -> AssistantResponse("Please say yes to confirm or no to cancel.",
-            pending = Confirm(onYes, onNo, false))
+    /** Preserves the prompt type, cancellation response and single clarification retry. */
+    internal fun guardExecution(run: suspend (suspend () -> AssistantResponse) -> AssistantResponse): Confirm =
+        Confirm({ run(onYes) }, onNo, allowClarification, routineReplyUsed, onRoutineStop)
+
+    /** Preserve the approval UI and deadline while consuming each routine decision just once. */
+    internal fun forRoutineStep(stopped: suspend (AssistantResponse) -> AssistantResponse): Confirm =
+        Confirm(onYes, onNo, allowClarification, AtomicBoolean(), stopped)
+
+    override suspend fun onReply(reply: Utterance): AssistantResponse {
+        if (routineReplyUsed?.getAndSet(true) == true) return AssistantResponse("That step is no longer waiting.")
+        return when {
+            YesNo.isYes(reply.text) -> onYes()
+            YesNo.isNo(reply.text) || !allowClarification -> onRoutineStop?.invoke(onNo) ?: onNo
+            else -> AssistantResponse("Please say yes to confirm or no to cancel.",
+                pending = Confirm(onYes, onNo, false, routineReplyUsed?.let { AtomicBoolean() }, onRoutineStop))
+        }
     }
 }
