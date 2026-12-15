@@ -7,6 +7,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PrivateLensEngineTest {
+    @Test fun document_coverage_is_visible_when_text_is_missing_from_prompt() {
+        val full = "x".repeat(3599) + "!"
+        assertEquals("answer", PrivateLensEngine.documentAnswer("answer", full))
+        val longer = full + " late marker"
+        val prompt = PrivateLensEngine.buildDocumentPrompt("sample.txt", longer, "Find marker")
+        assertTrue(prompt.contains(full))
+        assertFalse(prompt.contains("late marker"))
+        assertTrue(PrivateLensEngine.documentAnswer("answer", longer).startsWith("Partial answer: only the first 3600"))
+    }
+
 
     @Test
     fun `scaleDimensions preserves aspect ratio within maxEdge`() {

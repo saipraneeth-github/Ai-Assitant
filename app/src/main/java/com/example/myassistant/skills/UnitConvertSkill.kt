@@ -19,7 +19,7 @@ internal class UnitConvertSkill : Skill {
     override fun match(utterance: Utterance): Match? {
         val text = utterance.raw.trim().trimEnd('?', '!').trimEnd().lowercase(Locale.ROOT)
         val explicit = if (text.startsWith("convert ")) Match(0.9f) else null
-        val m = pattern.matchEntire(text) ?: return explicit
+        val m = pattern.matchEntire(normalizeGroupedNumbers(text) ?: return explicit) ?: return explicit
         val value = m.groupValues[1].replace('−', '-').toDoubleOrNull()?.takeIf(Double::isFinite)
             ?: return Match(0.9f)
         val from = canonicalUnit(m.groupValues[2]) ?: return explicit

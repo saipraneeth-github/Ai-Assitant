@@ -36,6 +36,8 @@ data class AssistantResponse(
     val lookupSuggestion: String? = null,
     val origin: AnswerOrigin = AnswerOrigin.LOCAL,
     val panel: ResponsePanel? = null,
+    /** Only attached to this live response after a successful action-log insert. Never persisted in chat. */
+    val undoActionId: Long? = null,
 )
 
 interface PendingAction {

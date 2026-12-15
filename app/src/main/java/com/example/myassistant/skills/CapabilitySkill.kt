@@ -26,6 +26,10 @@ import com.example.myassistant.core.Utterance
 class CapabilitySkill internal constructor(
     private val resolveContact: suspend (String) -> List<ScoredContact>,
     private val canReadContacts: (SkillContext) -> Boolean,
+    private val calendarReadGranted: (SkillContext) -> Boolean = {
+        ContextCompat.checkSelfPermission(it.appContext, Manifest.permission.READ_CALENDAR) ==
+            PackageManager.PERMISSION_GRANTED
+    },
 ) : Skill {
     constructor(contactResolver: ContactResolver) : this(
         resolveContact = { name -> withContext(Dispatchers.IO) { contactResolver.resolve(name) } },
@@ -40,6 +44,7 @@ class CapabilitySkill internal constructor(
         if (utterance.origin != InputOrigin.DIRECT_USER) return null
         val t = politePrefix.replaceFirst(utterance.text, "").removeSuffix(" please").trim()
         return when {
+            calendarAccessQuery.matches(t) -> Match(1.0f, mapOf("kind" to "calendar_access"))
             contactsAccessQuery.matches(t) -> Match(1.0f, mapOf("kind" to "contacts_access"))
             permissionsQuery.containsMatchIn(t) -> Match(1.0f, mapOf("kind" to "permissions"))
             bluetoothQuery.containsMatchIn(t) -> Match(0.95f, mapOf("kind" to "bluetooth"))
@@ -53,6 +58,14 @@ class CapabilitySkill internal constructor(
             return AssistantResponse("I can only look up contacts from your own requests.", origin = AnswerOrigin.LOCAL)
         }
         val kind = match.slots.getValue("kind")
+        if (kind == "calendar_access") {
+            // Report permission only. Do not open a calendar, request a grant or assume any account is synced.
+            return if (calendarReadGranted(ctx)) {
+                AssistantResponse("Android has granted calendar read access. You can ask what's on your calendar today.")
+            } else {
+                AssistantResponse("I don't have calendar read permission. Ask what's on your calendar today to request access.")
+            }
+        }
         if (kind == "find_contact") return lookupContact(ctx, match.slots.getValue("name"))
         if (kind == "contact_needs_name") {
             return AssistantResponse("Which contact should I look up? Say find contact followed by their name.", origin = AnswerOrigin.LOCAL)
@@ -93,6 +106,7 @@ class CapabilitySkill internal constructor(
                 val checks = buildList {
                     add("Microphone" to hasPermission(context, Manifest.permission.RECORD_AUDIO))
                     add("Contacts" to hasPermission(context, Manifest.permission.READ_CONTACTS))
+                    add("Calendar (read)" to calendarReadGranted(ctx))
                     add("Phone" to hasPermission(context, Manifest.permission.CALL_PHONE))
                     if (Build.VERSION.SDK_INT >= 33) {
                         add("Notifications" to hasPermission(context, Manifest.permission.POST_NOTIFICATIONS))
@@ -218,6 +232,9 @@ class CapabilitySkill internal constructor(
 
     private companion object {
         val politePrefix = Regex("""^(?:(?:please|just|(?:can|could|would|will) you)\s+)+""")
+        val calendarAccessQuery = Regex(
+            """(?:(?:(?:do you have|have you got|do u have) (?:read )?(?:access to|permission to (?:access|read|view))|access|see|view) (?:my |the )?(?:phone |android )?calend[ae]r|(?:(?:do you have|check|show) )?(?:your |my )?calendar (?:read )?(?:permission|access)(?: status)?)""",
+        )
         val contactsAccessQuery = Regex(
             """(?:(?:do you have|have you got|do u have)\s+(?:access(?:\s+to)?\s+)?|(?:read|see|view|use|access)\s+)(?:my\s+)?contacts?|(?:(?:check|show|do i have)\s+)?(?:my\s+)?contacts?\s+permission""",
         )

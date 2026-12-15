@@ -30,9 +30,19 @@ class MainActivity : ComponentActivity() {
     private lateinit var headsetTrigger: HeadsetTrigger
     private var pendingTrigger: String? = null
     private var resumed = false
+    private val foregroundToken = Any()
+
+    // Debug Preview only: identify loss of focus, activity teardown or a fresh process.
+    // Never record intents, user input, audio or the platform's free-text exit description.
+    private fun traceLifecycle(event: String) {
+        if (com.example.myassistant.BuildConfig.DEBUG && packageName.endsWith(".englishqa")) {
+            android.util.Log.d("PreviewLifecycle", "$event finishing=$isFinishing config=$isChangingConfigurations")
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        traceLifecycle("create")
         enableEdgeToEdge()
         headsetTrigger = HeadsetTrigger(this) { viewModel.onTalk() }
         AppShortcuts.publish(this)
@@ -100,7 +110,8 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumed = true
-        (application as MyAssistantApp).container.previewResumed = true
+        (application as MyAssistantApp).container.previewForeground.update(foregroundToken, true)
+        traceLifecycle("resume")
         headsetTrigger.start()
         val container = (application as MyAssistantApp).container
         container.openDueReminder = { reminder ->
@@ -123,12 +134,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        traceLifecycle("focus=$hasFocus")
         (application as MyAssistantApp).container.setClipboardFocused(hasFocus)
     }
 
     override fun onPause() {
         resumed = false
-        (application as MyAssistantApp).container.previewResumed = false
+        (application as MyAssistantApp).container.previewForeground.update(foregroundToken, false)
+        traceLifecycle("pause")
         super.onPause()
         headsetTrigger.stop()
         val container = (application as MyAssistantApp).container
@@ -137,6 +150,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        traceLifecycle("destroy")
         super.onDestroy()
         headsetTrigger.release()
     }

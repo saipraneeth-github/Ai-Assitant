@@ -83,6 +83,8 @@ data class TranscriptEntry(
     enum class Kind { HEARD, RESPONDED }
 }
 
+data class UndoBanner(val actionId: Long, val message: String, val chatGeneration: Long)
+
 data class HistoryEntry(val opType: String, val time: LocalTime, val outcome: String, val undone: Boolean)
 
 /** One saved memory in the manager UI (T-083). [index] is the stable file-order id. */
@@ -298,7 +300,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
                 refreshSecondBrain()
                 _memoryMessage.value = "Indexed \"${saved.title}\" into your Second Brain."
             } else {
-                _memoryMessage.value = "Couldn't index that document."
+                _memoryMessage.value = "Not indexed. Check that the text is readable, at most 18,000 characters, and you have fewer than 50 saved documents."
             }
         }
     }
@@ -671,7 +673,11 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
             _modelRun.value = ModelRun(running = true, message = "Releasing model…")
             try {
                 val released = container.modelManager.unloadAndAwait()
-                _modelRun.value = ModelRun(message = if (released) "Model released." else "Finish the current turn first.")
+                _modelRun.value = ModelRun(message = when {
+                    released -> "Model released."
+                    container.modelManager.stopping -> "Model still stopping. Retry release or restart the app."
+                    else -> "Finish the current turn first."
+                })
             } finally {
                 _modelRun.value = _modelRun.value.copy(running = false)
             }
@@ -689,8 +695,8 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private val _undoBanner = MutableStateFlow<String?>(null)
-    val undoBanner: StateFlow<String?> = _undoBanner
+    private val _undoBanner = MutableStateFlow<UndoBanner?>(null)
+    val undoBanner: StateFlow<UndoBanner?> = _undoBanner
 
     private val _openCommuteModeEvent = MutableStateFlow(false)
     val openCommuteModeEvent: StateFlow<Boolean> = _openCommuteModeEvent
@@ -731,9 +737,10 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         _undoBanner.value = null
     }
 
-    fun triggerQuickUndo() {
+    fun triggerQuickUndo(banner: UndoBanner) {
+        if (_undoBanner.value != banner || chat.selectionGeneration.value != banner.chatGeneration) return
         dismissUndoBanner()
-        onText("undo")
+        container.orchestrator.onQuickUndo(banner.actionId)
     }
 
     fun dismissPatternSuggestion() {
@@ -750,17 +757,10 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         setInternetLookups(next)
     }
 
-    private fun maybeShowUndoBanner(display: String) {
-        val lower = display.lowercase()
-        // Only show Undo banner for actions actually backed by action_log (Notes & Reminders),
-        // never for list items ("added ..."), which would otherwise undo an unrelated note/reminder.
-        val reversible = lower.startsWith("saved note") ||
-            lower.startsWith("reminder set") ||
-            lower.startsWith("i'll remind you") ||
-            lower.startsWith("noted")
-        if (!reversible) return
-        undoBannerJob?.cancel()
-        _undoBanner.value = display.lineSequence().firstOrNull()?.take(72) ?: "Saved locally"
+    private fun maybeShowUndoBanner(response: com.example.myassistant.core.AssistantResponse) {
+        dismissUndoBanner()
+        val id = response.undoActionId?.takeIf { it > 0 } ?: return
+        _undoBanner.value = UndoBanner(id, response.display.lineSequence().first().take(72), chat.selectionGeneration.value)
         undoBannerJob = viewModelScope.launch {
             while (state.value != AssistantState.IDLE) delay(250L)
             delay(5_000L)
@@ -771,6 +771,11 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     init {
         refreshModelStatus()
         bluetoothMonitor.start()
+        viewModelScope.launch {
+            chat.selectionGeneration.collect { generation ->
+                if (_undoBanner.value?.chatGeneration != generation) dismissUndoBanner()
+            }
+        }
         viewModelScope.launch {
             bluetoothMonitor.connectedDevice.collect { device ->
                 if (device == null) _btBannerDismissed.value = false
@@ -800,7 +805,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
             container.orchestrator.events.collect { event ->
                 when (event) {
                     is AssistantEvent.Heard -> container.learnFromUserMessage(event.text)
-                    is AssistantEvent.Responded -> maybeShowUndoBanner(event.response.display)
+                    is AssistantEvent.Responded -> maybeShowUndoBanner(event.response)
                     is AssistantEvent.PermissionNeeded ->
                         _permissionRequest.value = event.permission
                 }

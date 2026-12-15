@@ -5,6 +5,12 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class NoteParserTest {
+    @Test fun last_note_and_plural_have_different_read_limits() {
+        assertEquals(1, p("what was my last note")?.readLimit)
+        assertEquals(1, p("read my note")?.readLimit)
+        assertEquals(5, p("show my notes")?.readLimit)
+    }
+
     private fun p(s: String) = NoteParser.parse(s)
 
     @Test fun note_buy_milk() = assertEquals(NoteCommand(NoteCommand.Op.ADD, "buy milk"), p("note buy milk"))

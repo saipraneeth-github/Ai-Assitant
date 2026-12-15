@@ -19,6 +19,18 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PrivatePipelineTest {
+    @Test fun plaintext_has_local_provenance_even_when_model_falls_back() = runTest {
+        val events = mutableListOf<String>()
+        val summary = pipeline(events = events).summarizeText(article.text, onStreamTts = false)
+        assertEquals(com.example.myassistant.core.AnswerOrigin.GEMMA, summary.origin)
+        assertTrue(summary.sources.isEmpty())
+        val local = pipeline(events = events, llm = ThrowingLlm()).summarizeText(article.text, onStreamTts = false)
+        assertEquals(com.example.myassistant.core.AnswerOrigin.LOCAL, local.origin)
+        assertTrue(local.sources.isEmpty())
+        assertEquals(listOf("preload", "preload"), events)
+        assertEquals(com.example.myassistant.core.AnswerOrigin.WEB, pipeline().summarizeUrl(article.url).origin)
+    }
+
     private val article = Article(
         "https://example.org/story",
         "Story",

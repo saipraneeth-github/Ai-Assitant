@@ -9,8 +9,10 @@ import com.example.myassistant.llm.Translation
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -23,7 +25,7 @@ import kotlinx.coroutines.launch
  */
 class InterpreterSession(
     private val listen: suspend (InterpreterLanguage, (String) -> Unit, (Float) -> Unit) -> SttResult,
-    private val speak: suspend (String, InterpreterLanguage) -> Unit,
+    private val speak: suspend (String, InterpreterLanguage) -> Boolean,
     private val translator: LocalTranslator,
     private val scope: CoroutineScope,
     private val voiceAvailable: suspend (InterpreterLanguage) -> Boolean = { true },
@@ -49,6 +51,12 @@ class InterpreterSession(
     val phase: StateFlow<Phase> = _phase
     private val _turns = MutableStateFlow<List<Turn>>(emptyList())
     val turns: StateFlow<List<Turn>> = _turns
+    // The log can contain multiple language pairs. Only the current result belongs on the panels.
+    private val _displayedTurn = MutableStateFlow<Turn?>(null)
+    val displayedTurn: StateFlow<Turn?> = _displayedTurn
+    data class Draft(val speaker: InterpreterLanguage, val text: String)
+    private val _draft = MutableStateFlow<Draft?>(null)
+    val draft: StateFlow<Draft?> = _draft
     private val _partial = MutableStateFlow("")
     val partial: StateFlow<String> = _partial
     private val _voiceLevel = MutableStateFlow(0f)
@@ -72,62 +80,85 @@ class InterpreterSession(
     }
 
     fun setTopLanguage(lang: InterpreterLanguage) {
-        lastSpeaker = null
-        if (_phase.value != Phase.IDLE) return
-        val current = _pair.value
-        _pair.value = if (lang == current.b) LanguagePair(lang, current.a) else LanguagePair(lang, current.b)
+        val current = pair
+        if (lang == current.b) swapLanguages() else changePair(LanguagePair(lang, current.b))
     }
 
     fun setBottomLanguage(lang: InterpreterLanguage) {
-        lastSpeaker = null
-        if (_phase.value != Phase.IDLE) return
-        val current = _pair.value
-        _pair.value = if (lang == current.a) LanguagePair(current.b, lang) else LanguagePair(current.a, lang)
+        val current = pair
+        if (lang == current.a) swapLanguages() else changePair(LanguagePair(current.a, lang))
     }
 
-    fun swapLanguages() {
+    fun swapLanguages() = changePair(LanguagePair(pair.b, pair.a))
+
+    private fun changePair(next: LanguagePair) {
+        if (_phase.value != Phase.IDLE || pair == next) return
         lastSpeaker = null
-        if (_phase.value != Phase.IDLE) return
-        val current = _pair.value
-        _pair.value = LanguagePair(current.b, current.a)
+        _displayedTurn.value = null
+        _message.value = null
+        _draft.value = null
+        _pair.value = next
+    }
+
+    private fun canStart(speaker: InterpreterLanguage): Boolean =
+        _phase.value == Phase.IDLE && (speaker == pair.a || speaker == pair.b)
+
+    // A fast failure may return synchronously on Main.immediate. Publish ownership first.
+    private fun startOwned(block: suspend () -> Unit) {
+        val next = scope.launch(start = CoroutineStart.LAZY) { block() }
+        job = next
+        next.start()
     }
 
     fun startTurn(speaker: InterpreterLanguage): Boolean {
-        if (_phase.value != Phase.IDLE) return false
+        if (!canStart(speaker)) return false
         lastSpeaker = speaker
         return launchTurn(speaker, typed = null)
     }
 
     fun typeInstead(speaker: InterpreterLanguage, text: String): Boolean {
-        if (_phase.value != Phase.IDLE || text.isBlank()) return false
+        if (!canStart(speaker) || text.isBlank()) return false
         lastSpeaker = speaker
         return launchTurn(speaker, typed = text.trim())
     }
 
     /** Replays a previous translation aloud in its target language without re-translating. */
     fun replay(turn: Turn): Boolean {
-        if (_phase.value != Phase.IDLE || turn.translated.isBlank()) return false
+        if (_phase.value != Phase.IDLE || turn.translated.isBlank() || _turns.value.none { it === turn }) return false
         _message.value = null
         _activeSpeaker.value = turn.target
         _phase.value = Phase.SPEAKING
-        job = scope.launch {
+        startOwned {
             val replayJob = coroutineContext[Job]
             try {
-                if (voiceAvailable(turn.target)) {
-                    speak(turn.translated, turn.target)
-                } else {
-                    _message.value = "No offline voice for ${turn.target.label}."
-                }
+                play(turn)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                _message.value = "Couldn't replay audio right now."
+                if (job === replayJob) _message.value = "Couldn't replay audio right now."
             } finally {
-                if (job === replayJob || job == null) {
+                if (job === replayJob) {
                     _phase.value = Phase.IDLE
                     _activeSpeaker.value = null
                 }
             }
+        }
+        return true
+    }
+
+    private suspend fun play(turn: Turn): Boolean {
+        val target = turn.target
+        val available = voiceAvailable(target)
+        coroutineContext.ensureActive()
+        if (!available) {
+            _message.value = "Text translated. No offline voice for ${target.label}. Install a playback voice to hear it."
+            return false
+        }
+        val played = speak(turn.translated, target)
+        coroutineContext.ensureActive()
+        if (!played) {
+            _message.value = "${target.label} playback failed. The text is available. Tap Replay to try again."
+            return false
         }
         return true
     }
@@ -138,8 +169,9 @@ class InterpreterSession(
     }
 
     fun stop() {
-        job?.cancel()
+        val previous = job
         job = null
+        previous?.cancel()
         cancelListening()
         stopSpeaking()
         _phase.value = Phase.IDLE
@@ -149,12 +181,16 @@ class InterpreterSession(
     }
 
     fun clear() {
+        if (job?.isActive == true) stop()
+        _draft.value = null
         _turns.value = emptyList()
+        _displayedTurn.value = null
+        lastSpeaker = null
         _message.value = null
     }
 
     fun dispose() {
-        stop()
+        _autoTurn.value = false
         clear()
     }
 
@@ -163,12 +199,14 @@ class InterpreterSession(
     }
 
     private fun launchTurn(speaker: InterpreterLanguage, typed: String?): Boolean {
+        _draft.value = null
+        _displayedTurn.value = null
         _message.value = null
         _partial.value = ""
         _voiceLevel.value = 0f
         _activeSpeaker.value = speaker
         _phase.value = if (typed == null) Phase.LISTENING else Phase.TRANSLATING
-        job = scope.launch { runTurn(speaker, typed) }
+        startOwned { runTurn(speaker, typed) }
         return true
     }
 
@@ -185,10 +223,24 @@ class InterpreterSession(
                 val source = if (typed != null) {
                     typed
                 } else {
-                    val result = listen(speaker, { _partial.value = it }, { _voiceLevel.value = it })
+                    val result = listen(
+                        speaker,
+                        { if (job === turnJob && _phase.value == Phase.LISTENING) _partial.value = it },
+                        { if (job === turnJob && _phase.value == Phase.LISTENING) _voiceLevel.value = it },
+                    )
+                    coroutineContext.ensureActive()
                     _voiceLevel.value = 0f
                     when (result) {
-                        is SttResult.Text -> result.text.trim()
+                        is SttResult.Text -> {
+                            val transcript = result.text.trim()
+                            if (transcript.isNotEmpty() && !matchesSpokenLanguage(transcript, speaker)) {
+                                _draft.value = Draft(speaker, transcript)
+                                _message.value = "Couldn't confirm " + speaker.label +
+                                    " speech. Check the offline recognition pack or tap Type."
+                                return
+                            }
+                            transcript
+                        }
                         is SttResult.Failure -> {
                             sttFailure(result.reason, speaker)
                             return
@@ -199,14 +251,23 @@ class InterpreterSession(
                     _message.value = "Didn't catch that. Tap the mic to try again."
                     return
                 }
+                // Private, editable source; never enter the log or Replay until translation succeeds.
+                _draft.value = Draft(speaker, source)
+                _partial.value = source
                 _phase.value = Phase.TRANSLATING
                 val target = _pair.value.other(speaker)
-                when (val translation = translator.translate(source, speaker, target)) {
+                val translation = translator.translate(source, speaker, target)
+                coroutineContext.ensureActive()
+                when (translation) {
                     is Translation.Ok -> {
-                        _turns.value = _turns.value + Turn(speaker, target, source, translation.text)
+                        _draft.value = null
+                        val turn = Turn(speaker, target, source, translation.text)
+                        _turns.value = _turns.value + turn
+                        _partial.value = ""
+                        _displayedTurn.value = turn
+                        _activeSpeaker.value = target
                         _phase.value = Phase.SPEAKING
-                        if (voiceAvailable(target)) speak(translation.text, target)
-                        else _message.value = "No offline voice for ${target.label}. You can read the translation above."
+                        if (!play(turn)) return
                         // Continue hands-free with the opposite speaker only for spoken turns when Auto is enabled.
                         if (typed == null && _autoTurn.value) {
                             if (autoTurnDelayMs > 0L) delay(autoTurnDelayMs)
@@ -219,7 +280,11 @@ class InterpreterSession(
                         return
                     }
                     Translation.Timeout -> {
-                        _message.value = "Gemma took too long to translate. Tap mic to retry."
+                        _message.value = "Gemma took too long. Edit the source or retry."
+                        return
+                    }
+                    Translation.WrongLanguage -> {
+                        _message.value = "Couldn't verify the ${target.label} translation. Check both languages or try a shorter phrase."
                         return
                     }
                     Translation.Empty -> {
@@ -239,15 +304,27 @@ class InterpreterSession(
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            _message.value = "Interpreter unavailable. Try again or type your message."
+            if (job === turnJob) _message.value = "Interpreter unavailable. Try again or type your message."
         } finally {
-            if (job === turnJob || job == null) {
+            if (job === turnJob) {
                 _phase.value = Phase.IDLE
                 _activeSpeaker.value = null
                 _partial.value = ""
                 _voiceLevel.value = 0f
             }
         }
+    }
+
+    // Dedicated Telugu and Odia ASR return native script. Allow code-mixed names and
+    // numbers, but never relabel a wholly unrelated English sentence as Indic speech.
+    // Typed transliteration deliberately bypasses this check.
+    private fun matchesSpokenLanguage(text: String, language: InterpreterLanguage): Boolean {
+        val script = when (language) {
+            InterpreterLanguage.TELUGU -> '\u0C00'..'\u0C7F'
+            InterpreterLanguage.ODIA -> '\u0B00'..'\u0B7F'
+            else -> return true
+        }
+        return text.any { it in script && it.isLetter() } || (text.none(Char::isLetter) && text.any(Char::isDigit))
     }
 
     private fun sttFailure(reason: SttFailure, language: InterpreterLanguage) {
@@ -257,9 +334,23 @@ class InterpreterSession(
                 "No complete ${language.label} transcript. Retry with the mic or type it."
             SttFailure.BUSY -> "Microphone is busy. Wait a second and tap again."
             SttFailure.UNAVAILABLE, SttFailure.NETWORK ->
-                "Offline speech recognition for ${language.label} is unavailable. Type instead using the keyboard icon."
+                "No offline ${language.label} recognition. Install a matching speech pack for this app or tap Type instead."
             SttFailure.OTHER ->
                 "Couldn't capture speech right now. Type instead using the keyboard icon."
         }
     }
 }
+
+internal fun formatInterpreterTranscript(turns: List<InterpreterSession.Turn>): String = buildString {
+    val pairs = turns.map { setOf(it.speaker, it.target) }.distinct()
+    if (pairs.size == 1) {
+        val first = turns.first()
+        appendLine("Interpreter (${first.speaker.label} <-> ${first.target.label})")
+    } else {
+        appendLine("Interpreter (multiple language pairs)")
+    }
+    turns.forEach { turn ->
+        appendLine("${turn.speaker.label}: ${turn.source}")
+        appendLine("${turn.target.label}: ${turn.translated}")
+    }
+}.trim()

@@ -8,6 +8,53 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SecondBrainRagTest {
+    @Test fun indic_marks_stay_with_the_word_and_notes_stay_scoped() = runBlocking {
+        val words = listOf("పాలు", "రైలు", "ଦିଲ୍ଲୀ", "milk")
+        val index = PersonalKnowledgeIndex(
+            loadNotes = { words.mapIndexed { i, word -> NoteEntity(i.toLong(), word, 1L) } },
+            loadMemories = { words },
+        )
+        for (word in words) {
+            assertEquals(listOf(word), PersonalKnowledgeIndex.tokenize(word))
+            assertEquals(word, index.search(word, allowedSources = setOf("note")).single().text)
+        }
+        assertTrue(index.search("బండి").isEmpty())
+    }
+
+    @Test fun document_tail_and_punctuation_boundaries_survive_long_titles() = runBlocking {
+        for (length in listOf(6_509, 18_000)) {
+            val marker = " tailmarker"
+            val text = "sample ".repeat(3_000).take(length - marker.length) + marker
+            val index = PersonalKnowledgeIndex(loadDocuments = {
+                listOf(PersonalDocument("x", "x".repeat(120), "text", text, 1L))
+            })
+            assertTrue(index.stats().totalChunks > 16)
+            assertTrue(index.search("tailmarker").any { it.text.endsWith(marker) })
+        }
+        val awkward = "x".repeat(210) + " " + "q".repeat(48) + " " + "z".repeat(260)
+        assertTrue(PersonalDocumentStore.chunkText(awkward).any { "q".repeat(48) in it })
+    }
+
+    @Test fun duplicate_and_overflow_do_not_evict_saved_documents() = runBlocking {
+        val tmp = Files.createTempDirectory("document-retention").toFile()
+        try {
+            val store = PersonalDocumentStore(tmp, testLocalFileCipher)
+            val first = checkNotNull(store.add("first", "text", "protected"))
+            repeat(PersonalDocumentStore.MAX_DOCUMENTS - 1) { i ->
+                checkNotNull(store.add("File $i", "text", "Unique content $i"))
+            }
+            assertEquals(first.id, store.add("first", "text", "protected")?.id)
+            assertTrue(store.add("51st", "text", "extra") == null)
+            assertEquals(50, store.all().size)
+            assertEquals(first, store.all().last())
+            assertTrue(store.delete(first.id))
+            assertTrue(store.add("too long", "text", "x".repeat(18_001)) == null)
+            assertEquals(18_000, store.add("valid", "text", "x".repeat(18_000))?.text?.length)
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
+
 
     @Test
     fun `indexes lists places and chunked documents alongside notes and memories`() = runBlocking {

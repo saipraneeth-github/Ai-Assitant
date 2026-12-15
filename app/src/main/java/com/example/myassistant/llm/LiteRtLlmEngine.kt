@@ -60,7 +60,8 @@ class LiteRtLlmEngine(
     }
 
     private val mutex = Mutex()
-    private var draining: Deferred<Unit>? = null
+    private val drain = NativeDrain()
+    internal val isStopping: Boolean get() = drain.busy
 
     @Volatile
     private var engine: Engine? = null
@@ -82,7 +83,7 @@ class LiteRtLlmEngine(
             throw LlmException("prompt too long")
         }
         mutex.withLock {
-            if (draining?.isCompleted == false) {
+            if (isStopping) {
                 throw LlmException("The local model is still stopping. Reopen the app if it stays unavailable.")
             }
             val loaded = loadIfNeeded()
@@ -96,11 +97,11 @@ class LiteRtLlmEngine(
                 try {
                     emitAll(stream(conversation, prompt, maxTokens) { finished ->
                         cleanupDeferred = true
-                        draining = cleanupScope.async(Dispatchers.IO) {
+                        drain.track(cleanupScope.async<Unit>(Dispatchers.IO) {
                             runCatching { conversation.cancelProcess() }
                             finished.await()
                             runCatching { conversation.close() }
-                        }
+                        })
                     })
                     performance = performance.copy(decodeTokensPerSecond = decodeRate(conversation))
                 } finally {
@@ -125,20 +126,14 @@ class LiteRtLlmEngine(
         }
     }
 
-    /** Suspends until any active conversation drains and the native Engine is fully closed. */
+    /** False means native cleanup is not finished. The caller must not start another engine. */
     internal suspend fun unloadAndAwait() = withContext(worker) {
         unloadCurrent()
     }
 
-    private suspend fun unloadCurrent() {
+    private suspend fun unloadCurrent(): Boolean =
         mutex.withLock {
-            // Wait for any cancelled stream's conversation to drain so teardown isn't dropped.
-            try {
-                draining?.await()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-            }
+            if (!drain.awaitSafeRelease()) return@withLock false
             // Serialize native teardown against any subsequent engine initialization across instances.
             nativeLifecycleLock.withLock release@{
                 val target = engine ?: return@release
@@ -151,10 +146,11 @@ class LiteRtLlmEngine(
                     engine = null
                 }
             }
+            true
         }
-    }
 
     private suspend fun loadIfNeeded(): Engine {
+        if (isStopping) throw LlmException("The local model is still stopping. Restart the app if it stays unavailable.")
         engine?.let { return it }
         if (!model.isFile || model.length() == 0L) {
             throw LlmException("Install ${model.name} in the model directory first.")

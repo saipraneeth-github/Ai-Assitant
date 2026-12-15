@@ -67,6 +67,35 @@ class LocalTranslatorTest {
         assertEquals(Translation.Ok("ପୁରୀକୁ ଯାଉଥିବା ବସ୍ କେତେବେଳେ ଆସିବ?"), result)
     }
 
+    @Test fun wrong_script_or_echo_after_retry_is_not_a_translation() = runTest {
+        for (answer in listOf("I am working", "Other English text", "English \u0B67", "\u0C39\u0C32\u0C4B")) {
+            val result = translator(FakeLlmEngine(listOf(answer))).translate(
+                "I am working", InterpreterLanguage.TELUGU, InterpreterLanguage.ODIA,
+            )
+            assertEquals(Translation.WrongLanguage, result)
+        }
+        val echo = translator(FakeLlmEngine(listOf("Namaskaram"))).translate(
+            "Namaskaram", InterpreterLanguage.TELUGU, InterpreterLanguage.ENGLISH,
+        )
+        assertEquals(Translation.WrongLanguage, echo)
+    }
+
+    @Test fun unchanged_name_is_valid_between_latin_languages() = runTest {
+        val result = translator(FakeLlmEngine(listOf("Paris"))).translate(
+            "Paris", InterpreterLanguage.ENGLISH, InterpreterLanguage.FRENCH,
+        )
+        assertEquals(Translation.Ok("Paris"), result)
+    }
+
+    @Test fun wrong_script_correction_shares_the_original_generation_deadline() = runTest {
+        val llm = DelayLlm(70)
+        val result = translator(llm, timeoutMs = 100).translate(
+            "Hello", InterpreterLanguage.ENGLISH, InterpreterLanguage.ODIA,
+        )
+        assertEquals(Translation.Timeout, result)
+        assertEquals(100L, testScheduler.currentTime)
+    }
+
     @Test fun same_language_returns_the_source_unchanged() = runTest {
         val result = translator().translate("Hello", InterpreterLanguage.ENGLISH, InterpreterLanguage.ENGLISH)
         assertEquals(Translation.Ok("Hello"), result)
@@ -102,6 +131,146 @@ class LocalTranslatorTest {
         advanceUntilIdle()
         assertTrue(job.isCancelled)
         assertTrue(llm.started)
+    }
+
+    @Test fun numeric_changes_or_punctuation_cannot_become_spoken_results() = runTest {
+        for ((source, bad) in listOf(
+            "250" to "450",
+            "250" to "...",
+            "250" to "୨୫୦୦",
+            "250" to "୨୫୦ ୨୫୦",
+            "250" to "ଦୁଇ ଶହ",
+            "ధర 250" to "ମୂଲ୍ୟ",
+            "ధర 250" to "250",
+            "ధర 250" to "ମୂଲ୍ୟ 450",
+            "ధర" to "ମୂଲ୍ୟ 250",
+            "-2.50" to "2.50",
+            "2.50" to "250",
+            "5%" to "5",
+            "10 20" to "20 10",
+            "003" to "3",
+            "..." to "...",
+        )) {
+            val model = ScriptedModel(bad, bad)
+            val result = translator(model).translate(source, InterpreterLanguage.TELUGU, InterpreterLanguage.ODIA)
+            assertEquals(Translation.WrongLanguage, result)
+            assertEquals(2, model.calls)
+        }
+    }
+
+    @Test fun localized_numerals_and_embedded_names_are_valid() = runTest {
+        for ((source, answer) in listOf(
+            "250" to "250",
+            "౨౫౦" to "୨୫୦",
+            "−2.50" to "-୨.୫୦",
+            "Ravi ధర 250" to "Ravi ମୂଲ୍ୟ ୨୫୦",
+        )) {
+            val model = ScriptedModel(answer)
+            val result = translator(model).translate(source, InterpreterLanguage.TELUGU, InterpreterLanguage.ODIA)
+            assertEquals(Translation.Ok(answer), result)
+            assertEquals(1, model.calls)
+        }
+    }
+
+    @Test fun correction_must_itself_pass_the_full_gate() = runTest {
+        val model = ScriptedModel("ମୂଲ୍ୟ 450", "ମୂଲ୍ୟ 250")
+        val result = translator(model).translate("ధర 250", InterpreterLanguage.TELUGU, InterpreterLanguage.ODIA)
+        assertEquals(Translation.Ok("ମୂଲ୍ୟ 250"), result)
+        assertEquals(2, model.calls)
+        val bad = ScriptedModel("ମୂଲ୍ୟ 450", "ନ हिन्दी 250")
+        assertEquals(Translation.WrongLanguage, translator(bad).translate(
+            "ధర 250", InterpreterLanguage.TELUGU, InterpreterLanguage.ODIA,
+        ))
+        assertEquals(2, bad.calls)
+    }
+
+    @Test fun unrelated_script_cannot_hide_behind_a_target_letter() = runTest {
+        for (answer in listOf("ନ हिन्दी", "ନ বাংলা", "ନ 中文", "ନ Русский")) {
+            val result = translator(FakeLlmEngine(listOf(answer))).translate(
+                "hello", InterpreterLanguage.TELUGU, InterpreterLanguage.ODIA,
+            )
+            assertEquals(Translation.WrongLanguage, result)
+        }
+        val result = translator(FakeLlmEngine(listOf("Hello नमस्ते"))).translate(
+            "Hola", InterpreterLanguage.SPANISH, InterpreterLanguage.ENGLISH,
+        )
+        assertEquals(Translation.WrongLanguage, result)
+    }
+
+    @Test fun latin_sentence_echo_retries_even_if_punctuation_or_case_changed() = runTest {
+        val source = "Where is the railway station?"
+        val answer = "¿Dónde está la estación?"
+        val model = ScriptedModel(source, answer)
+        assertEquals(Translation.Ok(answer), translator(model).translate(
+            source, InterpreterLanguage.ENGLISH, InterpreterLanguage.SPANISH,
+        ))
+        assertEquals(2, model.calls)
+        val echo = ScriptedModel(source, "WHERE   is the railway station.")
+        assertEquals(Translation.WrongLanguage, translator(echo).translate(
+            source, InterpreterLanguage.ENGLISH, InterpreterLanguage.SPANISH,
+        ))
+        assertEquals(2, echo.calls)
+        assertEquals(Translation.Ok("New Delhi"), translator(ScriptedModel("New Delhi")).translate(
+            "New Delhi", InterpreterLanguage.ENGLISH, InterpreterLanguage.FRENCH,
+        ))
+    }
+
+    @Test fun prompt_requests_complete_meaning_without_encoding_fixture_translations() {
+        val prompt = translator().prompt("Test", InterpreterLanguage.ENGLISH, InterpreterLanguage.ODIA)
+        assertTrue(prompt.contains("what each quantity counts"))
+        assertTrue(prompt.contains("relationships, directions"))
+        assertTrue(prompt.contains("whether each action is denied"))
+    }
+
+    @Test fun odia_replays_phone_model_omission_and_successful_compact_replies() = runTest {
+        val from = InterpreterLanguage.ODIA
+        val to = InterpreterLanguage.ENGLISH
+        val fare = "ପୁରୀ ଯିବାକୁ ଟିକେଟ୍ ଦାମ ୨୫୦ ଟଙ୍କା।"
+        val observedOmission = "It costs 250 rupees to go to Puri."
+        val observedCorrected = "For going to Puri, the ticket price is 250 rupees."
+        val retry = ScriptedModel(observedOmission, observedCorrected)
+        assertEquals(Translation.Ok(observedCorrected), translator(retry).translate(fare, from, to))
+        assertEquals(2, retry.calls)
+        assertTrue(retry.prompts.first().contains("ticket, Puri, 250 rupees"))
+        assertTrue(retry.prompts.first().endsWith("English:"))
+
+        val simulated = listOf(
+            Triple(fare, observedCorrected, "ticket, Puri, 250 rupees"),
+            Triple("ମୋତେ ଦୁଇଟି ଟିକେଟ୍ ଦରକାର।", "I need two tickets.", "need, two tickets"),
+            Triple("ମୁଁ ବାମକୁ ଯିବି ନାହିଁ।", "I will not go left.", "will not, go left"),
+        )
+        for ((source, rawAnswer, terms) in simulated) {
+            val model = ScriptedModel(rawAnswer)
+            assertEquals(Translation.Ok(rawAnswer), translator(model).translate(source, from, to))
+            assertEquals(1, model.calls)
+            assertTrue(model.prompts.single().contains(terms))
+        }
+    }
+
+    @Test fun odia_compact_route_still_rejects_wrong_meaning_after_the_retry() = runTest {
+        val cases = listOf(
+            "ପୁରୀ ଯିବାକୁ ଟିକେଟ୍ ଦାମ ୨୫୦ ଟଙ୍କା।" to "A ticket to Puri costs 450 rupees.",
+            "ମୋତେ ଦୁଇଟି ଟିକେଟ୍ ଦରକାର।" to "I need three tickets.",
+            "ମୁଁ ବାମକୁ ଯିବି ନାହିଁ।" to "I will go left.",
+        )
+        for ((source, wrong) in cases) {
+            val model = ScriptedModel(wrong, wrong)
+            assertEquals(Translation.WrongLanguage, translator(model).translate(
+                source, InterpreterLanguage.ODIA, InterpreterLanguage.ENGLISH,
+            ))
+            assertEquals(2, model.calls)
+        }
+    }
+    private class ScriptedModel(vararg val answers: String) : LlmEngine {
+        val prompts = mutableListOf<String>()
+        var calls = 0
+        override val isLoaded = true
+        override suspend fun load() = Unit
+        override fun unload() = Unit
+        override fun generateStream(prompt: String, maxTokens: Int): Flow<String> = flow {
+            prompts += prompt
+            emit(answers[calls++])
+        }
     }
 
     private class DelayLlm(private val delayMs: Long) : LlmEngine {

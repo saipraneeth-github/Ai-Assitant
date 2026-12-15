@@ -42,9 +42,12 @@ class ModelManager(
 ) {
 
     /** The model currently selected. */
-    @Volatile
-    var active: ModelInfo = ModelCatalog.DEFAULT
-        private set
+    private val selected = kotlinx.coroutines.flow.MutableStateFlow(ModelCatalog.DEFAULT)
+    internal val selection: kotlinx.coroutines.flow.StateFlow<ModelInfo> get() = selected
+    val active: ModelInfo get() = selection.value
+
+    internal val stopping: Boolean
+        get() = synchronized(lock) { (engine as? LiteRtLlmEngine)?.isStopping == true }
 
     /** Global idle-unload timeout (D11). Updated from SettingsStore; default 10 minutes. */
     @Volatile
@@ -170,7 +173,7 @@ class ModelManager(
         }
         try {
             if (target is LiteRtLlmEngine) {
-                target.unloadAndAwait()
+                if (!target.unloadAndAwait()) return null
             } else {
                 target.unload()
             }
@@ -192,9 +195,10 @@ class ModelManager(
     fun switchTo(info: ModelInfo) = synchronized(lock) {
         if (info.id == active.id) return@synchronized
         check(busy == 0) { "Cannot switch model while a generation is running." }
+        check(!stopping) { "The model is still stopping. Restart the app if needed." }
         idleJob?.cancel()
         engine.unload()
-        active = info
+        selected.value = info
         engineFile = modelFile(info)
         engine = engineFactory(engineFile)
     }
@@ -235,6 +239,7 @@ class ModelManager(
     }
 
     private fun beginWork(): LlmEngine = synchronized(lock) {
+        if (stopping) throw LlmException("The local model is still stopping. Restart the app if needed.")
         if (releasingText) throw LlmException("The model is still closing. Try again once it is released.")
         if (visionReserved) {
             throw LlmException("The local model is analyzing an image or PDF. Try again when it finishes.")

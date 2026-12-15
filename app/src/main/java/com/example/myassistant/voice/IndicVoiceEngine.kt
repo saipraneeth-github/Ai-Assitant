@@ -34,7 +34,7 @@ internal class IndicVoiceEngine(private val directory: File) {
         return pack.resolve("config.json").isFile && GRAPH_NAMES.all { pack.resolve("onnx/$it.onnx").isFile }
     }
 
-    suspend fun speak(text: String, language: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun speak(text: String, language: String, rate: Float = 1f): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             if (!isInstalled(language) || text.isBlank()) return@withLock false
             try {
@@ -51,7 +51,7 @@ internal class IndicVoiceEngine(private val directory: File) {
                     environment.createSession(pack.resolve("onnx/text_encoder.onnx").path, options).use { encoder ->
                         environment.createSession(pack.resolve("onnx/flow_decoder.onnx").path, options).use { decoder ->
                             environment.createSession(pack.resolve("onnx/vocoder.onnx").path, options).use { vocoder ->
-                                val model = IndicVoiceSynthesis(config, environment, encoder, decoder, vocoder)
+                                val model = IndicVoiceSynthesis(config, environment, encoder, decoder, vocoder, rate)
                                 for (tokens in chunks) {
                                     currentCoroutineContext().ensureActive()
                                     if (!play(model.synthesize(tokens), model.sampleRate)) return@withLock false
@@ -151,6 +151,9 @@ internal fun amplifySpeechPcm(samples: ShortArray): ShortArray {
     }
 }
 
+internal fun voiceStretch(base: Double, rate: Float): Double =
+    base / (if (rate.isFinite()) rate.coerceIn(0.6f, 1.5f) else 1f)
+
 /** Android port of the published Indic Tiny TTS ONNX inference stages. */
 private class IndicVoiceSynthesis(
     config: JSONObject,
@@ -158,6 +161,7 @@ private class IndicVoiceSynthesis(
     private val encoder: OrtSession,
     private val decoder: OrtSession,
     private val vocoder: OrtSession,
+    rate: Float,
 ) {
     val sampleRate = config.getInt("sample_rate")
     private val features = config.getJSONObject("model_cfg").getInt("n_feats")
@@ -168,7 +172,7 @@ private class IndicVoiceSynthesis(
     private val steps = synthesis.getInt("n_timesteps").also { require(it in 1..20) }
     private val temperature = synthesis.getDouble("temperature").toFloat()
     private val voice = config.getJSONObject("voices").getString(config.getString("default_voice"))
-    private val stretch = synthesis.getJSONObject("length_scale").optDouble(voice, 1.0)
+    private val stretch = voiceStretch(synthesis.getJSONObject("length_scale").optDouble(voice, 1.0), rate)
     private val ids = config.getJSONObject("ids")
     private val language = ids.getLong("language")
     private val speaker = ids.getJSONObject("speakers").getLong(voice)
@@ -184,6 +188,11 @@ private class IndicVoiceSynthesis(
         for (index in ends.indices) {
             duration += ceil(exp(logDuration[index].toDouble())) * stretch
             ends[index] = duration
+        }
+        // Compress the complete alignment if a slower rate would exceed the decoder cap.
+        if (duration > 2400.0) {
+            val factor = 2400.0 / duration
+            for (index in ends.indices) ends[index] *= factor
         }
         val frames = duration.toInt().coerceIn(5, 2400)
         val paddedFrames = (frames + 1) / 2 * 2

@@ -75,7 +75,7 @@ internal fun PreviewBackendCard(container: AppContainer) {
                     }
                 }
             }) { Text(if (releasing) "Releasing model…" else "Release model") }
-            if (releaseBusy) Text("Finish the current turn first.")
+            if (releaseBusy) Text(if (models.stopping) "Model still stopping. Retry release or restart the app." else "Finish the current turn first.")
         }
     }
 }

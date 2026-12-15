@@ -27,6 +27,21 @@ import org.junit.rules.TemporaryFolder
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatTimelineTest {
+    @Test fun switching_to_an_existing_chat_drops_the_previous_repeat_command() = runTest {
+        val store = ChatHistoryStore(folder.root, testLocalFileCipher)
+        val memory = com.example.myassistant.nlu.WorkingMemory({ 1_000L })
+        val timeline = ChatTimeline(store, backgroundScope, {}, memory::clear, {})
+        timeline.append(TranscriptEntry(TranscriptEntry.Kind.HEARD, "Synthetic B"))
+        val b = realWait { timeline.sessions.first { it.isNotEmpty() }.first().id }
+        timeline.startNew()
+        timeline.append(TranscriptEntry(TranscriptEntry.Kind.HEARD, "Synthetic A"))
+        memory.record("coin", "flip a coin")
+        assertEquals("flip a coin", memory.resolveFollowUp("again"))
+        timeline.open(b)
+        assertEquals(b, timeline.activeSessionId.value)
+        org.junit.Assert.assertNull(memory.resolveFollowUp("again"))
+    }
+
     @get:Rule val folder = TemporaryFolder()
 
     @Test fun completed_turn_is_saved_once_with_no_screen_left_to_collect_it() = runTest {

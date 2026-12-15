@@ -49,6 +49,22 @@ class BackendPreferencesTest {
         init: (LoadAttempt) -> TextBackend = { it.backend },
     ) = start(bytes, ample, diagnostic, init)
 
+    @Test fun coldShareAndMainUseSamePolicyWithoutLosingOtherResumedActivities() = runTest {
+        val owners = com.example.myassistant.PreviewForeground()
+        val main = Any()
+        val share = Any()
+        val backend = Storage("GPU").restart()
+        suspend fun chosen() = backend.start(1000, ample, null, { it.backend }, foreground = owners.resumed).engine
+        assertEquals(TextBackend.CPU, chosen())
+        owners.update(share, true)
+        assertEquals(TextBackend.GPU, chosen())
+        owners.update(main, true)
+        owners.update(share, false)
+        owners.update(share, false)
+        assertEquals(TextBackend.GPU, chosen())
+        owners.update(main, false)
+        assertEquals(TextBackend.CPU, chosen())
+    }
     @Test fun background_cpu_does_not_change_preference_or_mark_gpu_as_failed() = runTest {
         for (backend in listOf(TextBackend.AUTO, TextBackend.GPU)) {
             val storage = Storage(backend.name)

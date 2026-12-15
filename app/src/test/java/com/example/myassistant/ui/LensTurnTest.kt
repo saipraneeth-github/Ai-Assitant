@@ -26,6 +26,21 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 class LensTurnTest {
+    @Test fun share_preserves_note_tail_and_rejects_partial_translation() {
+        val text = "x".repeat(4000) + "!"
+        org.junit.Assert.assertEquals(text, sharedNoteText(null, text))
+        org.junit.Assert.assertEquals("[File] $text", sharedNoteText("File", text))
+        org.junit.Assert.assertTrue(canTranslateShare("x".repeat(1500)))
+        org.junit.Assert.assertFalse(canTranslateShare("x".repeat(1500) + " not"))
+    }
+
+    @Test fun url_cleanup_only_trims_unpaired_closers() {
+        val address = "https://example.org/Title_(film)"
+        org.junit.Assert.assertEquals(address, extractCleanUrl("read ($address)."))
+        org.junit.Assert.assertEquals(address, extractCleanUrl(address))
+        org.junit.Assert.assertEquals("https://example.org/page", extractCleanUrl("read https://example.org/page."))
+    }
+
     @get:Rule val folder = TemporaryFolder()
     private val input = TranscriptEntry(TranscriptEntry.Kind.HEARD, "fixture input")
     private val output = TranscriptEntry(TranscriptEntry.Kind.RESPONDED, "fixture answer")

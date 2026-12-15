@@ -2,6 +2,7 @@
 <resources>
     <string name="notification_access_label">MyAssistant notification reading</string>
     <string name="app_name">MyAssistant</string>
+    <string name="preview_app_name">Jarvis Preview</string>
     <string name="widget_talk">Talk to MyAssistant</string>
     <string name="tile_label">Assistant</string>
     <string name="widget_label">MyAssistant</string>

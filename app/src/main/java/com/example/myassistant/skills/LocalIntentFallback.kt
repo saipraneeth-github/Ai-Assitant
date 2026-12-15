@@ -344,6 +344,10 @@ internal class LocalIntentFallback(
 
         internal fun shouldSkipToolClassification(request: String, hasKeywordMatch: Boolean): Boolean {
             if (YesNo.isStandaloneReply(request)) return true
+            // "Check the latest ..." must not let a generic tool keyword outrank a current-events question.
+            if (!personalDeviceHint.containsMatchIn(request) && KnowledgeNeed.isRecentEvent(request) &&
+                !KnowledgeNeed.isCreative(request)
+            ) return true
             if (hasKeywordMatch) return false
             if (personalDeviceHint.containsMatchIn(request)) return false
             if (KnowledgeNeed.detect(request) != KnowledgeNeed.LOCAL) return true

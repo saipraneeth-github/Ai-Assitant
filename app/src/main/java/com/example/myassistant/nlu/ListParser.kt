@@ -7,8 +7,8 @@ data class ListCommand(val op: Op, val listName: String = "shopping", val item: 
 
 /** Pure parser for shopping/to-do list phrases (no Android types). See docs/SPEC_INTENTS.md. */
 object ListParser {
-    private val addPattern = Regex("""^(?:add|put)\s+(.+?)\s+(?:to|on)\s+(?:my\s+)?(.*?)\s*(?:list|groceries)$""")
-    private val removePattern = Regex("""^(?:remove|delete)\s+(.+?)\s+from\s+(?:my\s+)?(.*?)\s*list$""")
+    private val addPattern = Regex("""(?i)^(?:add|put)\s+(.+?)\s+(?:to|on)\s+(?:my\s+)?(.*?)\s*(?:list|groceries)$""")
+    private val removePattern = Regex("""(?i)^(?:remove|delete)\s+(.+?)\s+from\s+(?:my\s+)?(.*?)\s*list$""")
     private val readPattern = Regex("""^(?:what'?s\s+on|what\s+is\s+on|read|show)\s+(?:my\s+)?(.*?)\s*list$""")
     private val clearPattern = Regex("""^clear\s+(?:my\s+)?(.*?)\s*list$""")
 
@@ -28,6 +28,19 @@ object ListParser {
         else explicitShoppingRead.matches(text)
     }
 
+    /** Keep item content out of command normalization, especially periods inside identifiers. */
+    fun parseItem(raw: String): ListCommand? {
+        val t = raw.trim().trimEnd('.', ',', '!', '?').trimEnd()
+        for ((pattern, op) in listOf(
+            addPattern to ListCommand.Op.ADD, removePattern to ListCommand.Op.REMOVE, checkPattern to ListCommand.Op.CHECK,
+        )) {
+            val match = pattern.matchEntire(t) ?: continue
+            val item = match.groupValues[1].ifBlank { match.groupValues.getOrNull(3).orEmpty() }.trim()
+            if (item.isNotEmpty()) return ListCommand(op, listName(match.groupValues[2].lowercase()), item)
+        }
+        return null
+    }
+
     fun parse(text: String): ListCommand? {
         val t = text.trim().replace('’', '\'')
         val shoppingQuestion = t.replace(Regex("""[.!?,;]+"""), " ").replace(Regex("""\s+"""), " ").trim()
@@ -36,19 +49,7 @@ object ListParser {
         ) {
             return ListCommand(ListCommand.Op.REMAINING)
         }
-        checkPattern.matchEntire(t)?.let {
-            val item = it.groupValues[1].ifBlank { it.groupValues[3] }.trim()
-            val list = listName(it.groupValues[2])
-            if (item.isNotEmpty()) return ListCommand(ListCommand.Op.CHECK, list, item)
-        }
-        addPattern.find(t)?.let { m ->
-            val item = m.groupValues[1].trim()
-            if (item.isNotEmpty()) return ListCommand(ListCommand.Op.ADD, listName(m.groupValues[2]), item)
-        }
-        removePattern.find(t)?.let { m ->
-            val item = m.groupValues[1].trim()
-            if (item.isNotEmpty()) return ListCommand(ListCommand.Op.REMOVE, listName(m.groupValues[2]), item)
-        }
+        parseItem(t)?.let { return it }
         readPattern.find(t)?.let { m ->
             return ListCommand(ListCommand.Op.READ, listName(m.groupValues[1]))
         }
@@ -59,5 +60,5 @@ object ListParser {
     }
 
     private fun listName(raw: String): String = raw.trim().ifEmpty { "shopping" }
-    private val checkPattern = Regex("""^(?:check off (.+?) (?:on|from) (?:my )?(.*?)\s*list|(?:bought|picked up)\s+(.+?)())$""")
+    private val checkPattern = Regex("""(?i)^(?:check off (.+?) (?:on|from) (?:my )?(.*?)\s*list|(?:bought|picked up)\s+(.+?)())$""")
 }

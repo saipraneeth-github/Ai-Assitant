@@ -304,7 +304,7 @@ class AppContainer(application: Context) {
         } else null
     }
 
-    @Volatile internal var previewResumed = false
+    internal val previewForeground = PreviewForeground()
 
     /** Side-loaded model lifecycle and local text generation. */
     val modelManager: ModelManager by lazy {
@@ -316,7 +316,7 @@ class AppContainer(application: Context) {
                     debugLoadErrors = BuildConfig.DEBUG,
                     cleanupScope = scope,
                     backendPreferences = previewBackend,
-                    gpuForeground = { previewResumed },
+                    gpuForeground = { previewForeground.resumed },
                     memoryInfo = {
                         appContext.getSystemService(android.app.ActivityManager::class.java)?.let { manager ->
                             android.app.ActivityManager.MemoryInfo().also { manager.getMemoryInfo(it) }
@@ -636,7 +636,7 @@ class AppContainer(application: Context) {
     }
     val router: SkillRouter by lazy {
         SkillRouter(
-            skills,
+            chatSkills(skills, webSkill),
             localFallback = { ctx, utterance ->
                 offlineAnswer.priceAnswerIfApplicable(ctx, utterance) ?: localIntentFallback.handle(ctx, utterance)
             },
@@ -740,3 +740,6 @@ class AppContainer(application: Context) {
         }
     }
 }
+
+// Keep this registration out of the shared skills used by routines and model tool delegation.
+internal fun chatSkills(shared: List<Skill>, web: WebSkill): List<Skill> = shared + web.explicitCommands()

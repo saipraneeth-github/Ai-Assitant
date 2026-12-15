@@ -8,6 +8,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -79,6 +80,7 @@ class Orchestrator(
     private var confirmation: Confirmation? = null
     private var approvalExpiry: Job? = null
     private var nextApprovalId = 0L
+    private var retriedApprovalId: Long? = null
     private var permissionAction: PermissionAction? = null
     private data class MicRequest(val owner: Job, val started: TimeMark, val live: Boolean)
     private var micRequest: MicRequest? = null
@@ -141,11 +143,13 @@ class Orchestrator(
             onTrigger()
             return
         }
+        // The outgoing turn clears Live in finally. Snapshot its mode before cancelling it.
+        val resumeLive = _liveVoiceActive.value
         previous.cancel()
         tts.stop()
         job = scope.launch {
             previous.join()
-            runConversation()
+            runConversation(liveMode = resumeLive)
         }
     }
 
@@ -218,6 +222,28 @@ class Orchestrator(
         _state.value = AssistantState.IDLE
     }
 
+    internal fun onQuickUndo(actionId: Long) {
+        if (actionId <= 0 || job?.isActive == true || pending != null || permissionAction != null ||
+            _state.value != AssistantState.IDLE) return
+        _transcriptCorrection.value = null
+        job = scope.launch {
+            try {
+                _state.value = AssistantState.THINKING
+                _events.emit(AssistantEvent.Heard("Undo this save"))
+                val response = try {
+                    router.quickUndo(ctx, actionId)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    AssistantResponse("I couldn't undo that action.")
+                }
+                publishResponse(response)
+            } finally {
+                _state.value = AssistantState.IDLE
+            }
+        }
+    }
+
     fun onText(text: String) {
         if (text.isBlank()) return
         _transcriptCorrection.value = null
@@ -258,6 +284,7 @@ class Orchestrator(
 
     private fun submitConfirmation(id: Long, reply: String) {
         if (_approval.value?.id != id || pending !is Confirm) return
+        val claimed = confirmation ?: return
         if (confirmationExpired()) {
             clearPending()
             return
@@ -274,6 +301,7 @@ class Orchestrator(
             var keepLive = false
             try {
                 previous?.join()
+                if (confirmation !== claimed || pending !is Confirm) return@launch
                 if (confirmationExpired()) {
                     clearPending()
                 } else if (wasLive) {
@@ -368,7 +396,6 @@ class Orchestrator(
                 speak(greeting, allowBargeIn = liveMode)
             }
             var again = true
-            var retriedConfirmation = false
             var retriedPending = false
             var completedTurns = 0
             var consecutiveLiveTimeouts = 0
@@ -377,18 +404,26 @@ class Orchestrator(
             val keepListening = liveMode || continuousVoice()
             while (again) {
                 val isApprovalTurn = pending is Confirm
-                if (confirmationExpired()) clearPending()
+                if (confirmationExpired()) {
+                    clearPending()
+                    if (completedTurns > 0) {
+                        speakPrompt("That confirmation expired. Ask again to start over.")
+                        break
+                    }
+                }
                 if (isApprovalTurn) interruptedSpeech?.fill(0)
                 val interruption = interruptedSpeech.takeUnless { isApprovalTurn }
                 interruptedSpeech = null
                 if (completedTurns > 0 && interruption == null && !_bargeInTriggered.value) delay(200L)
                 _bargeInTriggered.value = false
                 onVoicePhase(VoicePhase.LISTENING_STT)
-                val isConfirming = pending is Confirm
+                // Bind this recording to one visible card, even if a tap races a late final.
+                val approvalId = if (pending is Confirm) _approval.value?.id ?: break else null
+                val isConfirming = approvalId != null
                 val afterWake = wakeCommand && !isConfirming
                 wakeCommand = false
                 var needsAudioRelease = false
-                val result = try {
+                val capturedResult = try {
                     _captureStage.value = CaptureStage.PREPARING
                     _state.value = AssistantState.LISTENING
                     // Interruption is already recorded. Only prepare another microphone session if
@@ -419,11 +454,18 @@ class Orchestrator(
                 } finally {
                     if (needsAudioRelease) audio?.release()
                 }
-                if (isConfirming && confirmationExpired()) {
-                    clearPending()
-                    speakPrompt("That confirmation expired. Ask again to start over.")
-                    break
+                currentCoroutineContext().ensureActive()
+                if (approvalId != null) {
+                    if (confirmationExpired()) {
+                        clearPending()
+                        speakPrompt("That confirmation expired. Ask again to start over.")
+                        break
+                    }
+                    if (_approval.value?.id != approvalId || pending !is Confirm) break
                 }
+                val result = if (isConfirming && capturedResult is SttResult.Text &&
+                    isNonSpeechNoise(capturedResult.text, confirming = true)
+                ) SttResult.Failure(SttFailure.NO_MATCH) else capturedResult
                 when (result) {
                     is SttResult.Failure -> {
                         if (afterWake && (result.reason == SttFailure.NO_MATCH || result.reason == SttFailure.TIMEOUT)) {
@@ -437,15 +479,24 @@ class Orchestrator(
                             clearPending()
                             break
                         }
-                        if (pending is Confirm && !confirmationExpired()) {
-                            // Never auto-cancel an active confirmation card on STT failure/timeout:
-                            // retry voice once, then leave the on-screen Confirm/Cancel buttons active!
-                            if (!retriedConfirmation && result.reason in retryableSpeechFailures) {
-                                retriedConfirmation = true
+                        if (approvalId != null) {
+                            // Only a missed reply earns a spoken retry. Never silently reopen a
+                            // busy/denied mic, replace the card or extend the approval deadline.
+                            if (retriedApprovalId != approvalId &&
+                                result.reason in setOf(SttFailure.NO_MATCH, SttFailure.TIMEOUT, SttFailure.OTHER)
+                            ) {
+                                retriedApprovalId = approvalId
                                 speakPrompt("Say yes to confirm, no to cancel, or tap a button on screen.")
                                 continue
                             }
-                            again = false
+                            val reason = when (result.reason) {
+                                SttFailure.NO_PERMISSION -> "For voice, allow microphone access in app settings."
+                                SttFailure.BUSY -> "The microphone is busy."
+                                SttFailure.UNAVAILABLE -> "Speech recognition isn't available."
+                                SttFailure.NETWORK -> Spoken.NETWORK
+                                else -> Spoken.DIDNT_CATCH
+                            }
+                            speakPrompt("$reason Tap Confirm or Cancel on screen.")
                             break
                         }
                         if (pending != null && !retriedPending && result.reason in retryableSpeechFailures) {
@@ -595,6 +646,7 @@ class Orchestrator(
     private fun confirmationExpired() = confirmation?.started?.elapsedNow()?.let { it >= 45.seconds } == true
 
     private fun hideApproval() {
+        retriedApprovalId = null
         approvalExpiry?.cancel()
         approvalExpiry = null
         _approval.value = null

@@ -1,7 +1,7 @@
 package com.example.myassistant.nlu
 
 /** A parsed note command. [text] is only set for ADD. */
-data class NoteCommand(val op: Op, val text: String = "") {
+data class NoteCommand(val op: Op, val text: String = "", val readLimit: Int = 5) {
     enum class Op { ADD, READ, DELETE_LAST }
 }
 
@@ -17,7 +17,7 @@ object NoteParser {
 
     fun parse(text: String): NoteCommand? {
         val t = text.trim()
-        if (readPattern.matches(t)) return NoteCommand(NoteCommand.Op.READ)
+        if (readPattern.matches(t)) return NoteCommand(NoteCommand.Op.READ, readLimit = if (t.endsWith("note")) 1 else 5)
         if (deleteLastPattern.matches(t)) return NoteCommand(NoteCommand.Op.DELETE_LAST)
         addPattern.find(t)?.let { m ->
             val body = m.groupValues[2].trim()

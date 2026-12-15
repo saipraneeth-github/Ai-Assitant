@@ -41,7 +41,6 @@ class AndroidTtsEngine(
         val locale: Locale,
         val voiceId: String,
         val rate: Float,
-        val allowDefaultLocale: Boolean = false,
         val audioUsage: Int = AudioAttributes.USAGE_MEDIA,
     )
 
@@ -81,7 +80,7 @@ class AndroidTtsEngine(
 
     override suspend fun speak(text: String) {
         val preferences = speechPreferences().normalized()
-        speakWith(text, Configuration(preferences.locale(), preferences.voiceId, preferences.rate, allowDefaultLocale = true))
+        speakWith(text, Configuration(preferences.locale(), preferences.voiceId, preferences.rate))
     }
 
     override suspend fun speakForLive(text: String) {
@@ -92,7 +91,6 @@ class AndroidTtsEngine(
                 preferences.locale(),
                 preferences.voiceId,
                 preferences.rate,
-                allowDefaultLocale = true,
                 audioUsage = AudioAttributes.USAGE_ASSISTANT,
             ),
         )
@@ -209,10 +207,8 @@ class AndroidTtsEngine(
                 .build())
             val voices = installedVoices(engine, configuration.locale)
             val ordered = voices.sortedBy { it.name != configuration.voiceId }
-            val defaultLocale = Locale.getDefault()
-            val voiceSelected = ordered.any { engine.setVoice(it) == TextToSpeech.SUCCESS } ||
-                (configuration.allowDefaultLocale && defaultLocale.language != configuration.locale.language &&
-                    installedVoices(engine, defaultLocale).any { engine.setVoice(it) == TextToSpeech.SUCCESS })
+            // Never silently speak a reply in the device's unrelated default language.
+            val voiceSelected = ordered.any { engine.setVoice(it) == TextToSpeech.SUCCESS }
             if (!voiceSelected) {
                 Log.w(TAG, "No usable TTS voice for locale")
                 false

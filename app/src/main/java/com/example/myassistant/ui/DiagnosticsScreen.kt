@@ -44,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.myassistant.MyAssistantApp
@@ -113,8 +114,18 @@ internal fun DiagnosticsScreen(
     val teluguInstalled = remember(refreshTick) { container.indicSpeechRecognition.isInstalled("te") }
     val odiaInstalled = remember(refreshTick) { container.indicSpeechRecognition.isInstalled("or") }
     val odiaVoiceInstalled = remember(refreshTick) { container.indicVoicePlayback.isInstalled("or") }
-    val activeModelInstalled = modelStatus.any { it.installed }
-    val modelLoaded = container.modelManager.llm.isLoaded
+    val selected by container.modelManager.selection.collectAsState()
+    val activeModelInstalled = modelStatus.selectedInstalled(selected.id)
+    var modelLoaded by remember(selected) { androidx.compose.runtime.mutableStateOf(viewModel.isModelLoaded) }
+    androidx.compose.runtime.LaunchedEffect(lifecycleOwner, selected, refreshTick) {
+        viewModel.refreshModelStatus()
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                modelLoaded = viewModel.isModelLoaded
+                kotlinx.coroutines.delay(1_000L)
+            }
+        }
+    }
 
     Scaffold(
         containerColor = colors.background,
@@ -122,7 +133,6 @@ internal fun DiagnosticsScreen(
             AssistantHeader("Diagnostics", onBack) {
                 AssistantIconAction(AssistantIcon.REFRESH, "Refresh diagnostics", onClick = {
                     refreshTick++
-                    viewModel.refreshModelStatus()
                 })
             }
         },
@@ -196,7 +206,7 @@ internal fun DiagnosticsScreen(
             }
 
             DiagnosticCard("On-Device AI & Speech Packs") {
-                DiagnosticRow("Local Gemma Model", if (modelLoaded) "LOADED IN RAM" else if (activeModelInstalled) "INSTALLED (IDLE)" else "NOT INSTALLED", activeModelInstalled)
+                DiagnosticRow("Selected: ${selected.id}", bundleStatusLabel(true, activeModelInstalled, modelLoaded), activeModelInstalled)
                 DiagnosticRow("Telugu Offline ASR (te)", if (teluguInstalled) "INSTALLED" else "MISSING", teluguInstalled)
                 DiagnosticRow("Odia Offline ASR (or)", if (odiaInstalled) "INSTALLED" else "MISSING", odiaInstalled)
                 DiagnosticRow("Odia Offline Voice", if (odiaVoiceInstalled) "INSTALLED" else "MISSING", odiaVoiceInstalled)

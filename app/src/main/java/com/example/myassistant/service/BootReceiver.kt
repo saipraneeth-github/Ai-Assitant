@@ -24,6 +24,7 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action !in setOf(
                 Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED,
+                Intent.ACTION_TIMEZONE_CHANGED, Intent.ACTION_TIME_CHANGED,
                 AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED,
             )
         ) return
@@ -32,6 +33,10 @@ class BootReceiver : BroadcastReceiver() {
         scope.launch {
             try {
                 withTimeoutOrNull(7_500L) {
+                    val app = context.applicationContext as? MyAssistantApp
+                    val digestEnabled = try { app?.container?.settings?.dailyDigestEnabled?.first() == true } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+                    if (digestEnabled) DailyDigestScheduler.schedule(context)
+                    if (intent.action == Intent.ACTION_TIMEZONE_CHANGED || intent.action == Intent.ACTION_TIME_CHANGED) return@withTimeoutOrNull
                     val dao = AppDatabase.get(context).reminderDao()
                     val now = System.currentTimeMillis()
                     for (reminder in dao.pending()) {
@@ -43,11 +48,7 @@ class BootReceiver : BroadcastReceiver() {
                             maxOf(reminder.triggerAt, now + 2_000),
                         )
                     }
-                    val app = context.applicationContext as? MyAssistantApp
-                    val digestEnabled = try { app?.container?.settings?.dailyDigestEnabled?.first() == true } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
-                    if (digestEnabled) {
-                        DailyDigestScheduler.schedule(context)
-                    }
+
                 }
             } finally {
                 scope.cancel()

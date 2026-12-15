@@ -59,6 +59,41 @@ class UnifiedSpeechCoreTest {
     }
 
     @Test
+    fun interpreter_does_not_let_generic_asr_claim_a_missing_indic_pack() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val context = ContextWrapper(null)
+            var pcmOpens = 0
+            val generic = object : OfflineAsrBackend {
+                override val name = "generic"
+                override fun supports(languageCode: String) = true
+                override suspend fun transcribe(samples16k: ShortArray, request: SpeechRequest) = "unrelated"
+            }
+            val engine = UnifiedSpeechEngine(
+                context = context,
+                stateMachine = VoiceStateMachine(),
+                audioCapture = AudioCaptureManager(context),
+                vadFactory = { pcmOpens++; error("Do not capture with a generic decoder") },
+                tier1Client = null,
+                tier2Offline = OfflineAsrEngine(modelFiles.newFolder(), listOf(generic)),
+                tier3Fallback = null,
+                isOnline = { true },
+                speechLocale = { error("The assistant default must never replace the selected locale") },
+            )
+            for (tag in listOf("te-IN", "or-IN")) {
+                assertEquals(
+                    com.example.myassistant.core.SttResult.Failure(com.example.myassistant.core.SttFailure.UNAVAILABLE),
+                    engine.listenIn(java.util.Locale.forLanguageTag(tag)),
+                )
+            }
+            assertEquals(0, pcmOpens)
+            assertFalse(UnifiedSpeechEngine.needsInterpreterPack("en-IN"))
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
     fun connected_phone_still_selects_android_on_device_fallback() = runTest {
         Dispatchers.setMain(StandardTestDispatcher(testScheduler))
         try {

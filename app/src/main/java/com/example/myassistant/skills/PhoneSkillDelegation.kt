@@ -88,7 +88,7 @@ private fun groundedReminderDelegation(original: Utterance, command: String, pro
 
 // These actions must already be recognizable in the user's own turn; a model rewrite
 // may not introduce a write, change a quantity/target, or escalate a private read.
-private val exactUserIntentSkills = setOf("alarm", "timer", "device", "note", "notifications", "media", "ir_remote")
+private val exactUserIntentSkills = setOf("alarm", "timer", "device", "note", "personal_search", "notifications", "media", "ir_remote")
 
 internal fun phoneSkillDelegation(skills: List<Skill>): LocalTool<Pair<Skill, String>> {
     val available = skills.filter { it.id in commandForms }.associateBy { it.id }

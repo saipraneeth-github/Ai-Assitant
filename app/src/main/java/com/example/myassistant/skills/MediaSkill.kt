@@ -18,6 +18,9 @@ import android.provider.MediaStore
 import android.view.KeyEvent
 import com.example.myassistant.core.AssistantResponse
 import com.example.myassistant.core.Match
+import com.example.myassistant.core.PendingAction
+import com.example.myassistant.core.Spoken
+import com.example.myassistant.core.YesNo
 import com.example.myassistant.core.Skill
 import com.example.myassistant.core.SkillContext
 import com.example.myassistant.core.Utterance
@@ -30,6 +33,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+
+internal fun askSongTitle(search: suspend (String) -> AssistantResponse): AssistantResponse =
+    AssistantResponse("Which song should I look up? Say the title, and the artist if you know it.",
+        pending = object : PendingAction {
+            override suspend fun onReply(reply: Utterance): AssistantResponse {
+                if (YesNo.isNo(reply.text) || reply.text in setOf("stop", "never mind", "cancel")) {
+                    return AssistantResponse(Spoken.CANCELLED)
+                }
+                if (reply.text.isBlank() || reply.raw.length > 240) {
+                    return AssistantResponse("Please say just the title and artist.", pending = this)
+                }
+                return search(reply.raw.trim())
+            }
+        })
 
 class MediaSkill(
     private val preferredApp: suspend () -> String = { "" },
@@ -51,8 +68,14 @@ class MediaSkill(
     }
 
     override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match): AssistantResponse {
-        val context = ctx.appContext
         val action = MediaAction.valueOf(match.slots.getValue("action"))
+        if (action == MediaAction.SEARCH && match.slots.getValue("query").isBlank()) {
+            val target = match.slots.getValue("app").ifBlank { preferredApp() }
+            return askSongTitle { title ->
+                playSearch(ctx.appContext, title, target, searchOnly = true, noPlayback = true)
+            }
+        }
+        val context = ctx.appContext
         return when (action) {
             MediaAction.PLAY -> {
                 val app = match.slots.getValue("app").ifBlank { preferredApp() }
@@ -83,12 +106,8 @@ class MediaSkill(
             MediaAction.SEARCH -> {
                 val query = match.slots.getValue("query")
                 val searchOnly = match.slots["searchOnly"].toBoolean()
-                if (query.isBlank()) {
-                    AssistantResponse("Which song should I look up? Say the title, and the artist if you know it.")
-                } else {
-                    playSearch(context, query, match.slots.getValue("app").ifBlank { preferredApp() },
-                        searchOnly, noPlayback = match.slots["noPlayback"].toBoolean())
-                }
+                playSearch(context, query, match.slots.getValue("app").ifBlank { preferredApp() },
+                    searchOnly, noPlayback = match.slots["noPlayback"].toBoolean())
             }
             else -> controlPlayback(context, action)
         }

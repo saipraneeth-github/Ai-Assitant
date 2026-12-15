@@ -10,16 +10,19 @@ import com.example.myassistant.core.Spoken
 import com.example.myassistant.core.Utterance
 import com.example.myassistant.data.ReminderDao
 import com.example.myassistant.data.ReminderEntity
-import com.example.myassistant.nlu.ReminderParser
+import com.example.myassistant.nlu.ParsedTime
+import com.example.myassistant.nlu.ReminderClock
 import com.example.myassistant.nlu.TimeParser
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 
 internal class ReminderStatusSkill(
     private val reminders: ReminderDao,
     private val moveReminder: suspend (ReminderEntity, Long) -> Boolean? = { _, _ -> null },
+    private val localNow: () -> ZonedDateTime = { ZonedDateTime.now() },
     private val cancelReminder: (Long) -> Unit = {},
 ) : Skill {
     override val id = "reminder_status"
@@ -95,19 +98,20 @@ internal class ReminderStatusSkill(
             return handleDelete(utterance.text)
         }
         val query = utterance.text
-        val zone = ZoneId.systemDefault()
-        val time = TimeParser.parse(query)
-        val anyPeriod = !meridiem.containsMatchIn(query) && (time?.hour ?: -1) in 1..12
-        val explicitDay = "today" in query || "tomorrow" in query
-        val day = if ("tomorrow" in query) "tomorrow" else "today"
+        val clock = localNow()
+        val zone = clock.zone
+        val scope = parseScope(query, clock) ?: return unsupportedScope()
+        val explicitDay = scope.date != null
+        val todayDate = clock.toLocalDate()
+        val day = if (scope.date == todayDate.plusDays(1)) "tomorrow" else "today"
 
         val firedOnly = "fired" in query || "triggered" in query
         val pendingOnly = "pending" in query || "upcoming" in query
         val overdueOnly = "overdue" in query
         val missed = "missed" in query || "miss " in query
-        val now = System.currentTimeMillis()
-        val baseRows = if (explicitDay) {
-            val date = LocalDate.now(zone).plusDays(if (day == "tomorrow") 1 else 0)
+        val now = clock.toInstant().toEpochMilli()
+        val baseRows = if (scope.date != null) {
+            val date = scope.date
             val start = date.atStartOfDay(zone).toInstant().toEpochMilli()
             val end = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
             reminders.between(start, end)
@@ -119,9 +123,7 @@ internal class ReminderStatusSkill(
             if ("upcoming" in query && row.triggerAt <= now) return@filter false
             if (overdueOnly && (row.fired || row.triggerAt > now)) return@filter false
             if (missed && row.triggerAt > now) return@filter false
-            val clock = Instant.ofEpochMilli(row.triggerAt).atZone(zone)
-            time == null || (clock.minute == time.minute &&
-                (clock.hour == time.hour || (anyPeriod && clock.hour % 12 == time.hour % 12)))
+            scope.matches(row)
         }
         if (rows.isEmpty()) {
             return AssistantResponse(
@@ -130,13 +132,13 @@ internal class ReminderStatusSkill(
                     missed -> "I found no matching reminders due so far."
                     "alarm" in query -> "I found no matching reminder for $day. You can check system alarms in Clock."
                     explicitDay -> "I found no matching saved reminders for $day."
-                    firedOnly -> "I found no triggered reminders."
+                    firedOnly -> "I found no matching triggered reminders."
+                    scope.time != null -> "I found no matching pending reminders."
                     else -> "You have no pending reminders."
                 },
             )
         }
         if (canReference) recent = rows.take(8)
-        val todayDate = LocalDate.now(zone)
         val sameDayFmt = DateTimeFormatter.ofPattern("h:mm a").withZone(zone)
         val dateTimeFmt = DateTimeFormatter.ofPattern("MMM d, h:mm a").withZone(zone)
         val lines = rows.take(8).map { row ->
@@ -146,7 +148,7 @@ internal class ReminderStatusSkill(
             } else {
                 dateTimeFmt.format(instant)
             }
-            if (ReminderParser.missingTask(row.text)) return@map "$whenText — Missing task. Ask me again with the task and time."
+            if (row.text.isBlank() || row.text.trim().lowercase() in setOf("to", "reminder")) return@map "$whenText — Missing task. Ask me again with the task and time."
             val status = when {
                 row.notificationRequested == false -> "triggered, notification unavailable"
                 row.fired -> "triggered"
@@ -171,7 +173,7 @@ internal class ReminderStatusSkill(
     }
 
     private fun changeReminder(row: ReminderEntity, verb: String, time: String): AssistantResponse {
-        val zone = ZoneId.systemDefault()
+        val zone = localNow().zone
         val format = DateTimeFormatter.ofPattern("MMM d, h:mm a").withZone(zone)
         val original = format.format(Instant.ofEpochMilli(row.triggerAt))
         if (verb == "cancel" || verb == "delete") {
@@ -188,8 +190,11 @@ internal class ReminderStatusSkill(
         if (row.fired) return AssistantResponse("That reminder already triggered. Please create a new one.")
         val clock = com.example.myassistant.nlu.ReminderClock.parse(time)
             ?: return AssistantResponse("Specify a time, for example, move it to tomorrow at 6 PM.")
+        if (clock.day != null && clock.day !in setOf("today", "tomorrow")) {
+            return AssistantResponse("For a move, use today, tomorrow, or a time on the original date.")
+        }
         if (clock.needsPeriod) return AssistantResponse("Please repeat with AM or PM, for example, move it to 6 PM.")
-        val now = System.currentTimeMillis()
+        val now = localNow().toInstant().toEpochMilli()
         val target = if (clock.day == null) {
             val day = Instant.ofEpochMilli(row.triggerAt).atZone(zone).toLocalDate()
             val hour = when (clock.period) {
@@ -202,7 +207,7 @@ internal class ReminderStatusSkill(
         if (target == null) return AssistantResponse("That time has passed. Include the day and time.")
         val next = format.format(Instant.ofEpochMilli(target))
         return AssistantResponse("Move ${row.text} from $original to $next?", pending = Confirm(onYes = {
-            if (target <= System.currentTimeMillis() || reminders.byId(row.id) != row) {
+            if (target <= localNow().toInstant().toEpochMilli() || reminders.byId(row.id) != row) {
                 AssistantResponse("That reminder or time changed. Please ask again.")
             } else when (moveReminder(row, target)) {
                 true -> AssistantResponse("Moved the reminder to $next.")
@@ -219,7 +224,9 @@ internal class ReminderStatusSkill(
         bulkRequest.matchEntire(query)?.let { return confirmBatch(saved, it) }
         if (bulkWords.containsMatchIn(query)) return unsupportedScope()
 
-        if (extractDeleteTarget(query).isEmpty() && TimeParser.parse(query) == null) {
+        val scope = parseScope(query, localNow()) ?: return unsupportedScope()
+        val targetText = extractDeleteTarget(scope.remaining)
+        if (targetText.isEmpty() && scope.time == null && scope.date == null) {
             if (saved.size != 1) return askWhichReminderToDelete(saved)
             val target = saved.single()
             return AssistantResponse("Delete this reminder: ${target.text}?", pending = Confirm(onYes = {
@@ -231,15 +238,18 @@ internal class ReminderStatusSkill(
                 }
             }))
         }
-        val matches = findMatchingReminders(saved, query)
+        val matches = findMatchingReminders(saved, scope)
         return when {
             matches.isEmpty() -> {
-                val target = extractDeleteTarget(query)
+                val target = targetText
                 val hint = if (target.isNotEmpty()) " matching \"$target\"" else ""
                 AssistantResponse("I couldn't find a saved reminder$hint.")
             }
             matches.size == 1 -> {
                 val target = matches.single()
+                if (scope.date != null && scope.time == null && targetText.isEmpty()) {
+                    return changeReminder(target, "delete", "")
+                }
                 if (reminders.deleteUnchanged(target.id, target.triggerAt, target.fired, target.text) == 0) {
                     return AssistantResponse("That reminder changed. Please ask again.")
                 }
@@ -251,14 +261,15 @@ internal class ReminderStatusSkill(
     }
 
     private fun unsupportedScope() =
-        AssistantResponse("I couldn't safely narrow that request. Specify pending or fired reminders, today or tomorrow.")
+        AssistantResponse("I couldn't safely narrow that request. Use today or tomorrow and specify AM or PM, for example, tomorrow at 7 PM.")
 
     private fun confirmBatch(saved: List<ReminderEntity>, request: MatchResult? = null): AssistantResponse {
         val status = request?.groupValues?.get(1).orEmpty()
         val day = request?.groupValues?.get(2).orEmpty()
-        val zone = ZoneId.systemDefault()
-        val date = LocalDate.now(zone).plusDays(if (day == "tomorrow") 1 else 0)
-        val now = System.currentTimeMillis()
+        val clock = localNow()
+        val zone = clock.zone
+        val date = clock.toLocalDate().plusDays(if (day == "tomorrow") 1 else 0)
+        val now = clock.toInstant().toEpochMilli()
         val selected = saved.filter { row ->
             val matches = when (status) {
                 "pending" -> !row.fired
@@ -311,7 +322,8 @@ internal class ReminderStatusSkill(
                     }
                     bulkRequest.matchEntire(reply.text)?.let { return confirmBatch(candidates, it) }
                     if (bulkWords.containsMatchIn(reply.text)) return unsupportedScope()
-                    val narrowed = findMatchingReminders(candidates, reply.text)
+                    val scope = parseScope(reply.text, localNow()) ?: return unsupportedScope()
+                    val narrowed = findMatchingReminders(candidates, scope)
                     return if (narrowed.size == 1) {
                         val picked = narrowed.single()
                         if (reminders.deleteUnchanged(picked.id, picked.triggerAt, picked.fired, picked.text) == 0) {
@@ -327,30 +339,58 @@ internal class ReminderStatusSkill(
         )
     }
 
-    private fun findMatchingReminders(saved: List<ReminderEntity>, query: String): List<ReminderEntity> {
-        val zone = ZoneId.systemDefault()
-        val time = TimeParser.parse(query)
-        val anyPeriod = !meridiem.containsMatchIn(query) && (time?.hour ?: -1) in 1..12
-        val target = extractDeleteTarget(query)
+    private data class Scope(
+        val date: LocalDate?,
+        val time: ParsedTime?,
+        val zone: ZoneId,
+        val remaining: String,
+    ) {
+        fun matches(row: ReminderEntity): Boolean {
+            val local = Instant.ofEpochMilli(row.triggerAt).atZone(zone)
+            return (date == null || local.toLocalDate() == date) &&
+                (time == null || (local.hour == time.hour && local.minute == time.minute))
+        }
+    }
+
+    // A clock parser can accept a substring. Never turn a partial/failed parse into a
+    // wider search, or let a word in the title satisfy a requested calendar date.
+    private fun parseScope(query: String, now: ZonedDateTime): Scope? {
+        if (unsupportedDate.containsMatchIn(query)) return null
+        val days = dayPhrase.findAll(query).take(2).toList()
+        if (days.size > 1) return null
+        val date = when (days.singleOrNull()?.groupValues?.get(1)) {
+            "today" -> now.toLocalDate()
+            "tomorrow" -> now.toLocalDate().plusDays(1)
+            else -> null
+        }
+        val text = ReminderClock.normalizePeriod(dayPhrase.replace(query, " "))
+        val clocks = timePhrase.findAll(text).take(2).toList()
+        if (clocks.size > 1) return null
+        val remaining = timePhrase.replace(text, " ").trim()
+        if (unparsedTime.containsMatchIn(remaining)) return null
+        val time = clocks.singleOrNull()?.let { match ->
+            val phrase = match.groupValues[1]
+            val clock = ReminderClock.parse(phrase) ?: return null
+            if (clock.needsPeriod) return null
+            TimeParser.parse("at $phrase") ?: return null
+        }
+        return Scope(date, time, now.zone, remaining)
+    }
+
+    private fun findMatchingReminders(saved: List<ReminderEntity>, scope: Scope): List<ReminderEntity> {
+        val target = extractDeleteTarget(scope.remaining)
         val tokens = targetWords(target)
-        if (target.isEmpty() && time == null) return emptyList()
+        if (target.isEmpty() && scope.time == null && scope.date == null) return emptyList()
         if (target.isNotEmpty() && tokens.isEmpty()) return emptyList()
 
         return saved.filter { row ->
-            val timeOk = if (time == null) {
-                true
-            } else {
-                val clock = Instant.ofEpochMilli(row.triggerAt).atZone(zone)
-                clock.minute == time.minute &&
-                    (clock.hour == time.hour || (anyPeriod && clock.hour % 12 == time.hour % 12))
-            }
+            if (!scope.matches(row)) return@filter false
             val words = targetWords(row.text)
-            val textOk = when {
-                target.isEmpty() -> true // A parsed clock explicitly constrains a time-only request.
+            when {
+                target.isEmpty() -> true // At least one date or time constraint matched.
                 tokens.any { it.length == 1 } -> words == tokens
                 else -> words.containsAll(tokens)
             }
-            timeOk && textOk
         }
     }
 
@@ -373,11 +413,25 @@ internal class ReminderStatusSkill(
         )
         private val reminderWords = Regex("""\b(?:remind|reminder|reminders|alarm|alarms)\b""")
         private val reminderNoun = Regex("""\breminders?\b""")
-        private val meridiem = Regex("""\b(?:am|pm|morning|afternoon|evening|night)\b""")
-        private val boilerplatePrefix = Regex(
-            """^(?:please\s+)?(?:delete|remove|cancel|clear|dismiss)\s+(?:(?:my|the|a|all|saved)\s+)*reminders?\s*(?:to|for|about|at|on)?\s*""",
+        private val dayPhrase = Regex("""\b(?:(?:for|on) )?(today|tomorrow)(?:'s)?\b""")
+        private val unsupportedDate = Regex(
+            """\b(?:yesterday|tonight|next|last|before|after|except|between|until|weekends?|weekdays?|""" +
+                """(?:mon|tues|wednes|thurs|fri|satur|sun)days?|mon|tue|wed|thu|fri|sat|sun|""" +
+                """jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|""" +
+                """aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b""",
         )
-        private val timePhrase = Regex("""\b(?:at|for)\s+\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?|am|pm)?\b|\b\d{1,2}:\d{2}\s*(?:am|pm)?\b|\b\d{1,2}\s*(?:am|pm)\b""")
+        private val unparsedTime = Regex(
+            """\b(?:at|am|pm|half|quarter|noon|midnight|hours?|minutes?|days?|weeks?|months?)\b|:|\b\d""",
+        )
+        private val boilerplatePrefix = Regex(
+            """^(?:please\s+)?(?:delete|remove|cancel|clear|dismiss)\s+(?:(?:my|the|a|all|saved)\s+)*reminders?\b\s*(?:(?:to|for|about|on)\b)?\s*""",
+        )
+        private val timePhrase = Regex(
+            """\b(?:(?:at|for) )?(\d{1,2}(?::\d{2}| \d{2})? ?(?:am|pm)|\d{1,2}:\d{2}|(?<=at )\d{1,2}|""" +
+                """noon|midnight|(?:half past|quarter past|quarter to) \w+ ?(?:am|pm)?|""" +
+                """(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve) """ +
+                """(?:thirty|fifteen|twenty|forty|five|ten)(?: (?:am|pm))?)\b""",
+        )
 
         internal fun isStatusQuestion(text: String): Boolean =
             queryLead.containsMatchIn(text) && reminderWords.containsMatchIn(text) &&
@@ -397,7 +451,6 @@ internal class ReminderStatusSkill(
             s = s.replace(boilerplatePrefix, "")
             s = s.replace(Regex("""^(?:please\s+)?(?:delete|remove|cancel|clear|dismiss)\s+(?:(?:my|the|a)\s+)*"""), "")
             s = s.replace(Regex("""\s*\breminders?\b\s*$"""), "")
-            s = s.replace(timePhrase, " ")
             return s.replace(Regex("""\s+"""), " ").trim()
         }
     }

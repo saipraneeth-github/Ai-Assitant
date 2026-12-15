@@ -54,6 +54,23 @@ class PersonalSearchSkillTest {
         assertTrue(response.display.contains("delete my last note"))
     }
 
+    @Test fun only_a_user_requested_search_can_retrieve_personal_content() = runTest {
+        seed()
+        val registry = LocalToolRegistry(phoneSkillDelegation(listOf(skill())))
+        val proposal = """{"intent":"phone_skill","skill":"personal_search","command":"search my notes for bike"}"""
+        for (question in listOf("Check which places are worth visiting with friends", "Search my notes for car")) {
+            assertNull(registry.dispatch(proposal, stubContext, Utterance(question), question))
+        }
+        val request = "Search my notes for bike"
+        val result = checkNotNull(registry.dispatch(proposal, stubContext, Utterance(request), request))
+        assertTrue(result.keyPoints.single().contains("Bike warranty"))
+        val search = skill()
+        val memoryOnly = Utterance("What did I say about Friday?")
+        val response = search.run(stubContext, memoryOnly, checkNotNull(search.match(memoryOnly)))
+        assertTrue(response.display.contains("bike service"))
+        assertTrue(!response.display.contains("delete my last note"))
+    }
+
     @Test fun search_my_notes_for_warranty_matches() = runTest {
         seed()
         val search = skill()

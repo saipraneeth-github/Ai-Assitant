@@ -14,6 +14,7 @@ internal data class LocalDocumentResult(
     val text: String,
     val pageCount: Int = 0,
     val note: String? = null,
+    val exceedsLimit: Boolean = false,
 )
 
 /**
@@ -24,7 +25,12 @@ internal data class LocalDocumentResult(
 internal object LocalDocumentReader {
     private const val MAX_TEXT_BYTES = 64 * 1024
     private const val MAX_PDF_BYTES = 4 * 1024 * 1024
-    private const val MAX_OUTPUT_CHARS = 18_000
+    private const val MAX_OUTPUT_CHARS = PersonalDocumentStore.MAX_DOC_CHARS
+
+    private fun tooLarge(title: String) = LocalDocumentResult(
+        title, "", note = "File is too long. Share a shorter section (up to 18,000 characters; 64 KiB for text, 4 MiB for PDFs).",
+        exceedsLimit = true,
+    )
 
     suspend fun read(context: Context, uri: Uri, mimeType: String?): LocalDocumentResult? =
         withContext(Dispatchers.IO) {
@@ -40,7 +46,9 @@ internal object LocalDocumentReader {
                     title.endsWith(".md", ignoreCase = true) ||
                     title.endsWith(".csv", ignoreCase = true) -> {
                     val bytes = readCappedBytes(context, uri, MAX_TEXT_BYTES) ?: return@withContext null
-                    val text = bytes.toString(Charsets.UTF_8).trim().take(MAX_OUTPUT_CHARS)
+                    if (bytes.size > MAX_TEXT_BYTES) return@withContext tooLarge(title)
+                    val text = bytes.toString(Charsets.UTF_8).trim()
+                    if (text.length > MAX_OUTPUT_CHARS) return@withContext tooLarge(title)
                     if (text.isEmpty()) null else LocalDocumentResult(title = title, text = text)
                 }
                 else -> null
@@ -54,8 +62,10 @@ internal object LocalDocumentReader {
             } ?: 0
         }.getOrDefault(0)
         val bytes = readCappedBytes(context, uri, MAX_PDF_BYTES) ?: return null
-        val extracted = extractPdfText(bytes).take(MAX_OUTPUT_CHARS).trim()
-        return if (extracted.length >= 24) {
+        if (bytes.size > MAX_PDF_BYTES) return tooLarge(title)
+        val extracted = extractPdfText(bytes).trim()
+        if (extracted.length > MAX_OUTPUT_CHARS) return tooLarge(title)
+        return if (extracted.isNotBlank()) {
             LocalDocumentResult(title = title, text = extracted, pageCount = pages)
         } else {
             val pageNote = if (pages > 0) " ($pages pages)" else ""
@@ -63,7 +73,7 @@ internal object LocalDocumentReader {
                 title = title,
                 text = "",
                 pageCount = pages,
-                note = "This PDF$pageNote appears to be scanned/image-only without an embedded text layer.",
+                note = "No readable text extracted from this PDF$pageNote. Try Private Lens for scanned pages.",
             )
         }
     }
@@ -91,13 +101,17 @@ internal object LocalDocumentReader {
             val streamStart = startMatch.range.last + 1
             val endMatch = endStreamToken.find(raw, streamStart) ?: break
             val streamEnd = endMatch.range.first
-            val headerWindow = raw.substring((startMatch.range.first - 180).coerceAtLeast(0), startMatch.range.first)
+            // Only the current object's dictionary describes this stream.
+            val headerWindow = raw.substring(maxOf(pos, startMatch.range.first - 1024), startMatch.range.first)
+                .substringAfterLast("endobj")
             if (headerWindow.contains("FlateDecode") && streamEnd > streamStart) {
                 val compressed = pdfBytes.copyOfRange(streamStart, streamEnd)
                 val inflated = inflateQuietly(compressed)
                 if (inflated != null) {
                     extractTextOperators(String(inflated, Charsets.ISO_8859_1), chunks)
                 }
+            } else if (!headerWindow.contains("/Filter") && !headerWindow.contains("/Image") && streamEnd > streamStart) {
+                extractTextOperators(raw.substring(streamStart, streamEnd), chunks)
             }
             pos = endMatch.range.last + 1
         }
@@ -164,8 +178,8 @@ internal object LocalDocumentReader {
             val out = ByteArrayOutputStream()
             val buf = ByteArray(8192)
             var total = 0
-            while (total < maxBytes) {
-                val read = input.read(buf, 0, minOf(buf.size, maxBytes - total))
+            while (total <= maxBytes) {
+                val read = input.read(buf, 0, minOf(buf.size, maxBytes + 1 - total))
                 if (read <= 0) break
                 out.write(buf, 0, read)
                 total += read

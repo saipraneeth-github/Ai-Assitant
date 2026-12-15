@@ -30,7 +30,7 @@ import kotlin.random.Random
  * - Local parking spot memory ("I parked at B2 pillar 14" / "where did I park?")
  * - Quick clipboard read / clear
  */
-internal class QuickUtilitySkill(private val isFocused: () -> Boolean = { true }) : Skill {
+internal class QuickUtilitySkill(private val currentDate: () -> LocalDate = { LocalDate.now() }, private val isFocused: () -> Boolean = { true }) : Skill {
     override val id = "quick_utility"
 
     @Volatile
@@ -190,13 +190,19 @@ internal class QuickUtilitySkill(private val isFocused: () -> Boolean = { true }
     private fun formatDaysUntil(monthRaw: String, dayRaw: String, yearRaw: String): String {
         val month = parseMonth(monthRaw) ?: return "I couldn't read that month."
         val day = dayRaw.toIntOrNull() ?: return "I couldn't read that day."
-        val today = LocalDate.now()
-        val year = yearRaw.toIntOrNull() ?: today.year
-        val candidate = runCatching { LocalDate.of(year, month, day) }.getOrNull()
+        val today = currentDate()
+        // MonthDay.atYear silently changes February 29 to February 28 in non-leap years.
+        val monthDay = runCatching { java.time.MonthDay.of(month, day) }.getOrNull()
             ?: return "That doesn't look like a valid date."
-        val target = if (yearRaw.isBlank() && candidate.isBefore(today)) {
-            runCatching { LocalDate.of(today.year + 1, month, day) }.getOrNull() ?: candidate
-        } else candidate
+        val target = if (yearRaw.isNotBlank()) {
+            val year = yearRaw.toIntOrNull()?.takeIf { it > 0 && monthDay.isValidYear(it) }
+                ?: return "That doesn't look like a valid date."
+            monthDay.atYear(year)
+        } else {
+            var year = today.year
+            while (!monthDay.isValidYear(year) || monthDay.atYear(year).isBefore(today)) year++
+            monthDay.atYear(year)
+        }
         val days = ChronoUnit.DAYS.between(today, target)
         return when {
             days == 0L -> "That's today."
@@ -271,7 +277,7 @@ internal class QuickUtilitySkill(private val isFocused: () -> Boolean = { true }
         val readClipboard = Regex("""^(?:read|show)\s+(?:my\s+)?clipboard$|^what(?:'s| is)\s+(?:on|in)\s+(?:my\s+)?clipboard$""", RegexOption.IGNORE_CASE)
         val clearClipboard = Regex("""^(?:clear|empty)\s+(?:my\s+)?clipboard$""", RegexOption.IGNORE_CASE)
         val worldClock = Regex("""^(?:what(?:'s| is)\s+the\s+time|what\s+time\s+is\s+it|current\s+time)\s+in\s+([a-z ]+)$""", RegexOption.IGNORE_CASE)
-        val daysUntil = Regex("""^(?:how\s+many\s+)?days\s+(?:until|till|to)\s+([a-z]+)\s+(\d{1,2})(?:[,\s]+(\d{4}))?$""", RegexOption.IGNORE_CASE)
+        val daysUntil = Regex("""^(?:(?:how\s+many|number\s+of)\s+)?days\s+(?:(?:are\s+)?(?:left|remaining)\s+|are\s+there\s+)?(?:until|till|to)\s+(?:the\s+)?([a-z]+)\s+(\d{1,2})(?:st|nd|rd|th)?(?:[,\s]+(\d{4}))?$""", RegexOption.IGNORE_CASE)
         val splitBill = Regex("""^split\s+([\d,]+(?:\.\d+)?)\s+(?:by|among|between)\s+(\d+)(?:\s+people)?$""", RegexOption.IGNORE_CASE)
         val gstCalc = Regex("""^(\d+(?:\.\d+)?)\s*(?:%|percent)\s+gst\s+on\s+([\d,]+(?:\.\d+)?)$""", RegexOption.IGNORE_CASE)
         val discountCalc = Regex("""^(\d+(?:\.\d+)?)\s*(?:%|percent)\s+(?:discount|off)\s+(?:on\s+)?([\d,]+(?:\.\d+)?)$""", RegexOption.IGNORE_CASE)

@@ -16,6 +16,26 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WriteAssistSkillTest {
+    @Test fun draft_and_rewrite_pass_raw_payloads_and_never_send() = runTest {
+        val input = "Deploy v1.2.RC to Test.User@Example.invalid,  Ref AbC-X!\nLine TWO."
+        var seen = ""
+        val engine = object : com.example.myassistant.core.LlmEngine by FakeLlmEngine(emptyList()) {
+            override suspend fun generate(prompt: String, maxTokens: Int): String {
+                seen = prompt
+                return "Synthetic draft"
+            }
+        }
+        val recorder = RecordingSkill("note")
+        val assist = WriteAssistSkill(engine, notes, recorder) { true }
+        for (prefix in listOf("Draft a reply saying: ", "REWRITE this Professionally, ")) {
+            val u = Utterance(prefix + input)
+            val response = assist.run(stubContext, u, checkNotNull(assist.match(u)))
+            assertTrue(seen.contains("<text>\n$input\n</text>"))
+            assertNull(response.pending)
+            assertTrue(recorder.calls.isEmpty())
+        }
+    }
+
     private val notes = TestNoteDao()
 
     private fun skill(output: String, recorder: RecordingSkill = RecordingSkill("note"), modelAvailable: Boolean = true) =

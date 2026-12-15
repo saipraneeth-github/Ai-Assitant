@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Jarvis Preview</string>
+    <string name="notification_access_label">Jarvis Preview notification reading</string>
+    <string name="widget_talk">Talk to Jarvis Preview</string>
+    <string name="tile_label">Jarvis Preview</string>
+    <string name="widget_label">Jarvis Preview</string>
+    <string name="voice_service_title">Jarvis Preview Voice Core</string>
+</resources>

@@ -337,7 +337,7 @@ internal fun PrivateLensDialog(
     onPickDocument: (prompt: String, saveToSecondBrain: Boolean) -> Unit,
 ) {
     var prompt by remember { mutableStateOf("") }
-    var saveToSecondBrain by remember { mutableStateOf(true) }
+    var saveToSecondBrain by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
 
     AlertDialog(
@@ -400,7 +400,7 @@ internal fun PrivateLensDialog(
                         onCheckedChange = { saveToSecondBrain = it },
                     )
                     Text(
-                        text = "Also index into my Second Brain",
+                        text = "Also index in Second Brain (50 files max; no auto-delete)",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurface,
                     )

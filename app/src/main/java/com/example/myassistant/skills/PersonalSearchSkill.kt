@@ -60,9 +60,20 @@ internal class PersonalSearchSkill(
 
     override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match): AssistantResponse {
         val topic = match.slots.getValue("topic")
-        val hits = retrieve(topic)
+        // Scope the search before ranking: a chat mentioning a topic isn't a saved note.
+        val scope = scopedSearch.find(utterance.text)?.groupValues?.get(1)
+        val allowed = when (scope) {
+            "notes" -> setOf("note")
+            "reminders" -> setOf("reminder")
+            "lists" -> setOf("List")
+            "chats" -> setOf("Past chat (you)", "Past chat (assistant)")
+            "documents", "pdfs" -> setOf("Document")
+            else -> null // Broad memory/second-brain search.
+        }
+        val hits = retrieve(topic, allowed)
         if (hits.isEmpty()) {
-            return AssistantResponse("I couldn't find anything about $topic in your notes, reminders, lists, memory, documents, or past chats.")
+            val where = if (allowed != null) scope else "notes, reminders, lists, memory, documents, or past chats"
+            return AssistantResponse("I couldn't find anything about $topic in your $where.")
         }
         val lines = hits.map { it.display }
         if (match.slots["mode"] == "ask" && llm != null && modelAvailable()) {
@@ -80,13 +91,15 @@ internal class PersonalSearchSkill(
         else "I found ${hits.size} matches about $topic. ${hits.first().plain}"
         return AssistantResponse(
             spoken = spoken,
-            display = (lines + "" + "Say \"clean up my last note\" to rewrite, or \"delete my last note\" to remove.").joinToString("\n"),
+            display = lines.joinToString("\n") + if (hits.any { it.source == "note" }) {
+                "\n\nSay \"clean up my last note\" to rewrite, or \"delete my last note\" to remove."
+            } else "",
             keyPoints = lines,
         )
     }
 
-    private suspend fun retrieve(topic: String): List<Hit> =
-        knowledgeIndex.search(topic, limit = 5, maxTotalChars = 1_500, minScore = 0.5).map { item ->
+    private suspend fun retrieve(topic: String, allowed: Set<String>?): List<Hit> =
+        knowledgeIndex.search(topic, limit = 5, maxTotalChars = 1_500, minScore = 0.5, allowedSources = allowed).map { item ->
             val label = if (item.timestampMs > 0L) stamp(item.timestampMs) else "saved memory"
             Hit(item.source, item.text, label)
         }
@@ -125,6 +138,7 @@ internal class PersonalSearchSkill(
     }
 
     private companion object {
+        val scopedSearch = Regex("""^(?:search|find|check|ask|what do) my (notes|reminders|lists|chats|documents|pdfs)\b""")
         val recallPatterns = listOf(
             Regex("""^what did i (?:say|note|write) about (.+)$"""),
             Regex("""^(?:search|find|check) my (?:notes|reminders|memory|chats|documents|pdfs|lists|second brain) for (.+)$"""),

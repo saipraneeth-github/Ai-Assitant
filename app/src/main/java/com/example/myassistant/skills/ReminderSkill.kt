@@ -19,8 +19,9 @@ import com.example.myassistant.data.ReminderEntity
 import com.example.myassistant.nlu.ReminderParser
 import com.example.myassistant.nlu.ReminderClock
 import com.example.myassistant.service.ReminderScheduler
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 
@@ -38,26 +39,18 @@ class ReminderSkill(
 
     private val reminderDao = database.reminderDao()
 
-    // Routing is stable for a given phrase; the trigger time is computed at match time (≈ run time).
-    override fun match(utterance: Utterance): Match? {
-        val request = ReminderParser.normalizeRequest(utterance.text) ?: return null
-        ReminderParser.timeOnly(request.removePrefix("remind me "))?.let {
-            return Match(1f, mapOf("timeOnly" to it))
-        }
-        ReminderClock.ambiguousRequest(request)?.let {
-            return Match(1.0f, mapOf("clarify" to "true"))
-        }
-        val cmd = ReminderParser.parse(utterance.text, nowMillis()) ?: return Match(
-            1f, mapOf("task" to request.removePrefix("remind me ").removePrefix("to ")),
-        )
-        return Match(1.0f, mapOf("text" to cmd.text, "triggerAt" to cmd.triggerAtEpochMs.toString()))
-    }
+    override fun match(utterance: Utterance): Match? = matchReminder(utterance.text, nowMillis())
 
     override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match): AssistantResponse {
+        if ("unsupported" in match.slots) {
+            return AssistantResponse(
+                "I couldn't schedule that. Use a one-time reminder with today, tomorrow, or a weekday and a time.",
+            )
+        }
         match.slots["timeOnly"]?.let { time ->
             return AssistantResponse("What should I remind you about?", pending = object : PendingAction {
                 override suspend fun onReply(reply: Utterance): AssistantResponse {
-                    if (reply.text in setOf("cancel", "stop", "no")) return AssistantResponse(Spoken.CANCELLED)
+                    if (reply.text in cancelReminderReplies) return AssistantResponse(Spoken.CANCELLED)
                     if (ReminderParser.missingTask(reply.text)) {
                         return AssistantResponse("I still need the task. What should I remind you about?", pending = this)
                     }
@@ -77,7 +70,7 @@ class ReminderSkill(
             val task = match.slots.getValue("task")
             if (task.isBlank()) return AssistantResponse("What should I remind you about?", pending = object : PendingAction {
                 override suspend fun onReply(reply: Utterance): AssistantResponse =
-                    if (reply.text in setOf("cancel", "stop", "no")) AssistantResponse(Spoken.CANCELLED)
+                    if (reply.text in cancelReminderReplies) AssistantResponse(Spoken.CANCELLED)
                     else askTime(ctx, reply.raw.trim())
             })
             return askTime(ctx, task)
@@ -122,15 +115,13 @@ class ReminderSkill(
             return AssistantResponse("I couldn't schedule that reminder. Try again.")
         }
 
-        val diffMin = (triggerAt - nowMillis()) / 60000
-        val timeStr = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(triggerAt))
-        val whenPhrase = if (diffMin in 1..59) "in $diffMin minutes" else "at $timeStr"
+        val whenPhrase = reminderReadback(triggerAt, nowMillis())
         val result = if (exact) {
             AssistantResponse("Okay, I'll remind you $whenPhrase.")
         } else {
-            AssistantResponse("Okay, I'll remind you around $whenPhrase (exact alarms are off).")
+            AssistantResponse("Okay, I'll remind you $whenPhrase. It may be late because exact alarms are off.")
         }
-        return result.copy(panel = com.example.myassistant.core.ResponsePanel.REMINDERS)
+        return result.copy(panel = com.example.myassistant.core.ResponsePanel.REMINDERS, undoActionId = logId)
     }
 
     private fun askTime(ctx: SkillContext, task: String): AssistantResponse =
@@ -139,15 +130,51 @@ class ReminderSkill(
         }
 }
 
+private val cancelReminderReplies = setOf("cancel", "stop", "close", "no", "never mind", "nevermind", "abort")
+
+internal fun matchReminder(text: String, now: Long): Match? {
+    val request = ReminderParser.normalizeRequest(text) ?: return null
+    val unsupported = Match(1f, mapOf("unsupported" to "true"))
+    if (ReminderParser.unsupportedSchedule(request)) return unsupported
+    val rest = request.removePrefix("remind me ")
+    ReminderParser.timeOnly(rest)?.let { return Match(1f, mapOf("timeOnly" to it)) }
+    ReminderClock.requestClock(request)?.let { (task, clock) ->
+        if (ReminderParser.missingTask(task)) return unsupported
+        val resolved = clock.resolveForToday(now)
+        if (resolved.needsPeriod) return Match(1f, mapOf("clarify" to "true"))
+        val trigger = resolved.triggerAt(now) ?: return unsupported
+        return Match(1f, mapOf("text" to task, "triggerAt" to trigger.toString()))
+    }
+    ReminderParser.parse(text, now)?.let {
+        return Match(1f, mapOf("text" to it.text, "triggerAt" to it.triggerAtEpochMs.toString()))
+    }
+    // Do not carry an unparsed date into the task and then silently default to today.
+    if (ReminderClock.dayToken.containsMatchIn(rest)) return unsupported
+    return Match(1f, mapOf("task" to rest.removePrefix("to ")))
+}
+
+internal fun reminderReadback(triggerAt: Long, nowMillis: Long): String {
+    val zone = ZoneId.systemDefault()
+    val today = Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate()
+    val at = Instant.ofEpochMilli(triggerAt).atZone(zone)
+    val day = when (at.toLocalDate()) {
+        today -> "today"
+        today.plusDays(1) -> "tomorrow"
+        else -> "on " + at.format(DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.ENGLISH))
+    }
+    val format = if ((triggerAt - nowMillis) < 60_000) "h:mm:ss a" else "h:mm a"
+    return "$day at " + at.format(DateTimeFormatter.ofPattern(format, Locale.ENGLISH))
+}
+
 internal fun askReminderTime(
     prompt: String,
     nowMillis: () -> Long = System::currentTimeMillis,
     schedule: suspend (Long) -> AssistantResponse,
 ): AssistantResponse = AssistantResponse(prompt, pending = object : PendingAction {
     override suspend fun onReply(reply: Utterance): AssistantResponse {
-        if (reply.text in setOf("cancel", "stop", "close", "never mind")) return AssistantResponse(Spoken.CANCELLED)
+        if (reply.text in cancelReminderReplies) return AssistantResponse(Spoken.CANCELLED)
         ReminderParser.relativeSeconds(reply.text)?.let { return schedule(nowMillis() + it * 1000L) }
-        val clock = ReminderClock.parse(reply.text)
+        val clock = ReminderClock.parse(reply.text)?.resolveForToday(nowMillis())
             ?: return askReminderTime("Say a time, like in ten minutes or at 6 P.M.", nowMillis, schedule)
         if (clock.needsPeriod) return clarifyReminderPeriod(clock, nowMillis, schedule)
         return clock.triggerAt(nowMillis())?.let { schedule(it) }
@@ -162,22 +189,25 @@ internal fun clarifyReminderPeriod(
 ): AssistantResponse = AssistantResponse(
     "A.M. or P.M.?",
     pending = object : PendingAction {
+        private val askedAt = nowMillis()
+
         override suspend fun onReply(reply: Utterance): AssistantResponse {
-            if (reply.text in setOf("cancel", "stop", "no", "never mind", "abort")) {
+            if (reply.text in cancelReminderReplies) {
                 return AssistantResponse(Spoken.CANCELLED)
             }
             val parsedReply = ReminderClock.parse(reply.text)
-            val resolvedClock = if (parsedReply != null && !parsedReply.needsPeriod) {
-                parsedReply
+            val resolvedClock = if (parsedReply != null) {
+                // A replacement clock changes time only. An explicit new date overrides the old one.
+                parsedReply.copy(day = parsedReply.day ?: clock.day)
             } else {
                 val period = ReminderClock.extractPeriod(reply.text)
-                    ?: return AssistantResponse(
-                        "Say A.M. or morning, or P.M. or evening.",
-                        pending = this,
-                    )
+                    ?: return AssistantResponse("Say A.M. or P.M., or give a complete time.", pending = this)
                 clock.copy(period = period)
             }
-            val trigger = resolvedClock.triggerAt(nowMillis())
+            if (resolvedClock.needsPeriod) return clarifyReminderPeriod(resolvedClock, nowMillis, schedule)
+            val now = nowMillis()
+            val reference = if (clock.day != null && parsedReply?.day == null) askedAt else now
+            val trigger = resolvedClock.triggerAt(reference)?.takeIf { it > now }
                 ?: return AssistantResponse("That time has already passed.")
             return schedule(trigger)
         }

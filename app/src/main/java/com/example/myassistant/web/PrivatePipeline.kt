@@ -172,6 +172,7 @@ internal class PrivatePipeline(
         query: String?,
     ): AssistantResponse {
         val prompt = summaryPrompt(ranked, query)
+        val fromWeb = sources.isNotEmpty()
         val speech = if (onStreamTts) tts else SilentTts
         suspend fun attempt(extra: String): SummaryStreamParser.Result? = try {
             val tokens = llm.generateStream(prompt + extra, maxOutputTokens).onEach {
@@ -196,7 +197,7 @@ internal class PrivatePipeline(
                 display = fallback,
                 keyPoints = fallbackSentences.take(2),
                 sources = sources,
-                origin = AnswerOrigin.WEB,
+                origin = if (fromWeb) AnswerOrigin.WEB else AnswerOrigin.LOCAL,
             )
         }
         return AssistantResponse(
@@ -204,7 +205,7 @@ internal class PrivatePipeline(
             display = result.summary,
             keyPoints = result.keyPoints,
             sources = sources,
-            origin = AnswerOrigin.WEB,
+            origin = if (fromWeb) AnswerOrigin.WEB else AnswerOrigin.GEMMA,
         )
     }
 

@@ -22,11 +22,14 @@ internal class BriefingSkill(
     private val listItemDao: ListItemDao,
     private val weather: WeatherSkill,
     private val countNotifications: (SkillContext) -> Int = ::visibleBriefingNotifications,
+    private val nowMillis: () -> Long = System::currentTimeMillis,
     private val homeCity: suspend () -> String,
 ) : Skill {
     override val id = "briefing"
 
     override fun match(utterance: Utterance): Match? {
+        // A bare greeting must not trigger a private summary or tie with GreetingSkill.
+        if (utterance.text == "good morning") return null
         val day = agendaCommands[utterance.text]
         if (day != null) return Match(1f, mapOf("agenda" to day))
         val includeWeather = utterance.text.endsWith(" with weather")
@@ -43,7 +46,15 @@ internal class BriefingSkill(
         val points = mutableListOf<String>()
         val spokenParts = mutableListOf<String>()
 
-        val upcoming = reminderDao.pending()
+        val pending = reminderDao.pending().filterNot { it.fired }
+        val now = nowMillis()
+        val upcoming = pending.filter { it.triggerAt > now }.sortedBy { it.triggerAt }
+        val overdue = pending.size - upcoming.size
+        if (overdue > 0) {
+            val line = "$overdue overdue reminder${if (overdue == 1) "" else "s"}."
+            points += line
+            spokenParts += line
+        }
         if (upcoming.isNotEmpty()) {
             val next = upcoming.first()
             val formattedTime = briefingTime(next.triggerAt)
@@ -54,7 +65,7 @@ internal class BriefingSkill(
             }
             points += summary
             spokenParts += summary
-        } else {
+        } else if (overdue == 0) {
             points += "No pending reminders."
         }
 

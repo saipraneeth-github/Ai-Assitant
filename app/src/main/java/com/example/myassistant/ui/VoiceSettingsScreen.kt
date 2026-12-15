@@ -128,6 +128,13 @@ internal fun VoiceSettingsScreen(viewModel: AssistantViewModel, onClose: () -> U
                         VoiceSettingMenu(draft.stitchDictation.toString(), listOf(
                             "false" to "Command (first final phrase)", "true" to "Dictation (allow pauses)",
                         ), !saving) { draft = draft.copy(stitchDictation = it.toBoolean()) }
+                        if (draft.stitchDictation) {
+                            Text(
+                                "Pause stitching requires Android on-device recognition. A local speech pack alone captures one phrase.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
                         Text("VOICE PIPELINE", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                         VoiceSettingMenu(draft.localVoicePreview.toString(), listOf(
                             "false" to "Legacy", "true" to "On-device preview",
@@ -155,7 +162,7 @@ internal fun VoiceSettingsScreen(viewModel: AssistantViewModel, onClose: () -> U
                                 color = colors.onSurfaceVariant,
                             )
                             installed.isEmpty() -> Text(
-                                "Install an offline voice for this language in Android text-to-speech settings.",
+                                "Talk and Live replies stay on screen without an offline voice for this language. Install one in Android text-to-speech settings.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurfaceVariant,
                             )

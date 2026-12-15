@@ -6,6 +6,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LocalDocumentReaderTest {
+    @Test fun reads_plain_content_stream_between_real_delimiters() {
+        val sample = "Odisha train ticket PNR 482910"
+        val stream = "BT ($sample) Tj ET"
+        val pdf = "%PDF-1.4\n1 0 obj << /Length ${stream.length} >>\nstream\r\n$stream\r\nendstream\nendobj\n%%EOF"
+        val extracted = LocalDocumentReader.extractPdfText(pdf.toByteArray(Charsets.ISO_8859_1))
+        org.junit.Assert.assertEquals(sample, extracted)
+    }
+
 
     @Test
     fun extracts_uncompressed_pdf_text_operators() {

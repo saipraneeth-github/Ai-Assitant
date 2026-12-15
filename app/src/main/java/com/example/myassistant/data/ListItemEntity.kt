@@ -25,7 +25,7 @@ interface ListItemDao {
     @Query("SELECT * FROM list_items WHERE listName = :listName ORDER BY id")
     suspend fun items(listName: String): List<ListItemEntity>
 
-    @Query("DELETE FROM list_items WHERE listName = :listName AND text = :text")
+    @Query("DELETE FROM list_items WHERE id = (SELECT id FROM list_items WHERE listName = :listName AND text = :text COLLATE NOCASE ORDER BY (text = :text) DESC, id LIMIT 1)")
     suspend fun removeItem(listName: String, text: String): Int
 
     @Query("DELETE FROM list_items WHERE listName = :listName")

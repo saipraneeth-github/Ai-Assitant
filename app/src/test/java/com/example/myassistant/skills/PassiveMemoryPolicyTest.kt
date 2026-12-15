@@ -23,6 +23,32 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 class PassiveMemoryPolicyTest {
+    @Test fun explicit_no_storage_blocks_both_auto_paths_before_generation() = runTest {
+        policies.set("memory", ToolPermission.AUTO_RUN)
+        for (refusal in listOf("do not store this", "don't save this", "don\u2019t store this", "never retain this")) {
+            assertFalse(learner.learnFromUserMessage("I prefer blue folders. $refusal"))
+            assertFalse(learner.learnFromUserMessage("I always pack a puzzle book. $refusal"))
+        }
+        assertEquals(0, generations)
+        assertTrue(store.all().isEmpty())
+        assertTrue(learner.learnFromUserMessage("I prefer blue folders."))
+    }
+
+    @Test fun bound_undo_preserves_policy_and_never_falls_back_to_a_different_command() = runTest {
+        val target = RecordingSkill("undo")
+        val router = SkillRouter(listOf(PolicyEnforcedSkill(target, policies)))
+        policies.set("undo", ToolPermission.DISABLED)
+        assertTrue(router.quickUndo(stubContext, 41L).spoken.contains("off"))
+        policies.set("undo", ToolPermission.ASK_FIRST)
+        val request = router.quickUndo(stubContext, 41L)
+        assertTrue(target.calls.isEmpty())
+        checkNotNull(request.pending).onReply(Utterance("yes"))
+        assertEquals("41", target.calls.single().slots["undoActionId"])
+        router.quickUndo(stubContext, 0L)
+        assertEquals(1, target.calls.size)
+        assertNull(com.example.myassistant.core.AssistantResponse("Noted.").undoActionId)
+    }
+
     @get:Rule val dir = TemporaryFolder()
     private val store by lazy { PersonalMemoryStore(dir.newFolder(), testLocalFileCipher) }
     private val dao = PolicyRows()

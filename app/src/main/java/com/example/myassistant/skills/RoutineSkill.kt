@@ -32,9 +32,16 @@ internal class RoutineSkill(
     private val irSkill: Skill? = null,
     private val onOpenCommuteMode: () -> Unit = {},
     private val customRoutineStore: CustomRoutineStore? = null,
+    private val nowMillis: () -> Long = System::currentTimeMillis,
     private val executeRoutedStep: (suspend (SkillContext, String) -> AssistantResponse?)? = null,
 ) : Skill {
     override val id = "routine"
+
+    private suspend fun upcomingReminders(): List<com.example.myassistant.data.ReminderEntity> {
+        val rows = reminderDao.pending()
+        val now = nowMillis()
+        return rows.filter { !it.fired && it.triggerAt > now }.sortedBy { it.triggerAt }
+    }
 
     override fun match(utterance: Utterance): Match? {
         val text = utterance.text
@@ -211,7 +218,7 @@ internal class RoutineSkill(
             val command = if (music.isNotEmpty()) "play music in app $music" else "play music"
             steps += "Music: " + runStep(ctx, mediaSkill, command)
         }
-        val next = reminderDao.pending().firstOrNull()
+        val next = upcomingReminders().firstOrNull()
         val reminderNote = if (next != null) {
             "Next reminder: ${next.text}, ${briefingTime(next.triggerAt)}."
         } else {
@@ -230,7 +237,7 @@ internal class RoutineSkill(
 
     private suspend fun runMorning(ctx: SkillContext): AssistantResponse {
         val steps = mutableListOf<String>()
-        val pending = reminderDao.pending()
+        val pending = upcomingReminders()
         steps += if (pending.isEmpty()) {
             "No upcoming reminders today."
         } else {
@@ -264,7 +271,7 @@ internal class RoutineSkill(
                 Utterance("text $name saying $body"),
                 Match(1f, mapOf("name" to name, "body" to body)),
             )
-            return result.copy(keyPoints = result.keyPoints + "ETA draft prepared for review — nothing was sent.")
+            return result.copy(keyPoints = result.keyPoints + "ETA request — nothing was sent.")
         }
     }
 
@@ -287,7 +294,7 @@ internal class RoutineSkill(
             val tvStep = runOptionalIrStep(ctx, ir, "turn off tv")
             if (tvStep != null) steps += tvStep
         }
-        val next = reminderDao.pending().firstOrNull()
+        val next = upcomingReminders().firstOrNull()
         val reminderNote = if (next != null) {
             "Next reminder: ${next.text}, ${briefingTime(next.triggerAt)}."
         } else {

@@ -39,6 +39,7 @@ class DailyDigestReceiver : BroadcastReceiver() {
                 withTimeoutOrNull(6_000L) {
                     val enabled = try { app.container.settings.dailyDigestEnabled.first() } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
                     if (!enabled) return@withTimeoutOrNull
+                    DailyDigestScheduler.schedule(app)
                     val reminders = app.container.database.reminderDao().pending()
                     val noteCount = app.container.database.noteDao().count()
                     val userName = try { app.container.settings.userDisplayName.first() } catch (e: CancellationException) { throw e } catch (_: Exception) { "" }
@@ -53,10 +54,7 @@ class DailyDigestReceiver : BroadcastReceiver() {
     }
 
     private fun postNotification(context: Context, body: String) {
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
-            PackageManager.PERMISSION_GRANTED
-        ) return
+        if (!canNotify(context)) return
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, "Morning Daily Digest", NotificationManager.IMPORTANCE_DEFAULT),
@@ -83,6 +81,21 @@ class DailyDigestReceiver : BroadcastReceiver() {
         const val ACTION_DAILY_DIGEST = "com.example.myassistant.action.DAILY_DIGEST"
         private const val CHANNEL_ID = "daily_digest"
         private const val NOTIFICATION_ID = 8911
+
+        internal fun canNotify(context: Context): Boolean {
+            val manager = context.getSystemService(NotificationManager::class.java) ?: return false
+            return deliveryAllowed(
+                permission = Build.VERSION.SDK_INT < 33 ||
+                    ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+                    PackageManager.PERMISSION_GRANTED,
+                appEnabled = manager.areNotificationsEnabled(),
+                channelImportance = manager.getNotificationChannel(CHANNEL_ID)?.importance,
+            )
+        }
+
+        // A missing channel is normal before the first digest. A muted channel is not.
+        internal fun deliveryAllowed(permission: Boolean, appEnabled: Boolean, channelImportance: Int?) =
+            permission && appEnabled && channelImportance != NotificationManager.IMPORTANCE_NONE
 
         internal fun formatDigest(
             pendingReminders: List<ReminderEntity>,
