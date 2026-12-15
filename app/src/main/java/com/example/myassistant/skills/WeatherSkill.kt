@@ -4,6 +4,8 @@ import com.example.myassistant.core.AssistantResponse
 import com.example.myassistant.core.AnswerOrigin
 import com.example.myassistant.core.Confirm
 import com.example.myassistant.core.Match
+import com.example.myassistant.core.PendingAction
+import com.example.myassistant.core.YesNo
 import com.example.myassistant.core.Skill
 import com.example.myassistant.core.SkillContext
 import com.example.myassistant.core.Source
@@ -47,9 +49,19 @@ internal class WeatherSkill(
         afterApproval: (AssistantResponse) -> AssistantResponse = { it },
     ): AssistantResponse {
         unavailable()?.let { return it }
-        if (cityName.isEmpty()) {
+        if (cityName.isBlank()) {
             return AssistantResponse(
-                "Tell me a city, or set your home city in settings. For example, weather in London.",
+                "Which city should I check? You can also set your home city in Settings.",
+                pending = object : PendingAction {
+                    override suspend fun onReply(reply: Utterance): AssistantResponse {
+                        if (YesNo.isNo(reply.text)) return AssistantResponse("Weather lookup cancelled.")
+                        val requested = WeatherParser.parse(reply.text)
+                        val city = WeatherParser.cityReply(requested?.city ?: reply.text)
+                            ?: return AssistantResponse("I couldn't identify a city. Try asking for weather in a specific city.")
+                        val nextDay = requested?.tomorrow == true || (tomorrow && "today" !in reply.text)
+                        return offerWeather(city, nextDay, afterApproval)
+                    }
+                },
             )
         }
         return AssistantResponse(
@@ -87,13 +99,13 @@ internal class WeatherSkill(
                 ?: return AssistantResponse("I don't have a forecast for tomorrow in ${place.name}.")
             "Tomorrow in ${place.name}: ${OpenMeteoClient.describe(day.code)}, " +
                 "high ${day.maxC.roundToInt()} and low ${day.minC.roundToInt()} degrees, " +
-                "${day.rainProb} percent chance of rain."
+                (day.rainProb?.let { "$it percent chance of rain." } ?: "rain probability unavailable.")
         } else {
             val c = weather.current
             val t = weather.today
             "It's ${c.tempC.roundToInt()} degrees and ${OpenMeteoClient.describe(c.code)} in ${place.name}. " +
                 "Today's high is ${t.maxC.roundToInt()}, low ${t.minC.roundToInt()}, " +
-                "with a ${t.rainProb} percent chance of rain."
+                (t.rainProb?.let { "with a $it percent chance of rain." } ?: "rain probability unavailable.")
         }
         return AssistantResponse(
             spoken = spoken,

@@ -110,7 +110,7 @@ internal class WhatsAppSkill(
             override suspend fun onReply(reply: Utterance): AssistantResponse {
                 if (YesNo.isNo(reply.text)) return AssistantResponse(Spoken.CANCELLED)
                 val pick = pickContact(contacts, reply.raw)
-                    ?: return AssistantResponse("I couldn't identify the contact. Try their full name or say first or second.")
+                    ?: return AssistantResponse("I couldn't identify the contact. Try their full name or say first or second.", pending = this)
                 return prepare(ctx, pick.contact, draft, body)
             }
         })
@@ -133,7 +133,7 @@ internal class WhatsAppSkill(
                     override suspend fun onReply(reply: Utterance): AssistantResponse {
                         if (YesNo.isNo(reply.text)) return AssistantResponse(Spoken.CANCELLED)
                         val picked = pickNumber(options, reply.text)
-                            ?: return AssistantResponse("I didn't catch which number. Try again or say the last four digits.")
+                            ?: return AssistantResponse("I didn't catch which number. Try again or say the last four digits.", pending = this)
                         val ending = picked.number.filter(Char::isDigit).takeLast(4)
                         return prepare(ctx, "${contact.name}, number ending in $ending", picked.number, draft, body)
                     }
@@ -179,7 +179,7 @@ internal class WhatsAppSkill(
     }
 
     private fun pickNumber(numbers: List<ContactNumber>, normalizedReply: String): ContactNumber? {
-        ordinalIndex(normalizedReply)?.let { idx -> return numbers.getOrNull(idx) }
+        ordinalIndex(normalizedReply.removePrefix("option "))?.let { idx -> return numbers.getOrNull(idx) }
         val digits = numberEnding.matchEntire(normalizedReply)?.groupValues?.get(1) ?: return null
         return numbers.singleOrNull { it.number.filter(Char::isDigit).endsWith(digits) }
     }

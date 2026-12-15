@@ -26,6 +26,7 @@ class RoutineSkillTest {
         timerSkill = StepSkill("timer", "Timer set for 25 minutes."),
         deviceSkill = StepSkill("device", "Done."),
         reminderDao = reminders,
+        nowMillis = { 1_000L },
         navigationSkill = navigation,
         mediaSkill = media,
         smsSkill = sms,
@@ -95,7 +96,7 @@ class RoutineSkillTest {
     @Test fun bedtime_mutes_turns_off_torch_and_reads_next_reminder() = runTest {
         reminders.insert(ReminderEntity(text = "Pay the bill", triggerAt = 9_000))
         val device = StepSkill("device", "Done.")
-        val routine = RoutineSkill(StepSkill("timer", "unused"), device, reminders)
+        val routine = RoutineSkill(StepSkill("timer", "unused"), device, reminders, nowMillis = { 1_000L })
         val utterance = Utterance("Good night")
         val response = routine.run(stubContext, utterance, routine.match(utterance)!!)
         assertEquals(listOf("mute", "turn off flashlight"), device.calls)
@@ -139,7 +140,7 @@ class RoutineSkillTest {
     @Test fun morning_routine_unmutes_and_reads_pending_reminders() = runTest {
         reminders.insert(ReminderEntity(text = "Team standup", triggerAt = 15_000))
         val device = StepSkill("device", "Unmuted.")
-        val routine = RoutineSkill(StepSkill("timer", "unused"), device, reminders)
+        val routine = RoutineSkill(StepSkill("timer", "unused"), device, reminders, nowMillis = { 1_000L })
         val utterance = Utterance("Start my day")
         val response = routine.run(stubContext, utterance, routine.match(utterance)!!)
         assertEquals(listOf("unmute"), device.calls)

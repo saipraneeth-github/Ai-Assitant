@@ -74,7 +74,8 @@ internal object IndicLeadingSpeechRecovery {
         return latinOrNumber.findAll(retry.lowercase()).map { it.value }.toList().takeLast(tokens.size) == tokens
     }
 
-    private val latinOrNumber = Regex("""[a-z0-9]+""")
+    // Keep time, decimal and signed values intact even when punctuation is ignored above.
+    private val latinOrNumber = Regex("""[+-]?\p{N}+(?:[.,:/-]\p{N}+)+|[+-]?[a-z\p{N}]+""")
 
     private fun rms(samples: FloatArray, start: Int, count: Int): Double {
         var energy = 0.0

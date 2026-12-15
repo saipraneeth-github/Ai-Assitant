@@ -33,6 +33,9 @@ class SkillRouter(
     private val hasConversationContext: () -> Boolean = { false },
     private val onDirectTurnStarted: (utterance: Utterance, hasPendingAction: Boolean) -> Unit = { _, _ -> },
 ) {
+    private val literalSkills = skills.filter { it.id == "research" || it.id == "explicit_web" }
+    private val ruleSkills = skills - literalSkills.toSet()
+
     suspend fun handle(ctx: SkillContext, u: Utterance, pending: PendingAction? = null): AssistantResponse =
         handle(ctx, u, pending) {}
 
@@ -71,6 +74,14 @@ class SkillRouter(
             Log.e("SkillRouter", "Skill failed: ${e.javaClass.simpleName}")   // no message: may contain PII
             AssistantResponse(Spoken.failed("that request"))
         }
+
+    /** A UI undo is a scoped action, never a free-text command or a learned correction. */
+    internal suspend fun quickUndo(ctx: SkillContext, actionId: Long): AssistantResponse {
+        val undo = skills.firstOrNull { it.id == "undo" && actionId > 0 }
+            ?: return AssistantResponse("Undo is unavailable.")
+        // Use the registered (policy-wrapped) skill, including its normal approval/disabled behavior.
+        return undo.run(ctx, Utterance("Undo this save"), Match(1f, mapOf("undoActionId" to actionId.toString())))
+    }
 
     private suspend fun searchWithoutPlayback(
         ctx: SkillContext,
@@ -111,14 +122,13 @@ class SkillRouter(
         if (multipleCommands.containsMatchIn(u.text) && !isCombinedSearch(u.raw) && !isCapture(u.text)) {
             return AssistantResponse("Please give me one command at a time.")
         }
-        // The Research prefix is reserved for a new, literal request. Never replay it
-        // through learned corrections or a semantically generated canonical command.
+        // Only literal requests can name an external destination. Never infer one from
+        // a learned correction, normalized URL or semantically generated canonical command.
         if (useCorrections) {
-            val research = skills.firstOrNull { it.id == "research" }
-            val explicit = research?.match(u)
-            if (research != null && explicit != null) {
+            for (skill in literalSkills) {
+                val explicit = skill.match(u) ?: continue
                 onExecute()
-                return research.run(ctx, u, explicit)
+                return skill.run(ctx, u, explicit)
             }
         }
         val ruleUtterance = normalizeForRules(u)
@@ -129,7 +139,7 @@ class SkillRouter(
             }
         }
         // STAGE 1: On-device deterministic command matching (with fast wake/politeness & STT pre-normalization)
-        val candidates = skills.filterNot { it.id == "research" }.mapNotNull { skill ->
+        val candidates = ruleSkills.mapNotNull { skill ->
             val direct = skill.match(u)
             val normalized = if (ruleUtterance.raw != u.raw) skill.match(ruleUtterance) else null
             val chosen = when {
@@ -196,7 +206,7 @@ class SkillRouter(
     }
 
     private fun matchStage1(u: Utterance): Pair<Skill, Match>? {
-        val candidates = skills.filterNot { it.id == "research" }.mapNotNull { skill -> skill.match(u)?.let { skill to it } }
+        val candidates = ruleSkills.mapNotNull { skill -> skill.match(u)?.let { skill to it } }
         return candidates.maxByOrNull { it.second.score }
     }
 

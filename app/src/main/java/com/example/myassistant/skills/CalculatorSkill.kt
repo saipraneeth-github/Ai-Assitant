@@ -41,17 +41,21 @@ internal class CalculatorSkill(
             .trimEnd('?', '!', '=', '.').trim().replace(leadIn, "")
         val body = question.replace(calculationVerb, "").trim()
         if (body == question && phoneOrDate.matches(body)) return null
-        val normalized = body
+        val normalized = normalizeGroupedNumbers(body)
+            ?: return if (body != question || (body.any(Char::isDigit) &&
+                (body.any { it in "+-*/^%" } || spokenOperator.containsMatchIn(body)))
+            ) Match(1f, mapOf("invalidGrouping" to "true")) else null
+        val arithmetic = normalized
             .replace('×', '*').replace('·', '*').replace('÷', '/').replace('−', '-')
-            .replace(groupSeparator, "").replace(letterMultiply, "*")
+            .replace(letterMultiply, "*")
             .replace(multiply, "*").replace(divide, "/").replace(power, "^")
             .replace(plus, "+").replace(minus, "-")
             .replace(numberWord) { names.indexOf(it.value).toString() }
             .replace(percentOf, "($1/100)*")
         val expression = when {
-            question.startsWith("multiply ") -> normalized.replace(by, "*")
-            question.startsWith("divide ") -> normalized.replace(by, "/")
-            else -> normalized
+            question.startsWith("multiply ") -> arithmetic.replace(by, "*")
+            question.startsWith("divide ") -> arithmetic.replace(by, "/")
+            else -> arithmetic
         }.trim()
         if (mathInput.matches(expression) && expression.any(Char::isDigit) &&
             (expression.any { it in "+-*/^()%" } || body != question)
@@ -65,6 +69,7 @@ internal class CalculatorSkill(
     }
 
     override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match): AssistantResponse {
+        if ("invalidGrouping" in match.slots) return unreadable()
         match.slots["expression"]?.let { return calculate(it) }
         val model = llm ?: return unreadable()
         if (utterance.raw.length > 400) return unreadable()
@@ -122,7 +127,6 @@ internal class CalculatorSkill(
         val phoneOrDate = Regex(
             """\+\d{7,15}|(?:\+\d{1,3}[- ]?)?(?:\d{3}[- ])?\d{3}[- ]\d{4}|\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{2,4}""",
         )
-        val groupSeparator = Regex("""(?<=\d),(?=\d{3}(?:\D|$))""")
         val letterMultiply = Regex("""(?<=\d)\s*x\s*(?=\d)""")
         val multiply = Regex("""\b(?:multiplied by|times|into)\b""")
         val divide = Regex("""\b(?:divided by|over)\b""")

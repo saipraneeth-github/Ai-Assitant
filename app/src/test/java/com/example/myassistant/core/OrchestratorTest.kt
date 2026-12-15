@@ -59,6 +59,35 @@ val stubContext = object : SkillContext {
 @OptIn(ExperimentalCoroutinesApi::class)
 class OrchestratorTest {
     @Test
+    fun live_tap_interruption_resumes_two_followups_until_explicit_stop() = runTest {
+        val speech = FakeStt(ArrayDeque(listOf(
+            SttResult.Text("echo initial"),
+            SttResult.Text("echo next"),
+            SttResult.Text("echo another"),
+            SttResult.Text("stop listening"),
+        )))
+        val spoken = mutableListOf<String>()
+        val voice = object : TtsEngine {
+            override suspend fun speak(text: String) {
+                spoken += text
+                if (text == "initial") awaitCancellation()
+            }
+
+            override fun stop() = Unit
+        }
+        val assistant = Orchestrator(speech, voice, SkillRouter(listOf(EchoSkill())), stubContext, this)
+        assistant.startLiveVoice()
+        runCurrent()
+        assertEquals(AssistantState.SPEAKING, assistant.state.value)
+        assistant.onTalk()
+        runCurrent()
+        assertTrue(assistant.liveVoiceActive.value)
+        advanceUntilIdle()
+        assertEquals(listOf("initial", "next", "another", "Okay."), spoken)
+        assertFalse(assistant.liveVoiceActive.value)
+    }
+
+    @Test
     fun stale_mic_grants_cannot_restart_capture_or_interrupt_a_new_turn() = runTest {
         val clock = TestTimeSource()
         val mic = "android.permission.RECORD_AUDIO"
@@ -657,6 +686,126 @@ class OrchestratorTest {
     }
 
     @Test
+    fun each_live_approval_gets_one_retry_and_a_cancel_does_not_approve_the_next_card() = runTest {
+        val tts = FakeTts()
+        val results = ArrayDeque(listOf(
+            SttResult.Text("delete everything"), SttResult.Failure(SttFailure.TIMEOUT), SttResult.Text("no"),
+            SttResult.Text("delete everything"), SttResult.Failure(SttFailure.NO_MATCH), SttResult.Text("yes"),
+            SttResult.Text("stop listening"),
+        ))
+        val o = Orchestrator(FakeStt(results), tts, SkillRouter(listOf(AskSkill())), stubContext, this,
+            clock = testScheduler.timeSource)
+        o.startLiveVoice()
+        advanceUntilIdle()
+        assertEquals(2, tts.spoken.count { it.startsWith("Say yes to confirm") })
+        assertEquals(1, tts.spoken.count { it == Spoken.CANCELLED })
+        assertEquals(1, tts.spoken.count { it == "Deleted." })
+        assertTrue(results.isEmpty())
+        assertNull(o.approval.value)
+    }
+
+    @Test
+    fun voice_failure_explains_tap_recovery_without_rearming_or_replacing_the_card() = runTest {
+        for ((failure, hint) in listOf(
+            SttFailure.NO_PERMISSION to "microphone access",
+            SttFailure.BUSY to "busy",
+            SttFailure.UNAVAILABLE to "recognition",
+        )) {
+            val replies = ArrayDeque<SttResult>(listOf(SttResult.Failure(failure)))
+            val tts = FakeTts()
+            val o = Orchestrator(FakeStt(replies), tts, SkillRouter(listOf(AskSkill())), stubContext, this,
+                clock = testScheduler.timeSource)
+            val events = mutableListOf<AssistantEvent>()
+            backgroundScope.launch { o.events.collect { events += it } }
+            o.onText("delete everything")
+            runCurrent()
+            val card = checkNotNull(o.approval.value)
+            o.onTalk()
+            runCurrent()
+            assertEquals(AssistantState.IDLE, o.state.value)
+            assertEquals(card, o.approval.value)
+            assertTrue(tts.spoken.single().contains(hint))
+            assertTrue(tts.spoken.single().contains("Tap Confirm or Cancel"))
+            assertTrue(replies.isEmpty())
+            assertFalse(events.any { it is AssistantEvent.PermissionNeeded })
+            o.onApproval(card.id + 1, true)
+            runCurrent()
+            assertEquals(card, o.approval.value)
+            val confirm = failure == SttFailure.BUSY
+            o.onApproval(card.id, confirm)
+            o.onApproval(card.id, true)
+            runCurrent()
+            val spoken = events.filterIsInstance<AssistantEvent.Responded>().map { it.response.spoken }
+            assertEquals(if (confirm) 1 else 0, spoken.count { it == "Deleted." })
+            assertEquals(if (confirm) 0 else 1, spoken.count { it == Spoken.CANCELLED })
+            assertNull(o.approval.value)
+        }
+    }
+
+    @Test
+    fun late_yes_after_cancel_tap_cannot_win_or_authorize_a_replacement() = runTest {
+        val stt = object : SttEngine {
+            override suspend fun listen() = SttResult.Text("delete everything")
+            override suspend fun listenForConfirmation(): SttResult = try {
+                awaitCancellation()
+            } catch (_: kotlinx.coroutines.CancellationException) {
+                SttResult.Text("yes") // A provider delivers a late final despite cancellation.
+            }
+            override fun cancel() = Unit
+        }
+        val o = Orchestrator(stt, FakeTts(), SkillRouter(listOf(AskSkill())), stubContext, this,
+            clock = testScheduler.timeSource)
+        val replies = mutableListOf<String>()
+        backgroundScope.launch {
+            o.events.collect { if (it is AssistantEvent.Responded) replies += it.response.spoken }
+        }
+        o.onTrigger()
+        advanceTimeBy(201)
+        val first = checkNotNull(o.approval.value)
+        assertEquals(AssistantState.LISTENING, o.state.value)
+        o.onApproval(first.id, false)
+        runCurrent()
+        assertEquals(Spoken.CANCELLED, replies.last())
+        o.onText("delete everything")
+        runCurrent()
+        val next = checkNotNull(o.approval.value)
+        o.onApproval(first.id, true)
+        runCurrent()
+        assertEquals(next, o.approval.value)
+        advanceTimeBy(45_000)
+        runCurrent()
+        o.onApproval(next.id, true)
+        runCurrent()
+        assertNull(o.approval.value)
+        assertFalse("Deleted." in replies)
+    }
+
+    @Test
+    fun noise_and_timeout_share_the_same_card_retry_even_after_manual_talk() = runTest {
+        val tts = FakeTts()
+        val results = ArrayDeque(listOf(
+            SttResult.Text("(music)"), SttResult.Failure(SttFailure.TIMEOUT),
+            SttResult.Failure(SttFailure.NO_MATCH), SttResult.Text("yes"),
+        ))
+        val o = Orchestrator(FakeStt(results), tts, SkillRouter(listOf(AskSkill())), stubContext, this,
+            clock = testScheduler.timeSource)
+        o.onText("delete everything")
+        runCurrent()
+        val card = checkNotNull(o.approval.value)
+        repeat(2) {
+            o.onTalk()
+            runCurrent()
+            assertEquals(card, o.approval.value)
+        }
+        assertEquals(1, tts.spoken.count { it.startsWith("Say yes to confirm") })
+        assertEquals(1, results.size)
+        o.onTalk()
+        runCurrent()
+        assertEquals(1, tts.spoken.count { it == "Deleted." })
+        assertNull(o.approval.value)
+    }
+
+    @Test
     fun confirmation_survives_restart_after_two_missed_replies() = runTest {
         val tts = FakeTts()
         val stt = FakeStt(ArrayDeque(listOf(
@@ -666,10 +815,11 @@ class OrchestratorTest {
         val router = SkillRouter(listOf(AskSkill()), localFallback = { _, _ ->
             error("Confirmation replies must never reach Gemma")
         })
-        val o = Orchestrator(stt, tts, router, stubContext, this)
+        val o = Orchestrator(stt, tts, router, stubContext, this, clock = testScheduler.timeSource)
         o.onTrigger()
-        advanceUntilIdle()
+        advanceTimeBy(1_000) // Restart while the 45-second card is still visible.
         assertEquals(AssistantState.IDLE, o.state.value)
+        assertNotNull(o.approval.value)
         o.onTrigger()
         advanceUntilIdle()
         assertEquals("Deleted.", tts.spoken.last())

@@ -48,8 +48,8 @@ class PersonalDocumentStore internal constructor(
         pageCount: Int = 1,
     ): PersonalDocument? {
         val cleanTitle = title.trim().ifBlank { "Untitled document" }.take(120)
-        val cleanText = text.trim().take(MAX_DOC_CHARS)
-        if (cleanText.isEmpty()) return null
+        val cleanText = text.trim()
+        if (cleanText.isEmpty() || cleanText.length > MAX_DOC_CHARS) return null
         val doc = PersonalDocument(
             id = UUID.randomUUID().toString(),
             title = cleanTitle,
@@ -58,14 +58,17 @@ class PersonalDocumentStore internal constructor(
             createdAtMs = System.currentTimeMillis(),
             pageCount = pageCount.coerceAtLeast(1),
         )
-        mutex.withLock {
+        return mutex.withLock {
             withContext(Dispatchers.IO) {
-                val existing = readLocked().toMutableList()
-                existing.add(0, doc)
-                writeLocked(existing.take(MAX_DOCUMENTS))
+                val existing = readLocked()
+                existing.firstOrNull {
+                    it.title == doc.title && it.sourceType == doc.sourceType && it.text == doc.text
+                }?.let { return@withContext it }
+                if (existing.size >= MAX_DOCUMENTS) return@withContext null
+                writeLocked(listOf(doc) + existing)
+                doc
             }
         }
-        return doc
     }
 
     suspend fun delete(id: String): Boolean = mutex.withLock {
@@ -161,7 +164,7 @@ class PersonalDocumentStore internal constructor(
             text: String,
             maxChunkChars: Int = 360,
             overlapChars: Int = 60,
-            maxChunks: Int = 16,
+            maxChunks: Int = Int.MAX_VALUE,
         ): List<String> {
             val clean = text.replace(Regex("""\s+"""), " ").trim()
             if (clean.isEmpty()) return emptyList()
@@ -169,7 +172,7 @@ class PersonalDocumentStore internal constructor(
 
             val chunks = mutableListOf<String>()
             var start = 0
-            val step = (maxChunkChars - overlapChars).coerceAtLeast(120)
+            require(maxChunkChars > 0 && overlapChars in 0 until maxChunkChars)
             while (start < clean.length && chunks.size < maxChunks) {
                 var end = minOf(start + maxChunkChars, clean.length)
                 if (end < clean.length) {
@@ -181,7 +184,8 @@ class PersonalDocumentStore internal constructor(
                 val slice = clean.substring(start, end).trim()
                 if (slice.isNotEmpty()) chunks.add(slice)
                 if (end >= clean.length) break
-                start += step
+                // Advance from the actual punctuation break, not the nominal chunk size.
+                start = maxOf(start + 1, end - overlapChars)
             }
             return chunks
         }

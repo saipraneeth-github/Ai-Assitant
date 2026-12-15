@@ -172,17 +172,22 @@ class UnifiedSpeechEngine(
         onPartial: (String) -> Unit = {},
         onRmsChanged: (Float) -> Unit = {},
         mode: AsrMode = AsrMode.TRANSCRIBE,
-    ): SttResult = listenWithConfig(
-        request = SpeechRequest(
-            mode = mode,
-            languageCode = locale.toLanguageTag(),
-            silenceDurationMs = 1_800,
-            startTimeoutMs = 12_000,
-            maxUtteranceMs = 30_000,
-        ),
-        onPartial = onPartial,
-        onRmsChanged = onRmsChanged,
-    ).sttResult
+    ): SttResult = VoiceForegroundService.withMicrophone {
+        listenUnderAudioLock(
+            request = SpeechRequest(
+                mode = mode,
+                languageCode = locale.toLanguageTag(),
+                preferOffline = true,
+                silenceDurationMs = 1_800,
+                startTimeoutMs = 12_000,
+                maxUtteranceMs = 30_000,
+            ),
+            onPartial = onPartial,
+            onRmsChanged = onRmsChanged,
+            readiness = null,
+            interpreter = true,
+        ).sttResult
+    }
 
     /**
      * Runs Tier-2 offline Silero VAD + ONNX ASR (Whisper / Moonshine / IndicConformer) directly
@@ -249,6 +254,7 @@ class UnifiedSpeechEngine(
         onPartial: (String) -> Unit,
         onRmsChanged: (Float) -> Unit,
         readiness: MicReadySignal?,
+        interpreter: Boolean = false,
     ): SpeechTurnResult {
         val startedAt = SystemClock.elapsedRealtime()
         val job = currentCoroutineContext().job
@@ -267,7 +273,12 @@ class UnifiedSpeechEngine(
             onStartForegroundMic()
             stateMachine.transitionTo(VoiceState.ACTIVE_LISTENING, "listen_start")
             val canUseTier1 = !request.preferOffline && tier1Client?.isConfigured() == true && isOnline()
-            val canUseTier2 = tier2Offline?.hasModelFor(offlineLanguage) == true
+            // An auto-detect decoder claiming every locale must not shadow the requested
+            // language. Choose exactly one route before listening; never re-arm on a miss.
+            val requireIndic = interpreter && needsInterpreterPack(offlineLanguage)
+            val canUseTier2 = if (requireIndic) {
+                tier2Offline?.hasLocalVoiceChatModel(offlineLanguage, LocalVoiceChatModel.INDIC_DEDICATED) == true
+            } else tier2Offline?.hasModelFor(offlineLanguage) == true
             if (canUseTier1 || canUseTier2) {
                 val pcmResult = runPcmVadSession(
                     request = request,
@@ -276,6 +287,7 @@ class UnifiedSpeechEngine(
                     onPartial = onPartial,
                     onRmsChanged = onRmsChanged,
                     readiness = readiness,
+                    dedicatedIndic = requireIndic,
                 )
                 // A rejected utterance belongs to this turn. Tier 3 cannot re-decode that PCM.
                 return pcmResult.copy(latencyMs = SystemClock.elapsedRealtime() - startedAt)
@@ -379,6 +391,7 @@ class UnifiedSpeechEngine(
         onRmsChanged: (Float) -> Unit,
         readiness: MicReadySignal? = null,
         legacyOfflineFallback: Boolean = false,
+        dedicatedIndic: Boolean = false,
     ): SpeechTurnResult = coroutineScope {
         val conditionEnglishInput = legacyOfflineFallback && !useTier1 && request.preferOffline &&
             !request.confirmation && request.mode == AsrMode.CODEMIX &&
@@ -526,7 +539,10 @@ class UnifiedSpeechEngine(
             if (pcm != null && tier2Offline?.hasModelFor(offlineLanguage) == true) {
                 _activeTier.value = AsrTier.OFFLINE_ONNX
                 val localRequest = request.copy(languageCode = offlineLanguage)
-                val text = if (conditionEnglishInput) {
+                val text = if (dedicatedIndic) {
+                    // Use the checked Indic decoder, including bounded leading-speech recovery.
+                    tier2Offline.transcribeLocalVoiceChat(pcm, localRequest)
+                } else if (conditionEnglishInput) {
                     val original = LegacyOfflineDecodeGain.originalFrameBoost(pcm)
                     try {
                         val uniform = LegacyOfflineDecodeGain.uniformCandidate(pcm, original)
@@ -582,6 +598,9 @@ class UnifiedSpeechEngine(
         }
 
     companion object {
+        internal fun needsInterpreterPack(languageTag: String): Boolean =
+            Locale.forLanguageTag(languageTag).language in setOf("te", "or")
+
         private const val TAG = "UnifiedSpeechEngine"
         const val DEFAULT_COOLDOWN_MS = 280L
 

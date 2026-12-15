@@ -98,11 +98,14 @@ fun rememberPermissionRequester(
 }
 
 /** One-line, in-context reason for each permission (plan.md §11). */
-fun rationaleFor(permission: String?): String = when (permission) {
-    Manifest.permission.RECORD_AUDIO -> "Jarvis needs the microphone for voice input. If Android no longer asks, open App settings, then Permissions > Microphone. You can always type instead."
-    Manifest.permission.READ_CONTACTS -> "MyAssistant needs your contacts to find who to call or text."
-    Manifest.permission.CALL_PHONE -> "MyAssistant needs permission to place calls for you."
-    Manifest.permission.BLUETOOTH_CONNECT -> "MyAssistant needs Bluetooth access to use your headset."
-    Manifest.permission.POST_NOTIFICATIONS -> "MyAssistant needs notifications to show reminders."
-    else -> "MyAssistant needs this permission to do that."
+fun rationaleFor(permission: String?, appName: String): String = when (permission) {
+    Manifest.permission.RECORD_AUDIO -> "$appName needs the microphone for voice input. If Android no longer asks, open App settings, then Permissions > Microphone. You can always type instead."
+    Manifest.permission.READ_CONTACTS -> "$appName needs your contacts to find who to call or text."
+    Manifest.permission.CALL_PHONE -> "$appName needs permission to place calls for you."
+    Manifest.permission.BLUETOOTH_CONNECT -> "Allow $appName to use Bluetooth for headset input and replies."
+    Manifest.permission.CAMERA -> "Allow $appName to use your camera for Lens."
+    Manifest.permission.READ_CALENDAR -> "Allow $appName to read your calendar."
+    Manifest.permission.WRITE_CALENDAR -> "Allow $appName to save the confirmed calendar event."
+    Manifest.permission.POST_NOTIFICATIONS -> "$appName needs notifications to show reminders and the morning digest."
+    else -> "$appName needs this permission to do that."
 }

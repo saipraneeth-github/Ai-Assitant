@@ -88,10 +88,12 @@ class PersonalKnowledgeIndex(
         limit: Int = 5,
         maxTotalChars: Int = 1_200,
         minScore: Double = 0.45,
-    ): List<RetrievedItem> = ranked(query, limit, maxTotalChars, minScore, implicit = false)
+        allowedSources: Set<String>? = null,
+    ): List<RetrievedItem> = ranked(query, limit, maxTotalChars, minScore, implicit = false, allowedSources = allowedSources)
 
     private suspend fun ranked(
         query: String, limit: Int, maxTotalChars: Int, minScore: Double, implicit: Boolean,
+        allowedSources: Set<String>? = null,
     ): List<RetrievedItem> {
         val rawTerms = tokenize(query)
         val expandedTerms = expandSynonyms(rawTerms)
@@ -102,7 +104,7 @@ class PersonalKnowledgeIndex(
         val corpus = ensureLoaded()
         val docs = if (implicit) corpus.filterNot {
             it.source == "memory" || it.source == "reminder" || it.source.startsWith("Past chat (")
-        } else corpus
+        } else if (allowedSources != null) corpus.filter { it.source in allowedSources } else corpus
         if (docs.isEmpty()) return emptyList()
 
         val queryEmbedding = withContext(Dispatchers.Default) {
@@ -236,7 +238,8 @@ class PersonalKnowledgeIndex(
                 }
             }
             documents.forEach { doc ->
-                val chunks = PersonalDocumentStore.chunkText(doc.text)
+                // Leave room for the stored title plus the part label in the 420-character excerpt.
+                val chunks = PersonalDocumentStore.chunkText(doc.text, maxChunkChars = 400 - doc.title.length.coerceAtMost(120))
                 chunks.forEachIndexed { idx, chunk ->
                     val prefix = if (chunks.size > 1) "${doc.title} (part ${idx + 1}): " else "${doc.title}: "
                     addDoc(docs, "Document", prefix + chunk, doc.createdAtMs, engine)
@@ -286,7 +289,7 @@ class PersonalKnowledgeIndex(
         engine: SemanticEmbeddingEngine?,
     ) {
         val clean = raw.replace('\n', ' ').replace(Regex("""\s+"""), " ").trim().take(420)
-        if (clean.length < 4) return
+        if (clean.length < 2) return
         val terms = tokenize(clean)
         if (terms.isEmpty()) return
         val freq = HashMap<String, Int>(terms.size)
@@ -331,9 +334,9 @@ class PersonalKnowledgeIndex(
 
         internal fun tokenize(text: String): List<String> =
             text.lowercase()
-                .split(Regex("""[^\p{L}\p{N}]+"""))
+                .split(Regex("""[^\p{L}\p{M}\p{N}]+"""))
                 .map { stem(it) }
-                .filter { it.length >= 2 && it !in STOP_WORDS }
+                .filter { it.length >= 2 && it.any(Char::isLetterOrDigit) && it !in STOP_WORDS }
 
         internal fun expandSynonyms(terms: List<String>): List<String> {
             if (terms.isEmpty()) return emptyList()

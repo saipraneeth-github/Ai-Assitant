@@ -9,6 +9,7 @@ import com.example.myassistant.core.Skill
 import com.example.myassistant.core.SkillContext
 import com.example.myassistant.core.Spoken
 import com.example.myassistant.core.Utterance
+import com.example.myassistant.nlu.PriceLookupIntent
 import com.example.myassistant.nlu.WebQueryParser
 import com.example.myassistant.web.GoogleHandoff
 import com.example.myassistant.web.PublicPageReader
@@ -44,6 +45,34 @@ internal class WebSkill(
     },
 ) : Skill {
     override val id = "web"
+
+    /** Only an explicit destination may bypass local chat. Bare "search", news and
+     * general questions still go through their existing local/live routing. */
+    fun explicitCommands(): Skill = object : Skill {
+        override val id = "explicit_web"
+
+        override fun match(utterance: Utterance): Match? {
+            val raw = utterance.raw.trim()
+            if (utterance.origin != InputOrigin.DIRECT_USER) return null
+            article.matchEntire(raw)?.let { return Match(1f, mapOf("url" to it.groupValues[1])) }
+            wiki.matchEntire(raw)?.let {
+                return Match(1f, mapOf("wiki" to it.groupValues[1].ifBlank { it.groupValues[2] }))
+            }
+            val query = explicitSearch.matchEntire(raw)?.groupValues?.get(1) ?: return null
+            return Match(1f, mapOf("query" to query))
+        }
+
+        override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match): AssistantResponse {
+            match.slots["url"]?.let { return offerPage(it) }
+            val wiki = match.slots["wiki"]
+            val query = (wiki ?: match.slots.getValue("query")).trim().trimEnd('?', '!').trimEnd()
+            if (PriceLookupIntent.isPrivate(query)) {
+                return AssistantResponse("I won't send personal details to the web. Ask for a public topic instead.")
+            }
+            return offer(ctx, utterance, query, wikiOnly = wiki != null,
+                forceConfirmation = KnowledgeNeed.isRecentEvent(utterance.text))
+        }
+    }
 
     override fun match(utterance: Utterance): Match? {
         val raw = utterance.raw.trim()
@@ -223,6 +252,7 @@ internal class WebSkill(
 
     private companion object {
         val article = Regex("""^(?:(?:read|open|summari[sz]e)\s+(?:this\s+|the\s+)?(?:link\s+|article\s+|page\s+)?)?(https?://\S+)$""", RegexOption.IGNORE_CASE)
-        val wiki = Regex("""^(?:search\s+wikipedia\s+for|(?:look up|find|search(?:\s+for)?)\s+(.+?)\s+on\s+wikipedia|wikipedia)\s*(.*)$""", RegexOption.IGNORE_CASE)
+        val wiki = Regex("""^(?:(?:look up|find|search(?:\s+for)?)\s+(.+?)\s+on\s+wikipedia|(?:search\s+wikipedia\s+for|wikipedia)\s+(.+))$""", RegexOption.IGNORE_CASE)
+        val explicitSearch = Regex("""^(?:search\s+(?:the\s+web|online)\s+for|find\s+online)\s+(.+)$""", RegexOption.IGNORE_CASE)
     }
 }

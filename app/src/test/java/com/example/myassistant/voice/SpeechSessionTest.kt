@@ -125,6 +125,27 @@ class SpeechSessionTest {
     }
 
     @Test
+    fun confirmation_setup_counts_toward_deadline_and_late_final_cannot_promote_partial_yes() = runTest {
+        val recognizer = FakeRecognizer()
+        val turn = async { recognizer.session.listen(confirmation = true) }
+        runCurrent()
+        val arm = recognizer.arms.single()
+        advanceTimeBy(2_900)
+        arm.emit(RecognitionEvent.Ready)
+        arm.emit(RecognitionEvent.SpeechStarted)
+        arm.emit(RecognitionEvent.Partial("yes"))
+        runCurrent()
+        recognizer.session.finishNow()
+        advanceTimeBy(2_099)
+        assertFalse(turn.isCompleted)
+        advanceUntilIdle()
+        assertEquals(5_000L, testScheduler.currentTime)
+        assertEquals(SttResult.Failure(SttFailure.TIMEOUT), turn.await())
+        assertFalse(arm.emit(RecognitionEvent.Final("yes")))
+        assertEquals(0, recognizer.active)
+    }
+
+    @Test
     fun retries_busy_with_backoff_then_releases_all_recognizers() = runTest {
         val recognizer = FakeRecognizer()
         val turn = async { recognizer.session.listen(confirmation = false) }

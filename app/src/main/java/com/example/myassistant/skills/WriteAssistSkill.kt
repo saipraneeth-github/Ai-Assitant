@@ -27,14 +27,14 @@ internal class WriteAssistSkill(
     override val id = "write_assist"
 
     override fun match(utterance: Utterance): Match? {
-        rewrite.matchEntire(utterance.text)?.let { m ->
-            val style = m.groupValues[1].ifEmpty { "politely" }
+        rewrite.matchEntire(utterance.raw.trim())?.let { m ->
+            val style = m.groupValues[1].lowercase().ifEmpty { "politely" }
             val text = m.groupValues[2].trim()
             if (text.isNotEmpty() && text.length <= 600) {
                 return Match(1f, mapOf("op" to "rewrite", "style" to style, "text" to text))
             }
         }
-        draft.matchEntire(utterance.text)?.let { m ->
+        draft.matchEntire(utterance.raw.trim())?.let { m ->
             val text = m.groupValues[1].trim()
             if (text.isNotEmpty() && text.length <= 600) return Match(1f, mapOf("op" to "draft", "text" to text))
         }
@@ -112,8 +112,8 @@ internal class WriteAssistSkill(
         const val MODEL_MISSING = "The local model isn't installed yet. Add it in Settings → Local model, then try again."
         const val FAILED = "I couldn't produce a draft just now. Try again in a moment."
 
-        val rewrite = Regex("""^(?:rewrite|make) this (politely|professionally|professional|formally|formal|clearly|clear)[:,]?\s+(.+)$""")
-        val draft = Regex("""^draft (?:a |an )?(?:short |quick )?(?:reply|message|text|note) saying[:,]?\s+(.+)$""")
+        val rewrite = Regex("""(?is)^(?:rewrite|make)\s+this\s+(politely|professionally|professional|formally|formal|clearly|clear)[:,]?\s+(.+)$""")
+        val draft = Regex("""(?is)^draft\s+(?:(?:a|an)\s+)?(?:(?:short|quick)\s+)?(?:reply|message|text|note)\s+saying[:,]?\s+(.+)$""")
         val cleanup = Regex("""^(?:clean up|fix|tidy) my last note$""")
 
         fun sanitizeDraft(raw: String): String {

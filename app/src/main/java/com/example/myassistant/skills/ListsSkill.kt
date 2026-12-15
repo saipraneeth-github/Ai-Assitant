@@ -16,7 +16,9 @@ class ListsSkill(private val listItemDao: ListItemDao) : Skill {
     override val id = "list"
 
     override fun match(utterance: Utterance): Match? {
-        val cmd = ListParser.parse(utterance.text) ?: return null
+        val cmd = ListParser.parseItem(utterance.raw)
+            ?: ListParser.parse(utterance.text)?.takeIf { it.item.isEmpty() }
+            ?: return null
         val slots = mutableMapOf("op" to cmd.op.name.lowercase(), "listName" to cmd.listName)
         if (cmd.item.isNotEmpty()) slots["item"] = cmd.item
         return Match(1.0f, slots)

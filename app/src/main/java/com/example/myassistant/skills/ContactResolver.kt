@@ -58,10 +58,11 @@ object ContactMatcher {
 
     internal fun callChoices(ranked: List<ScoredContact>): List<ScoredContact> =
         ranked.flatMap { entry ->
-            entry.contact.numbers.sortedBy { it.type != "mobile" }.map {
-                entry.copy(contact = entry.contact.copy(numbers = listOf(it)))
-            }
-        }.distinctBy { entry ->
+            entry.contact.numbers.sortedBy { it.type != "mobile" }.distinctBy(::numberKey)
+                .mapIndexed { index, number ->
+                    index to entry.copy(contact = entry.contact.copy(numbers = listOf(number)))
+                }
+        }.sortedBy { it.first }.map { it.second }.distinctBy { entry ->
             normalize(entry.contact.name) to numberKey(entry.contact.numbers.single())
         }.take(3)
 

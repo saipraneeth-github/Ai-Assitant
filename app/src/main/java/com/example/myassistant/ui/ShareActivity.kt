@@ -43,7 +43,6 @@ import com.example.myassistant.data.NoteEntity
 import com.example.myassistant.llm.InterpreterLanguage
 import com.example.myassistant.llm.LocalTranslator
 import com.example.myassistant.llm.Translation
-import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -66,6 +65,17 @@ private data class SharePayload(
  */
 class ShareActivity : ComponentActivity() {
     private var payload by mutableStateOf(SharePayload())
+    private val foregroundToken = Any()
+
+    override fun onResume() {
+        super.onResume()
+        (application as MyAssistantApp).container.previewForeground.update(foregroundToken, true)
+    }
+
+    override fun onPause() {
+        (application as MyAssistantApp).container.previewForeground.update(foregroundToken, false)
+        super.onPause()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -160,9 +170,8 @@ private fun ShareScreen(payload: SharePayload, container: AppContainer, onClose:
                 }
                 ShareAction.SAVE_NOTE -> {
                     savedNoteResponse ?: run {
-                        val prefix = documentTitle?.let { "[$it] " }.orEmpty()
-                        val clean = (prefix + text.trim()).take(4_000)
-                        val documentIndexFailed = withContext(Dispatchers.IO) {
+                        val clean = sharedNoteText(documentTitle, text)
+                        withContext(Dispatchers.IO) {
                             val rowId = container.database.noteDao().insert(
                                 NoteEntity(text = clean, createdAt = System.currentTimeMillis()),
                             )
@@ -176,36 +185,24 @@ private fun ShareScreen(payload: SharePayload, container: AppContainer, onClose:
                                     undone = false,
                                 ),
                             )
-                            val indexFailed = try {
-                                documentTitle?.let { title ->
-                                    container.personalDocumentStore.add(
-                                        title = title,
-                                        sourceType = if (payload.mimeType?.contains("pdf", ignoreCase = true) == true) "pdf" else "text",
-                                        text = text,
-                                    ) == null
-                                } ?: false
-                            } catch (_: IOException) {
-                                true
-                            }
                             container.personalKnowledgeIndex.invalidate()
-                            indexFailed
                         }
-                        val spoken = if (documentIndexFailed) {
-                            "Saved to Notes, but couldn't index the document in Second Brain."
-                        } else {
-                            "Saved to your local Notes."
-                        }
-                        val display = if (documentIndexFailed) "$spoken\n\n$clean" else "Saved to Notes:\n$clean"
+                        val spoken = "Saved to your local Notes."
+                        val display = "Saved to Notes:\n$clean"
                         AssistantResponse(spoken, display = display).also { savedNoteResponse = it }
                     }
                 }
                 ShareAction.TRANSLATE -> {
+                    if (!canTranslateShare(text)) {
+                        actionError = "Nothing translated. Share a shorter excerpt (up to $SHARE_TRANSLATION_LIMIT characters)."
+                        return@LaunchedEffect
+                    }
                     val translator = LocalTranslator(
                         llm = container.modelManager.llm,
                         isModelInstalled = { container.modelManager.isInstalled(container.modelManager.active) },
                     )
                     val sourceLang = detectSourceLanguage(text, targetLanguage)
-                    when (val result = translator.translate(text.take(1_500), sourceLang, targetLanguage)) {
+                    when (val result = translator.translate(text, sourceLang, targetLanguage)) {
                         is Translation.Ok -> AssistantResponse(
                             spoken = result.text,
                             display = "${targetLanguage.label} (${targetLanguage.nativeLabel}):\n${result.text}",
@@ -318,9 +315,31 @@ private fun detectSourceLanguage(text: String, target: InterpreterLanguage): Int
     return if (target == InterpreterLanguage.ENGLISH) InterpreterLanguage.TELUGU else InterpreterLanguage.ENGLISH
 }
 
-private fun extractCleanUrl(text: String): String? =
+internal fun sharedNoteText(title: String?, text: String): String =
+    title?.let { "[$it] " }.orEmpty() + text
+
+private const val SHARE_TRANSLATION_LIMIT = 1_500
+internal fun canTranslateShare(text: String): Boolean = text.length <= SHARE_TRANSLATION_LIMIT
+
+internal fun extractCleanUrl(text: String): String? =
     Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
         .find(text)
         ?.value
-        ?.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '}', '"', '\'')
+        ?.let { candidate ->
+            var end = candidate.length
+            val openers = mapOf(')' to '(', ']' to '[', '}' to '{')
+            val surplus = openers.mapValues { (closer, opener) ->
+                candidate.count { it == closer } - candidate.count { it == opener }
+            }.toMutableMap()
+            while (end > 0) {
+                val last = candidate[end - 1]
+                if (last in openers) {
+                    val extra = surplus.getValue(last)
+                    if (extra <= 0) break
+                    surplus[last] = extra - 1
+                } else if (last !in ".,;:!?\"'") break
+                end--
+            }
+            candidate.substring(0, end)
+        }
         ?.takeIf { it.length > 8 }

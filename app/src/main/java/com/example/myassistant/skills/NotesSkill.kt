@@ -26,6 +26,7 @@ class NotesSkill(private val database: AppDatabase) : Skill {
             ?: NoteParser.parse(utterance.text)?.takeUnless { it.op == NoteCommand.Op.ADD }
             ?: return null
         val slots = mutableMapOf("op" to cmd.op.name.lowercase())
+        if (cmd.op == NoteCommand.Op.READ) slots["limit"] = cmd.readLimit.toString()
         if (cmd.text.isNotEmpty()) slots["text"] = cmd.text
         return Match(1.0f, slots)
     }
@@ -34,7 +35,7 @@ class NotesSkill(private val database: AppDatabase) : Skill {
         when (match.slots["op"]) {
             "add" -> {
                 val text = match.slots.getValue("text")
-                database.withTransaction {
+                val logId = database.withTransaction {
                     val id = noteDao.insert(NoteEntity(text = text, createdAt = System.currentTimeMillis()))
                     database.actionLogDao().insert(
                         ActionLogEntity(
@@ -46,10 +47,10 @@ class NotesSkill(private val database: AppDatabase) : Skill {
                         ),
                     )
                 }
-                AssistantResponse("Saved.")
+                AssistantResponse("Saved.", undoActionId = logId)
             }
             "read" -> {
-                val notes = noteDao.latest(5)
+                val notes = noteDao.latest(if (match.slots["limit"] == "1") 1 else 5)
                 if (notes.isEmpty()) {
                     AssistantResponse("You have no notes.")
                 } else {

@@ -9,6 +9,7 @@ import com.example.myassistant.nlu.DeviceParser
 import com.example.myassistant.nlu.WhatsAppParser
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -73,9 +74,9 @@ class PersonalCommandsTest {
         val request = Utterance("Send WhatsApp to Asha with message See you!")
         val first = router.handle(stubContext, request)
         val unclear = router.handle(stubContext, Utterance("24"), checkNotNull(first.pending))
-        assertNull(unclear.pending)
-        val retry = router.handle(stubContext, request)
-        val review = router.handle(stubContext, Utterance("ending in 0124"), checkNotNull(retry.pending))
+        assertNotNull(unclear.pending)
+        assertTrue(opened.isEmpty())
+        val review = router.handle(stubContext, Utterance("ending in 0124"), checkNotNull(unclear.pending))
         assertTrue(review.display.contains("number ending in 0124"))
         assertTrue(opened.isEmpty())
         router.handle(stubContext, Utterance("yes"), checkNotNull(review.pending))

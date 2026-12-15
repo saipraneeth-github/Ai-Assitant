@@ -83,6 +83,7 @@ import com.example.myassistant.voice.UnifiedSpeechEngine
 import com.example.myassistant.voice.VoicePcmFrame
 import com.example.myassistant.voice.VoicePcmSource
 import com.example.myassistant.voice.VoiceTurnController
+import com.example.myassistant.voice.VoiceCaptureMode
 import com.example.myassistant.web.BraveSearch
 import com.example.myassistant.web.ConnectivityChecker
 import com.example.myassistant.web.DuckDuckGoSearch
@@ -250,8 +251,9 @@ class AppContainer(application: Context) {
     }
 
     private val previewAssistantSpeech by lazy {
+        val quietTaps = BuildConfig.DEBUG && appContext.packageName == "com.example.myassistant.englishqa"
         val controller = VoiceTurnController(
-            source = VoicePcmSource { _, onFrame ->
+            source = VoicePcmSource { mode, onFrame ->
                 VoiceForegroundService.withMicrophone {
                     try {
                         VoiceForegroundService.ensureStarted(appContext)
@@ -262,6 +264,7 @@ class AppContainer(application: Context) {
                             mode = "local_voice_preview",
                             frameSamples = VoiceTurnController.FRAME_SAMPLES,
                             useCommunicationSource = useBluetoothProfile,
+                            applyFrameBoost = !quietTaps || mode != VoiceCaptureMode.TAP,
                         ) { frame -> onFrame(VoicePcmFrame(frame.samples, frame.rms, frame.gated)) }
                     } finally {
                         VoiceForegroundService.stopIfRunning(appContext)
@@ -270,6 +273,7 @@ class AppContainer(application: Context) {
             },
             vadFactory = { OnnxSileroVadScorer.openOrFallback(appContext.filesDir, appContext.assets) },
             decoder = { turn, pcm, _ -> offlineSpeech.transcribeLocalVoiceChat(pcm, turn.speech) },
+            conditionQuietTaps = quietTaps,
         )
         PreviewVoiceSttEngine(legacyAssistantSpeech, controller) {
             prepareEnglish.join()
@@ -300,6 +304,8 @@ class AppContainer(application: Context) {
         } else null
     }
 
+    internal val previewForeground = PreviewForeground()
+
     /** Side-loaded model lifecycle and local text generation. */
     val modelManager: ModelManager by lazy {
         ModelManager(
@@ -310,6 +316,7 @@ class AppContainer(application: Context) {
                     debugLoadErrors = BuildConfig.DEBUG,
                     cleanupScope = scope,
                     backendPreferences = previewBackend,
+                    gpuForeground = { previewForeground.resumed },
                     memoryInfo = {
                         appContext.getSystemService(android.app.ActivityManager::class.java)?.let { manager ->
                             android.app.ActivityManager.MemoryInfo().also { manager.getMemoryInfo(it) }
@@ -629,7 +636,7 @@ class AppContainer(application: Context) {
     }
     val router: SkillRouter by lazy {
         SkillRouter(
-            skills,
+            chatSkills(skills, webSkill),
             localFallback = { ctx, utterance ->
                 offlineAnswer.priceAnswerIfApplicable(ctx, utterance) ?: localIntentFallback.handle(ctx, utterance)
             },
@@ -733,3 +740,6 @@ class AppContainer(application: Context) {
         }
     }
 }
+
+// Keep this registration out of the shared skills used by routines and model tool delegation.
+internal fun chatSkills(shared: List<Skill>, web: WebSkill): List<Skill> = shared + web.explicitCommands()

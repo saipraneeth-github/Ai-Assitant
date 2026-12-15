@@ -4,31 +4,28 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import java.util.Calendar
+import java.time.ZonedDateTime
 
 /**
  * Schedules or cancels the opt-in 8:00 AM local Daily Digest notification using
- * [AlarmManager.setInexactRepeating] (low battery impact, no extra permissions).
+ * [AlarmManager.set] with a new local target after each delivery (low battery impact, no extra permissions).
  */
 internal object DailyDigestScheduler {
     private const val REQUEST_CODE = 8910
 
+    internal fun nextLocal(now: ZonedDateTime, hour: Int = 8, minute: Int = 0): ZonedDateTime {
+        val today = now.toLocalDate().atTime(hour, minute)
+        val candidate = today.atZone(now.zone)
+        return if (candidate.isAfter(now)) candidate else today.plusDays(1).atZone(now.zone)
+    }
+
     fun schedule(context: Context, hourOfDay: Int = 8, minute: Int = 0) {
         val am = context.getSystemService(AlarmManager::class.java) ?: return
-        val next = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, hourOfDay)
-            set(Calendar.MINUTE, minute)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-            if (timeInMillis <= System.currentTimeMillis() + 60_000L) {
-                add(Calendar.DAY_OF_YEAR, 1)
-            }
-        }
+        val next = nextLocal(ZonedDateTime.now(), hourOfDay, minute)
         runCatching {
-            am.setInexactRepeating(
+            am.set(
                 AlarmManager.RTC_WAKEUP,
-                next.timeInMillis,
-                AlarmManager.INTERVAL_DAY,
+                next.toInstant().toEpochMilli(),
                 pendingIntent(context),
             )
         }

@@ -85,6 +85,7 @@ internal fun ModelTabContent(
     val context = LocalContext.current
     val container = (context.applicationContext as MyAssistantApp).container
     // Do not recompose the entire tab for every streamed delta.
+    val selected by container.modelManager.selection.collectAsState()
     val modelRun = viewModel.modelRun.collectAsState()
     val running by remember(modelRun) { derivedStateOf { modelRun.value.running } }
     val wakeStatus by VoiceForegroundService.wakeStatus.collectAsState()
@@ -92,8 +93,8 @@ internal fun ModelTabContent(
         if (granted) VoiceForegroundService.enable(context)
     }
     var prompt by remember { mutableStateOf("") }
-    var loaded by remember { mutableStateOf(viewModel.isModelLoaded) }
-    var performance by remember(container) { mutableStateOf(container.modelManager.textPerformance) }
+    var loaded by remember(selected) { mutableStateOf(viewModel.isModelLoaded) }
+    var performance by remember(container, selected) { mutableStateOf(container.modelManager.textPerformance) }
     var refreshTick by remember { mutableIntStateOf(0) }
     val colors = MaterialTheme.colorScheme
 
@@ -108,7 +109,7 @@ internal fun ModelTabContent(
 
     var section by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("Models") }
     if (section == "Models" || section == "Tests") {
-        LaunchedEffect(lifecycleOwner, viewModel, section, running) {
+        LaunchedEffect(lifecycleOwner, viewModel, section, running, selected) {
             lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 while (true) {
                     performance = container.modelManager.textPerformance
@@ -194,14 +195,14 @@ internal fun ModelTabContent(
                         ) {
                             Column(Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = viewModel.activeModelId.uppercase(),
+                                    text = selected.id.uppercase(),
                                     style = MaterialTheme.typography.titleMedium.copy(fontFamily = PrototypeMono),
                                     color = colors.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    "LiteRT-LM · Local model · ${if (unlockModelRam) "Warm in RAM" else "Auto-Trim Safe"}",
+                                    "LiteRT-LM · Local model · ${if (unlockModelRam) "Idle unload off" else "Auto-Trim Safe"}",
                                     style = MaterialTheme.typography.bodySmall,
                                     fontFamily = PrototypeMono,
                                     color = colors.onSurfaceVariant,
@@ -220,7 +221,7 @@ internal fun ModelTabContent(
                                 ) {
                                     Box(Modifier.size(6.dp).background(ink, CircleShape))
                                     Text(
-                                        text = if (loaded) "READY" else "IDLE",
+                                        text = if (loaded) "LOADED" else "NOT LOADED",
                                         color = ink,
                                         fontFamily = PrototypeMono,
                                         fontSize = 10.sp,
@@ -309,7 +310,7 @@ internal fun ModelTabContent(
                         HorizontalDivider(color = colors.outlineVariant)
                         Text("MODEL BUNDLES", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                         modelStatus.forEach { status ->
-                            val isSelected = status.info.id == viewModel.activeModelId
+                            val isSelected = status.info.id == selected.id
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -339,11 +340,7 @@ internal fun ModelTabContent(
                                     val statusFg = if (status.installed) colors.onSecondaryContainer else colors.onSurfaceVariant
                                     Surface(shape = RoundedCornerShape(8.dp), color = statusBg) {
                                         Text(
-                                            text = when {
-                                                isSelected && status.installed -> "Active"
-                                                status.installed -> "Installed"
-                                                else -> "Missing"
-                                            },
+                                            text = bundleStatusLabel(isSelected, status.installed, loaded),
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                                             style = MaterialTheme.typography.labelMedium,
                                             color = statusFg,
@@ -369,7 +366,7 @@ internal fun ModelTabContent(
                             if (!loaded) {
                                 Button(
                                     onClick = viewModel::loadActiveModel,
-                                    enabled = !running && state == AssistantState.IDLE && !permissionActive,
+                                    enabled = modelStatus.selectedInstalled(selected.id) && !running && state == AssistantState.IDLE && !permissionActive,
                                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                                     shape = RoundedCornerShape(14.dp),
                                 ) {

@@ -174,6 +174,8 @@ internal class ChatTimeline(
                 previousQuestion = null
             }
         }
+        // Saved turns are context, never a source of repeatable commands from the previous chat.
+        clearContext()
         hydrateContext(turns)
     }
 

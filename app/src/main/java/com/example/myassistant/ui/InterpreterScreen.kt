@@ -63,7 +63,7 @@ import com.example.myassistant.llm.InterpreterLanguage
  * - Top half: Speaker A (with optional 180-degree flip for across-the-table conversations).
  * - Center divider bar: Back, Swap, Auto-Turn toggle, live phase status, Flip, Log/Save, Clear/Stop.
  * - Bottom half: Speaker B (with quick-reply phrase chips and Replay).
- * Gemma translates text locally. Android supplies offline recognition and voices.
+ * Gemma translates locally. App packs or Android supply offline recognition and voices.
  */
 @Composable
 fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () -> Unit) {
@@ -72,6 +72,7 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
     val phase by session.phase.collectAsState()
     val turns by session.turns.collectAsState()
     val partial by session.partial.collectAsState()
+    val draft by session.draft.collectAsState()
     val voiceLevel by session.voiceLevel.collectAsState()
     val message by session.message.collectAsState()
     val activeSpeaker by session.activeSpeaker.collectAsState()
@@ -87,13 +88,18 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
 
     BackHandler { onBack() }
     LaunchedEffect(Unit) { viewModel.preloadIfInstalled() }
-    DisposableEffect(Unit) {
-        onDispose { session.stop() }
+    DisposableEffect(session) {
+        // Both Back routes and replacement of this screen terminate the private session.
+        onDispose { session.dispose() }
     }
 
-    val lastTurn = turns.lastOrNull()
-    val lastTurnForTop = turns.lastOrNull { it.target == pair.a }
-    val lastTurnForBottom = turns.lastOrNull { it.target == pair.b }
+    val displayedTurn by session.displayedTurn.collectAsState()
+    val lastTurn = displayedTurn?.takeIf {
+        partial.isBlank() && ((it.speaker == pair.a && it.target == pair.b) ||
+            (it.speaker == pair.b && it.target == pair.a))
+    }
+    val lastTurnForTop = lastTurn?.takeIf { it.target == pair.a }
+    val lastTurnForBottom = lastTurn?.takeIf { it.target == pair.b }
 
     Column(
         modifier = Modifier
@@ -105,7 +111,7 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
         InterpreterHalfPanel(
             language = pair.a,
             otherLanguage = pair.b,
-            roleLabel = "SPEAKER A",
+            roleLabel = "A",
             isActive = activeSpeaker == pair.a,
             phase = phase,
             idle = idle,
@@ -113,6 +119,7 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
             voiceLevel = if (activeSpeaker == pair.a) voiceLevel else 0f,
             primaryText = when {
                 activeSpeaker == pair.a && partial.isNotBlank() -> partial
+                idle && draft?.speaker == pair.a -> draft?.text.orEmpty()
                 lastTurn == null -> ""
                 lastTurn.target == pair.a -> lastTurn.translated
                 lastTurn.speaker == pair.a -> lastTurn.source
@@ -174,6 +181,9 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
                             color = if (message != null) colors.onErrorContainer else colors.onSecondaryContainer,
                             modifier = Modifier.weight(1f),
                         )
+                        if (idle) draft?.let { failed ->
+                            TextButton(onClick = { typingFor = failed.speaker }) { Text("Edit") }
+                        }
                         TextButton(onClick = {
                             session.dismissMessage()
                             saveFeedback = null
@@ -300,7 +310,7 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
         InterpreterHalfPanel(
             language = pair.b,
             otherLanguage = pair.a,
-            roleLabel = "YOU",
+            roleLabel = "B",
             isActive = activeSpeaker == pair.b,
             phase = phase,
             idle = idle,
@@ -308,6 +318,7 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
             voiceLevel = if (activeSpeaker == pair.b) voiceLevel else 0f,
             primaryText = when {
                 activeSpeaker == pair.b && partial.isNotBlank() -> partial
+                idle && draft?.speaker == pair.b -> draft?.text.orEmpty()
                 lastTurn == null -> ""
                 lastTurn.target == pair.b -> lastTurn.translated
                 lastTurn.speaker == pair.b -> lastTurn.source
@@ -346,6 +357,8 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
     typingFor?.let { speaker ->
         TypeTranslateDialog(
             language = speaker,
+            initialText = draft?.takeIf { it.speaker == speaker }?.text
+                ?: lastTurn?.takeIf { it.speaker == speaker }?.source.orEmpty(),
             onDismiss = { typingFor = null },
             onSubmit = { text ->
                 if (session.typeInstead(speaker, text)) typingFor = null
@@ -455,7 +468,13 @@ private fun InterpreterHalfPanel(
                 }
             }
             Text(
-                text = roleLabel,
+                text = when {
+                    isActive && phase == InterpreterSession.Phase.LISTENING -> "Listening: ${language.label}"
+                    isActive && phase == InterpreterSession.Phase.SPEAKING -> "Playing: ${language.label}"
+                    else -> "$roleLabel: ${language.label} \u2192 ${otherLanguage.label}"
+                },
+                modifier = Modifier.weight(1f).padding(start = 6.dp),
+                textAlign = TextAlign.End,
                 style = MaterialTheme.typography.labelSmall,
                 color = colors.onSurfaceVariant,
             )
@@ -565,7 +584,10 @@ private fun InterpreterHalfPanel(
                     shadowElevation = 3.dp,
                     modifier = Modifier
                         .size(56.dp)
-                        .semantics { contentDescription = "Speak ${language.label}" },
+                        .semantics {
+                            contentDescription = if (isActive && !idle) "Stop"
+                            else "Speak ${language.label}, translate to ${otherLanguage.label}"
+                        },
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         AssistantGlyph(
@@ -686,24 +708,27 @@ private fun InterpreterTranscriptDialog(
 @Composable
 private fun TypeTranslateDialog(
     language: InterpreterLanguage,
+    initialText: String,
     onDismiss: () -> Unit,
     onSubmit: (String) -> Unit,
 ) {
-    var text by remember { mutableStateOf("") }
+    var text by remember(language, initialText) { mutableStateOf(initialText) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Type in ${language.label}") },
         text = {
             OutlinedTextField(
                 value = text,
-                onValueChange = { text = it.take(500) },
+                onValueChange = { text = it },
+                isError = text.length > 500,
+                supportingText = { if (text.length > 500) Text("Shorten to 500 characters before translating.") },
                 label = { Text("${language.nativeLabel} (${language.label}) message") },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
                 shape = RoundedCornerShape(12.dp),
             )
         },
         confirmButton = {
-            TextButton(onClick = { onSubmit(text) }, enabled = text.isNotBlank()) { Text("Translate") }
+            TextButton(onClick = { onSubmit(text) }, enabled = text.isNotBlank() && text.length <= 500) { Text("Translate") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )

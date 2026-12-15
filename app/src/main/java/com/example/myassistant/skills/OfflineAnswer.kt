@@ -111,9 +111,9 @@ internal class OfflineAnswer(
         pendingOffer = null
         if (question.raw.length > 1_200) return AssistantResponse("Try a shorter question.")
 
-        // Handle conversational follow-up replies ("Yes, go ahead", "Sure", "No thanks") cleanly
-        // when we have active conversation context instead of stranding the user.
-        if (hasContext() && YesNo.isStandaloneReply(question.text)) {
+        // The router already resolved active confirmations. Only a fresh app-created offer
+        // can give a standalone reply a meaning here, never generated or restored prose.
+        if (YesNo.isStandaloneReply(question.text)) {
             if (YesNo.isNo(question.text)) {
                 val reply = "Okay, no problem."
                 recordTurn(question.raw, reply)
@@ -123,6 +123,8 @@ internal class OfflineAnswer(
                 Log.i(TAG, "ai_stage=conversational_affirm_lookup queryLen=${offeredQuery.length}")
                 return confirmLookup(ctx, Utterance(offeredQuery, question.origin))
             }
+            // A model's prose, including restored history, is never a pending action.
+            return AssistantResponse("There is no action waiting for confirmation.")
         }
 
         priceAnswerIfApplicable(ctx, question)?.let { return it }
@@ -133,6 +135,9 @@ internal class OfflineAnswer(
         // Fast architectural live-web routing: when the user asks for real-time/current information
         // and online lookups are enabled, go directly to web search instead of waiting 15-30s for
         // an offline 2B model to tell the user it lacks real-time access.
+        if (need == KnowledgeNeed.LIVE && KnowledgeNeed.isRecentEvent(question.text)) {
+            return offerVerifiedSearch(ctx, question)
+        }
         if (need == KnowledgeNeed.LIVE && lookupsEnabled() && !personalDataHint.containsMatchIn(question.text)) {
             Log.i(TAG, "ai_stage=direct_live_lookup queryLen=${question.raw.length}")
             return lookupQuestion(ctx, question)
@@ -165,11 +170,15 @@ internal class OfflineAnswer(
                 llm.generateStream(prompt, maxTokens = tokenBudget).collect { delta ->
                     buffer.append(delta)
                     val trimmed = buffer.toString().trimStart()
-                    val maybeCommand = (trimmed.length <= 10 && "NEED_WEB".startsWith(trimmed, ignoreCase = true)) ||
-                        (trimmed.length <= 8 && "SEARCH:".startsWith(trimmed, ignoreCase = true)) ||
-                        trimmed.startsWith("SEARCH:", ignoreCase = true)
-                    if (!maybeCommand && trimmed.isNotEmpty() && !isPromptEcho(trimmed, question.raw)) {
-                        onStreamUpdate(cleanOutput(trimmed))
+                    // Never expose control tokens, even after a sentence or split across chunks.
+                    val visible = cleanOutput(trimmed)
+                    if (!isWebSignal(trimmed, visible) && !claimsSearch(visible, question.text) && visible.isNotEmpty() &&
+                        !isPromptEcho(visible, question.raw)
+                    ) {
+                        val tail = visible.takeLastWhile { it.isLetter() || it == ':' }
+                        if (tail.isEmpty() || (!"NEEDWEB".startsWith(tail, ignoreCase = true) &&
+                                !"SEARCH:".startsWith(tail, ignoreCase = true))
+                        ) onStreamUpdate(visible)
                     }
                 }
                 buffer.toString().trim()
@@ -190,9 +199,8 @@ internal class OfflineAnswer(
         if (isPromptEcho(cleaned, question.raw)) {
             return AssistantResponse("I didn't get the full question. Could you rephrase it?")
         }
-        val aiCannotAnswer = result.isBlank() ||
-            result.equals("NEED_WEB", ignoreCase = true) ||
-            result.startsWith("SEARCH:", ignoreCase = true) ||
+        if (claimsSearch(cleaned, question.text)) return offerVerifiedSearch(ctx, question)
+        val aiCannotAnswer = cleaned.isBlank() || isWebSignal(result, cleaned) ||
             (!capabilityQuestion.containsMatchIn(question.text) && capabilityBoilerplate.containsMatchIn(cleaned)) ||
             (!capabilityQuestion.containsMatchIn(question.text) && lackDataRefusal.containsMatchIn(cleaned)) ||
             (hedged.containsMatchIn(cleaned) && cleaned.length < 180)
@@ -266,7 +274,7 @@ internal class OfflineAnswer(
         val raw = question.raw.trim()
         val prevUser = precedingWebQuery.orEmpty()
         if (prevUser.isEmpty() || prevUser.equals(raw, ignoreCase = true)) return question
-        if (!followUpReference.containsMatchIn(raw)) return question
+        if (!followUpReference.containsMatchIn(raw) || KnowledgeNeed.isRecentEvent(question.text)) return question
         val currentTokens = contentTokens(raw)
         val prevTokens = contentTokens(prevUser)
         val missingTopicTerms = prevTokens.filter { it !in currentTokens }
@@ -286,6 +294,14 @@ internal class OfflineAnswer(
             .filter { it.length >= 3 && it !in queryStopWords }
             .distinct()
             .toList()
+
+    /** Only a direct user query can create a real, disclosed search approval, even in Auto mode. */
+    private suspend fun offerVerifiedSearch(ctx: SkillContext, question: Utterance): AssistantResponse = when {
+        question.origin != InputOrigin.DIRECT_USER || personalDataHint.containsMatchIn(question.text) ->
+            AssistantResponse("I couldn't complete that on this device. I won't send this personal request to the web.")
+        !lookupsEnabled() -> AssistantResponse("Web lookups are turned off. I can't verify that offline.")
+        else -> confirmLookup(ctx, question)
+    }
 
     private suspend fun fallbackToWeb(
         ctx: SkillContext,
@@ -350,6 +366,16 @@ internal class OfflineAnswer(
         return reply.drop(8).trim().equals(question.trim(), ignoreCase = true)
     }
 
+    // Local generation cannot perform a search. Do not apply this guard to provider results or authored text.
+    private fun claimsSearch(answer: String, request: String): Boolean =
+        !KnowledgeNeed.isCreative(request) && searchClaim.containsMatchIn(answer)
+
+    // Check raw and rendered forms: Markdown stripping removes the underscore in NEED_WEB.
+    // The model may request a lookup, but only the original user question can be used.
+    private fun isWebSignal(raw: String, rendered: String): Boolean =
+        webSignal.containsMatchIn(raw) || webSignal.containsMatchIn(rendered) ||
+            rendered.startsWith("SEARCH:", ignoreCase = true)
+
     private fun cleanOutput(raw: String): String = raw
         .replace(Regex("""['"]?now['"]?\s*:\s*[^\n]+""", RegexOption.IGNORE_CASE), "")
         .replace(markdown, "")
@@ -363,6 +389,11 @@ internal class OfflineAnswer(
 
     private companion object {
         const val TAG = "OfflineAnswer"
+        val webSignal = Regex("""\bNEED[_-]?WEB\b""", RegexOption.IGNORE_CASE)
+        val searchClaim = Regex(
+            """(?:^|[.!?\n]\s*|^(?:sure|okay|ok|certainly)[,!:]?\s+)(?:i(?:['’]m| am) (?:currently |now )?(?:searching|looking (?:it |that )?up|browsing the web)|(?:i(?:['’]ll| will)|let me) (?:search|look (?:it |that )?up|browse the web)|searching (?:the (?:web|internet)|online|for))\b""",
+            RegexOption.IGNORE_CASE,
+        )
         val capabilityQuestion = Regex(
             """\b(?:what can you do|what do you do|your capabilities|how can you help|what features|what tasks? can you)\b""",
             RegexOption.IGNORE_CASE,
@@ -380,7 +411,7 @@ internal class OfflineAnswer(
             RegexOption.IGNORE_CASE,
         )
         val personalDataHint = Regex(
-            """\b(?:my\s+(?:notes?|reminders?|calendar|schedule|list|shopping|groceries|messages?|memory|documents?|files?|contacts?|address(?:es)?|photos?|health|passwords?))\b""",
+            """\b(?:my\s+(?:notes?|reminders?|calendar|schedule|list|shopping|groceries|messages?|memory|documents?|files?|contacts?|address(?:es)?|photos?|videos?|chats?|family|health|passwords?))\b""",
             RegexOption.IGNORE_CASE,
         )
         val followUpReference = Regex(
@@ -400,6 +431,17 @@ internal enum class KnowledgeNeed {
     LOCAL, CHECK, LIVE;
 
     companion object {
+        fun isCreative(text: String): Boolean = creative.containsMatchIn(text)
+
+        fun isRecentEvent(text: String): Boolean = recentEvents.containsMatchIn(text) ||
+            (tradeNews.containsMatchIn(text) && freshness.containsMatchIn(text))
+
+        private val tradeNews = Regex("""\b(?:trade (?:deals?|agreements?|talks?|negotiations?|pacts?)|tariffs?)\b""")
+        private val freshness = Regex("""\b(?:recent(?:ly)?|latest|current|new|today|yesterday|this week|updates?|status)\b""")
+
+        private val recentEvents = Regex(
+            """\b(?:what (?:has )?happened|what(?:'s| is) happening|news|headlines?)\b.*\b(?:yesterday|today|last night|this morning|this week)\b""",
+        )
         private val creative = Regex("""^(?:please )?(?:write|compose|draft|rewrite|imagine|brainstorm|help me plan|plan)\b""")
         private val live = Regex(
             """\b(?:right now|currently open|open now|open until|live scores?|stock price|share price|fuel price|petrol price|diesel price|gold (?:price|rate)|silver (?:price|rate)|market news|stock market|nifty|sensex|flight status|train status|bus timings?|traffic right now|road closure|is it raining|weather forecast|cost of (?:the|that|a)|price of (?:the|that|a|today)|current (?:price|prices|rate|rates|cost|weather|exchange rate|score|president|prime minister|ceo|news)|latest (?:news|scores?|results?|updates?|price|prices|rates?|version)|today['’]?s (?:news|weather|scores?|price|prices|rate|rates|gold|silver|exchange rate|market|headlines?)|(?:news|headlines?|market|price|prices|rate|rates|scores?|weather|traffic)\b.*\btoday\b|brief me (?:about|on) today['’]?s|(?:\d+|last|past)\s+days?\s+(?:price|prices|rate|rates)|who is the (?:president|prime minister|ceo) of|what happened today)\b""",
@@ -412,7 +454,8 @@ internal enum class KnowledgeNeed {
         private val contextPronoun = Regex("""\b(?:it|that|this|those|these|they|them|he|she|above|earlier|previous)\b""", RegexOption.IGNORE_CASE)
 
         fun detect(normalizedQuestion: String, hasHistory: Boolean = false): KnowledgeNeed = when {
-            creative.containsMatchIn(normalizedQuestion) -> LOCAL
+            isCreative(normalizedQuestion) -> LOCAL
+            isRecentEvent(normalizedQuestion) -> LIVE
             hasHistory && contextPronoun.containsMatchIn(normalizedQuestion) && !normalizedQuestion.contains("right now") -> LOCAL
             live.containsMatchIn(normalizedQuestion) -> LIVE
             check.containsMatchIn(normalizedQuestion) -> CHECK

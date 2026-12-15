@@ -30,6 +30,9 @@ internal class UndoSkill(
         val result = try {
             database.withTransaction {
                 val log = database.actionLogDao().latestUndoable() ?: return@withTransaction null
+                // Check the banner target inside the same transaction as the delete, even after confirmation.
+                val expected = match.slots["undoActionId"]
+                if (expected != null && expected.toLongOrNull() != log.id) return@withTransaction null
                 val rowId = log.targetRowId ?: return@withTransaction null
                 val deleted = when (log.targetTable) {
                     ActionLogEntity.TABLE_NOTES -> database.noteDao().deleteById(rowId)
@@ -56,7 +59,8 @@ internal class UndoSkill(
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             return AssistantResponse("I couldn't undo that action. Try again.")
-        } ?: return AssistantResponse("There's nothing to undo.")
+        } ?: return if ("undoActionId" in match.slots) AssistantResponse("That action is no longer available to undo.")
+        else AssistantResponse("There's nothing to undo.")
 
         val (log, deleted) = result
         return when {

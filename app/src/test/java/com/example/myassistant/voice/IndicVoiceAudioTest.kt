@@ -9,6 +9,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class IndicVoiceAudioTest {
+    @Test fun playback_rate_scales_duration_without_changing_the_base_voice() {
+        assertEquals(1.25, voiceStretch(1.25, 1f), 0.0001)
+        assertEquals(1.25, voiceStretch(1.25, Float.NaN), 0.0001)
+        assertEquals(2.5, voiceStretch(1.0, 0.6f) / voiceStretch(1.0, 1.5f), 0.0001)
+    }
+
     @Test fun reconstructs_a_windowed_waveform_across_frames() {
         val size = 128
         val hop = 32

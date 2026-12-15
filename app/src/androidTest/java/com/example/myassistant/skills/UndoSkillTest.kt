@@ -13,6 +13,34 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class UndoSkillTest {
+    @Test fun stale_banner_does_not_delete_a_newer_save_and_singular_read_returns_one() = runBlocking {
+        val notes = NotesSkill(db)
+        suspend fun ask(text: String) = Utterance(text).let { notes.run(ctx, it, checkNotNull(notes.match(it))) }
+        val old = checkNotNull(ask("Note first item").undoActionId)
+        ask("Note second item")
+        val latest = checkNotNull(ask("Note third item").undoActionId)
+        assertEquals(listOf("third item"), ask("What was my last note?").keyPoints)
+        assertEquals(3, ask("Read my notes").keyPoints.size)
+        val undo = UndoSkill(db)
+        suspend fun tap(id: Long) = undo.run(ctx, Utterance("Undo this save"),
+            Match(1f, mapOf("undoActionId" to id.toString())))
+        tap(old)
+        assertEquals(3, db.noteDao().count())
+        tap(latest)
+        tap(latest)
+        assertEquals(2, db.noteDao().count())
+    }
+
+    @Test fun list_removal_preserves_other_identifiers_and_duplicates() = runBlocking {
+        val lists = ListsSkill(db.listItemDao())
+        suspend fun ask(text: String) = Utterance(text).let { lists.run(ctx, it, checkNotNull(lists.match(it))) }
+        ask("Add A.B to my shopping list")
+        ask("Add AB to my shopping list")
+        ask("Add A.B to my shopping list")
+        ask("Remove A.B from my shopping list")
+        assertEquals(listOf("AB", "A.B"), ask("Read my shopping list").keyPoints)
+    }
+
     @Test fun note_creation_is_logged_and_undo_removes_it_by_stable_id() = runBlocking {
         val notes = NotesSkill(db)
         notes.run(ctx, Utterance("note buy coffee"), Match(1f, mapOf("op" to "add", "text" to "buy coffee")))

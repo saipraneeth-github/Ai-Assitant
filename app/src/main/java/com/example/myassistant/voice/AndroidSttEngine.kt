@@ -126,7 +126,12 @@ class AndroidSttEngine(
             }
             // Local providers use null for a missing pack before capture. A non-null failure
             // may have come from decoding an already recorded utterance, even UNAVAILABLE.
-            if (!shortEnglishReply) {
+            // A local Indic pack records just one phrase. Prefer the existing Android
+            // multi-segment session when selected and available, never re-arm after capture.
+            val androidOnDeviceReady = SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+            val useAndroidDictation = !shortEnglishReply && !wakeCommand && localeOverride == null &&
+                androidOnDeviceReady && stitchDictation()
+            if (!shortEnglishReply && !useAndroidDictation) {
                 if (wakeCommand && canTryEnglishCommand) {
                     englishOnce()?.let { return@withMicrophone it }
                 }
@@ -137,7 +142,6 @@ class AndroidSttEngine(
             // EXTRA_PREFER_OFFLINE=true runs 100% offline with live partials and far better
             // full-sentence accuracy than Moonshine/Whisper-tiny; offlineSpeech remains the fallback.
             val indicLocaleRun = !shortEnglishReply && !wakeCommand && locale.language in setOf("te", "or")
-            val androidOnDeviceReady = SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
             if (localeOverride == null && replyHints == null && !wakeCommand && !indicLocaleRun &&
                 preferLocalModel() && !androidOnDeviceReady
             ) {

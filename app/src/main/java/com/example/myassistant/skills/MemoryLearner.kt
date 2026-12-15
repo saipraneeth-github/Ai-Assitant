@@ -80,7 +80,7 @@ internal class MemoryLearner(
     private companion object {
         val personalStatement = Regex("""^(?:i|my)\b""", RegexOption.IGNORE_CASE)
         val memoryInstruction = Regex(
-            """\b(?:remember|forget|memorize|memorise|don['\u2019]?t save|do not save|off the record)\b""",
+            """\b(?:remember|forget|memorize|memorise|(?:don['\u2019]?t|do not|never)(?: ever)? (?:save|store|keep|record|retain|learn|log)|off the record)\b""",
             RegexOption.IGNORE_CASE,
         )
         val sensitivePattern = Regex(

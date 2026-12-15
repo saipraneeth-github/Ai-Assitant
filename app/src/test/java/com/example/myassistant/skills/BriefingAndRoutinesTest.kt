@@ -26,6 +26,60 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BriefingAndRoutinesTest {
+    @Test fun greeting_is_not_a_brief_and_overdue_is_not_upcoming() = runTest {
+        val rows = TestReminderDao()
+        rows.insert(ReminderEntity(text = "Past", triggerAt = 500L))
+        rows.insert(ReminderEntity(text = "Due now", triggerAt = 1_000L))
+        rows.insert(ReminderEntity(text = "Future", triggerAt = 2_000L))
+        val brief = BriefingSkill(rows, notes, lists, weatherFixture(mutableListOf()),
+            countNotifications = { 0 }, nowMillis = { 1_000L }) { "" }
+        val router = SkillRouter(listOf(GreetingSkill(), brief))
+        val hello = router.handle(stubContext, Utterance("Good morning!"))
+        assertTrue(hello.spoken.startsWith("Good morning"))
+        assertTrue(hello.keyPoints.isEmpty())
+        val report = router.handle(stubContext, Utterance("Daily briefing"))
+        assertTrue(report.spoken.contains("2 overdue reminders."))
+        assertTrue(report.spoken.contains("1 upcoming reminder: Future"))
+        val routine = RoutineSkill(StepSkill("timer", "unused"), StepSkill("device", "Unmuted."), rows, nowMillis = { 1_000L })
+        val morning = Utterance("Start my day")
+        val summary = routine.run(stubContext, morning, checkNotNull(routine.match(morning)))
+        assertTrue(summary.spoken.contains("Future"))
+        assertTrue(!summary.spoken.contains("Past"))
+    }
+
+    @Test fun missing_city_keeps_the_weather_turn_local_until_approval_and_respects_revocation() = runTest {
+        val calls = mutableListOf<String>()
+        var enabled = true
+        val weather = WeatherSkill(
+            geocode = { city -> calls += city; null },
+            forecast = { error("No place was found") },
+            lookupsEnabled = { enabled }, homeCity = { "" },
+        )
+        val router = SkillRouter(listOf(weather), offlineAnswer = { _, _ -> error("Unexpected model") })
+        val request = Utterance("Can you tell me the weather today?")
+        for (name in listOf("Hyderabad", "Set my city as Hyderabad", "In New York")) {
+            val cityPrompt = router.handle(stubContext, request)
+            val prompt = router.handle(stubContext, Utterance(name), checkNotNull(cityPrompt.pending))
+            assertTrue(prompt.display.contains("Open-Meteo"))
+            assertTrue(prompt.display.contains(if (name == "In New York") "new york" else "hyderabad"))
+            assertTrue(calls.isEmpty())
+            val rejected = router.handle(stubContext, Utterance("no"), checkNotNull(prompt.pending))
+            assertNull(rejected.pending)
+        }
+        val cityPrompt = router.handle(stubContext, request)
+        val prompt = router.handle(stubContext, Utterance("Hyderabad"), checkNotNull(cityPrompt.pending))
+        enabled = false
+        assertTrue(router.handle(stubContext, Utterance("yes"), checkNotNull(prompt.pending)).spoken.contains("off"))
+        assertNull(router.handle(stubContext, request).pending)
+        assertTrue(calls.isEmpty())
+        enabled = true
+        val fresh = router.handle(stubContext, request)
+        val approval = router.handle(stubContext, Utterance("Hyderabad"), checkNotNull(fresh.pending))
+        assertTrue(calls.isEmpty())
+        router.handle(stubContext, Utterance("yes"), checkNotNull(approval.pending))
+        assertEquals(listOf("hyderabad"), calls)
+    }
+
     @Test fun briefing_only_sends_the_city_after_explicit_approval_and_rechecks_settings() = runTest {
         var enabled = true
         val requests = mutableListOf<String?>()

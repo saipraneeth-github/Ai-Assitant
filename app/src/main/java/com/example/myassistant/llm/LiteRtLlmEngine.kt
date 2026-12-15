@@ -42,6 +42,7 @@ class LiteRtLlmEngine(
     private val cleanupScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val memoryInfo: () -> android.app.ActivityManager.MemoryInfo? = { null },
     private val backendPreferences: BackendPreferences? = null,
+    private val gpuForeground: () -> Boolean = { true },
 ) : LlmEngine {
     @Volatile
     internal var performance = TextPerformance()
@@ -59,7 +60,8 @@ class LiteRtLlmEngine(
     }
 
     private val mutex = Mutex()
-    private var draining: Deferred<Unit>? = null
+    private val drain = NativeDrain()
+    internal val isStopping: Boolean get() = drain.busy
 
     @Volatile
     private var engine: Engine? = null
@@ -81,7 +83,7 @@ class LiteRtLlmEngine(
             throw LlmException("prompt too long")
         }
         mutex.withLock {
-            if (draining?.isCompleted == false) {
+            if (isStopping) {
                 throw LlmException("The local model is still stopping. Reopen the app if it stays unavailable.")
             }
             val loaded = loadIfNeeded()
@@ -95,11 +97,11 @@ class LiteRtLlmEngine(
                 try {
                     emitAll(stream(conversation, prompt, maxTokens) { finished ->
                         cleanupDeferred = true
-                        draining = cleanupScope.async(Dispatchers.IO) {
+                        drain.track(cleanupScope.async<Unit>(Dispatchers.IO) {
                             runCatching { conversation.cancelProcess() }
                             finished.await()
                             runCatching { conversation.close() }
-                        }
+                        })
                     })
                     performance = performance.copy(decodeTokensPerSecond = decodeRate(conversation))
                 } finally {
@@ -119,25 +121,19 @@ class LiteRtLlmEngine(
     }.flowOn(worker)
 
     override fun unload() {
-        cleanupScope.launch(Dispatchers.IO) {
+        cleanupScope.launch(worker) {
             unloadCurrent()
         }
     }
 
-    /** Suspends until any active conversation drains and the native Engine is fully closed. */
-    internal suspend fun unloadAndAwait() = withContext(Dispatchers.IO) {
+    /** False means native cleanup is not finished. The caller must not start another engine. */
+    internal suspend fun unloadAndAwait() = withContext(worker) {
         unloadCurrent()
     }
 
-    private suspend fun unloadCurrent() {
+    private suspend fun unloadCurrent(): Boolean =
         mutex.withLock {
-            // Wait for any cancelled stream's conversation to drain so teardown isn't dropped.
-            try {
-                draining?.await()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-            }
+            if (!drain.awaitSafeRelease()) return@withLock false
             // Serialize native teardown against any subsequent engine initialization across instances.
             nativeLifecycleLock.withLock release@{
                 val target = engine ?: return@release
@@ -150,10 +146,11 @@ class LiteRtLlmEngine(
                     engine = null
                 }
             }
+            true
         }
-    }
 
     private suspend fun loadIfNeeded(): Engine {
+        if (isStopping) throw LlmException("The local model is still stopping. Restart the app if it stays unavailable.")
         engine?.let { return it }
         if (!model.isFile || model.length() == 0L) {
             throw LlmException("Install ${model.name} in the model directory first.")
@@ -171,8 +168,9 @@ class LiteRtLlmEngine(
             engine?.let { return@withLock it }
             val startedNanos = System.nanoTime()
             try {
+                val foreground = backendPreferences == null || gpuForeground()
                 val (requested, chosen, ready, suppressed) = if (backendPreferences != null) {
-                    backendPreferences.start(modelBytes, budget, diagnostic, ::initializeCandidate)
+                    backendPreferences.start(modelBytes, budget, diagnostic, ::initializeCandidate, foreground)
                 } else {
                     val selected = performance.requested
                     val plan = textLoadPlan(selected, modelBytes, budget)
@@ -188,6 +186,7 @@ class LiteRtLlmEngine(
                     loadMs = (System.nanoTime() - startedNanos) / 1_000_000L,
                     headroomMiB = budget?.headroom?.div(1_048_576L),
                     note = when {
+                        suppressed && !foreground -> "Background load used CPU. Release and reload in Preview to use GPU."
                         suppressed -> "GPU startup paused. Using CPU."
                         budget != null && budget.headroom < modelBytes ->
                             "Limited memory. Using compact CPU context."

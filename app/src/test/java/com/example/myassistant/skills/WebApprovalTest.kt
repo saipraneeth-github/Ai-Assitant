@@ -23,6 +23,72 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WebApprovalTest {
+    @Test fun city_and_day_are_clean_before_approval() = runTest {
+        val calls = mutableListOf<String>()
+        val weather = WeatherSkill(
+            geocode = { calls += it; OpenMeteoClient.Place(it, 0.0, 0.0) },
+            forecast = {
+                OpenMeteoClient.Weather(it, OpenMeteoClient.Current(20.0, 20.0, 60, 1),
+                    OpenMeteoClient.Day(27.0, 22.0, 0, 1), OpenMeteoClient.Day(28.0, 21.0, null, 1))
+            },
+            lookupsEnabled = { true }, homeCity = { "" },
+        )
+        val router = SkillRouter(listOf(weather))
+        for ((input, city) in listOf(
+            "weather for tomorrow in Pune" to "pune",
+            "weather in Hyderabad for tomorrow" to "hyderabad",
+            "weather in New York for today" to "new york",
+        )) {
+            calls.clear()
+            val prompt = router.handle(stubContext, Utterance(input))
+            assertEquals(city, prompt.display.substringAfterLast('\n'))
+            assertTrue(calls.isEmpty())
+            val answer = router.handle(stubContext, Utterance("yes"), checkNotNull(prompt.pending))
+            assertEquals(listOf(city), calls)
+            assertTrue(answer.spoken.contains(if ("tomorrow" in input) "rain probability unavailable" else "0 percent"))
+        }
+    }
+
+    @Test fun forecast_expires_at_city_midnight_and_distinguishes_unknown_rain() = runTest {
+        var now = java.time.Instant.parse("2026-12-14T18:25:00Z")
+        val clock = object : java.time.Clock() {
+            override fun getZone() = java.time.ZoneId.of("America/New_York")
+            override fun withZone(zone: java.time.ZoneId) = java.time.Clock.fixed(now, zone)
+            override fun instant() = now
+        }
+        var requests = 0
+        var days = """["2026-12-14","2026-12-15"]"""
+        var rain = ""","precipitation_probability_max":[0,null]"""
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            requests++
+            val body = """{"timezone":"Asia/Kolkata","current":{"temperature_2m":20,"apparent_temperature":18,
+                "relative_humidity_2m":30,"weather_code":1},"daily":{"time":$days,
+                "temperature_2m_max":[25,26],"temperature_2m_min":[10,11],"weather_code":[1,2]$rain}}"""
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200)
+                .message("OK").body(body.toResponseBody()).build()
+        }.build()
+        val weather = OpenMeteoClient(client, clock)
+        val city = OpenMeteoClient.Place("Pune", 18.5, 73.8)
+        assertEquals(0, weather.forecast(city).today.rainProb)
+        assertNull(weather.forecast(city).tomorrow?.rainProb)
+        assertEquals(1, requests)
+        now = now.plusSeconds(600)
+        rain = ""","precipitation_probability_max":[0]"""
+        val refreshed = weather.forecast(city)
+        assertEquals(2, requests)
+        assertEquals(26.0, refreshed.today.maxC, 0.01)
+        assertNull(refreshed.today.rainProb)
+        assertNull(refreshed.tomorrow)
+        days = """["2026-12-15","2026-12-16"]"""
+        rain = ""
+        now = now.plusSeconds(1801)
+        val unavailable = weather.forecast(city)
+        assertNull(unavailable.today.rainProb)
+        assertNull(checkNotNull(unavailable.tomorrow).rainProb)
+        now = now.plusSeconds(86400 * 2L)
+        assertTrue(runCatching { weather.forecast(city) }.exceptionOrNull() is java.io.IOException)
+    }
+
     @Test
     fun approved_lookup_sends_only_the_disclosed_query_to_one_provider() = runTest {
         val requests = CopyOnWriteArrayList<Pair<String, String?>>()

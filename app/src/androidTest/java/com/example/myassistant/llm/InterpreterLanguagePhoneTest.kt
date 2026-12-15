@@ -49,7 +49,7 @@ class InterpreterLanguagePhoneTest {
             val reverse = translator.translate("ପୁରୀ ଯିବାକୁ ଟିକେଟ୍ ଦାମ ୨୫୦ ଟଙ୍କା।", odia, english)
             val englishText = (reverse as? Translation.Ok)?.text.orEmpty().lowercase()
             assertTrue(
-                "Expected an English reply about a ticket to Puri for 250",
+                "Expected an English reply preserving ticket, Puri, and 250 from the synthetic fixture; got: $reverse",
                 "puri" in englishText && "250" in englishText && "ticket" in englishText,
             )
 

@@ -137,6 +137,7 @@ class BackendPreferences internal constructor(
         budget: LoadBudget?,
         diagnostic: TextBackend?,
         initialize: (LoadAttempt) -> T,
+        foreground: Boolean = true,
     ): TextStartup<T> = mutex.withLock {
         restoreLocked()
         val selected = diagnostic ?: current.value.preferred
@@ -144,7 +145,7 @@ class BackendPreferences internal constructor(
         val wantsGpu = plan.first().backend == TextBackend.GPU
         current.value = current.value.copy(working = true)
         try {
-            val allowGpu = wantsGpu && current.value.guard == GpuGuard.CLEAR &&
+            val allowGpu = wantsGpu && foreground && current.value.guard == GpuGuard.CLEAR &&
                 (diagnostic != null || recordGuard(GpuGuard.PENDING))
             val candidates = if (wantsGpu && !allowGpu) plan.drop(1) else plan
             val (chosen, engine) = initializeTextBackend(candidates) { attempt ->

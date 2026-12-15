@@ -42,9 +42,12 @@ class ModelManager(
 ) {
 
     /** The model currently selected. */
-    @Volatile
-    var active: ModelInfo = ModelCatalog.DEFAULT
-        private set
+    private val selected = kotlinx.coroutines.flow.MutableStateFlow(ModelCatalog.DEFAULT)
+    internal val selection: kotlinx.coroutines.flow.StateFlow<ModelInfo> get() = selected
+    val active: ModelInfo get() = selection.value
+
+    internal val stopping: Boolean
+        get() = synchronized(lock) { (engine as? LiteRtLlmEngine)?.isStopping == true }
 
     /** Global idle-unload timeout (D11). Updated from SettingsStore; default 10 minutes. */
     @Volatile
@@ -147,24 +150,30 @@ class ModelManager(
      * Unloads the active engine (when idle) and awaits full native teardown so another
      * LiteRT-LM instance (such as Private Lens vision) can initialize safely without cache/RAM collision.
      */
-    suspend fun unloadAndAwait(): Boolean = withVisionModel { true } ?: false
+    suspend fun unloadAndAwait(): Boolean = withExclusiveModel(releasing = true) { true } ?: false
 
     /**
      * Hold the model slot across text teardown and the entire vision session. Reserving
      * only teardown is insufficient: a text turn could load its model before vision
      * initializes, leaving both native engines resident. Null means a session was busy.
      */
-    internal suspend fun <T : Any> withVisionModel(block: suspend (File) -> T): T? {
+    internal suspend fun <T : Any> withVisionModel(block: suspend (File) -> T): T? =
+        withExclusiveModel(releasing = false, block)
+
+    private var releasingText = false
+
+    private suspend fun <T : Any> withExclusiveModel(releasing: Boolean, block: suspend (File) -> T): T? {
         val (target, selectedModel) = synchronized(lock) {
             if (busy != 0) return null
-            visionReserved = true
+            visionReserved = !releasing
+            releasingText = releasing
             busy++
             idleJob?.cancel()
             engine to modelFile(active)
         }
         try {
             if (target is LiteRtLlmEngine) {
-                target.unloadAndAwait()
+                if (!target.unloadAndAwait()) return null
             } else {
                 target.unload()
             }
@@ -172,6 +181,7 @@ class ModelManager(
         } finally {
             synchronized(lock) {
                 visionReserved = false
+                releasingText = false
                 busy--
                 scheduleIdleUnload()
             }
@@ -185,9 +195,10 @@ class ModelManager(
     fun switchTo(info: ModelInfo) = synchronized(lock) {
         if (info.id == active.id) return@synchronized
         check(busy == 0) { "Cannot switch model while a generation is running." }
+        check(!stopping) { "The model is still stopping. Restart the app if needed." }
         idleJob?.cancel()
         engine.unload()
-        active = info
+        selected.value = info
         engineFile = modelFile(info)
         engine = engineFactory(engineFile)
     }
@@ -228,6 +239,8 @@ class ModelManager(
     }
 
     private fun beginWork(): LlmEngine = synchronized(lock) {
+        if (stopping) throw LlmException("The local model is still stopping. Restart the app if needed.")
+        if (releasingText) throw LlmException("The model is still closing. Try again once it is released.")
         if (visionReserved) {
             throw LlmException("The local model is analyzing an image or PDF. Try again when it finishes.")
         }

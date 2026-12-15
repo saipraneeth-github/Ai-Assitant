@@ -59,6 +59,7 @@ android {
 
     defaultConfig {
         applicationId = "com.example.myassistant"
+        manifestPlaceholders["jarvisPackageLabel"] = "@string/app_name"
         minSdk { version = release(31) }
         targetSdk { version = release(37) }
         versionCode = 1
@@ -66,10 +67,15 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    if (providers.gradleProperty("privateEnglish").orNull == "true") {
+        sourceSets.getByName("debug").res.srcDir("src/preview/res")
+    }
+
     buildTypes {
         debug {
             if (providers.gradleProperty("privateEnglish").orNull == "true") {
                 applicationIdSuffix = ".englishqa"
+                manifestPlaceholders["jarvisPackageLabel"] = "@string/preview_app_name"
             }
         }
         release {

@@ -55,11 +55,22 @@ internal class NotificationSkill(
         if (mustUnlock(ctx)) return unlockResponse()
         if (metadata == null) return AssistantResponse("I couldn't access notifications. Check Android settings or try again.")
 
-        val filter = normalizeAppLabel(match.slots.getValue("app"))
-        val byApp = metadata.asSequence()
-            .filter { filter.isEmpty() || normalizeAppLabel(it.label).contains(filter) ||
-                normalizeAppLabel(it.packageName).endsWith(filter) }
-            .groupBy(NotificationAppMetadata::packageName)
+        val requested = match.slots.getValue("app")
+        val filter = normalizeAppLabel(requested)
+        if (requested.isNotBlank() && filter.isEmpty()) return AssistantResponse("Please say the full app name.")
+        val all = metadata.groupBy(NotificationAppMetadata::packageName)
+        val byApp = if (filter.isEmpty()) all else {
+            val exact = all.filter { (pkg, rows) ->
+                normalizeAppLabel(rows.first().label) == filter || normalizeAppLabel(pkg) == filter
+            }
+            val candidates = exact.ifEmpty {
+                all.filter { (pkg, rows) ->
+                    normalizeAppLabel(rows.first().label).contains(filter) || normalizeAppLabel(pkg).endsWith(filter)
+                }
+            }
+            if (candidates.size > 1) return AssistantResponse("More than one app matches. Please say its full name.")
+            candidates
+        }
         val count = byApp.values.sumOf { it.size }
         if (count == 0) {
             return AssistantResponse(

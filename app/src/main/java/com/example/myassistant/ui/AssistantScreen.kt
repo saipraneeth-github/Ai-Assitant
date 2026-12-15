@@ -189,6 +189,10 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     val lensBusy by viewModel.lensBusy.collectAsState()
     val screenContext = LocalContext.current
     var showLensDialog by rememberSaveable { mutableStateOf(false) }
+    var lensPickError by rememberSaveable { mutableStateOf<String?>(null) }
+    fun failLensPick(message: String) {
+        if (viewModel.takeLensPick() != null) lensPickError = message
+    }
 
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
         val turn = viewModel.takeLensPick()
@@ -196,9 +200,9 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     }
     val cameraPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted && viewModel.hasCurrentLensPick()) {
-            runCatching { cameraLauncher.launch(null) }.onFailure { viewModel.takeLensPick() }
+            runCatching { cameraLauncher.launch(null) }.onFailure { failLensPick("Camera unavailable. Choose a photo instead.") }
         } else {
-            viewModel.takeLensPick()
+            failLensPick("Camera access is off. Allow camera access in app settings or choose a photo.")
         }
     }
     val imagePickerLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -227,7 +231,7 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
 
     val requester = rememberPermissionRequester(
         permission = permission,
-        rationale = rationaleFor(permission),
+        rationale = rationaleFor(permission, screenContext.getString(com.example.myassistant.R.string.app_name)),
         onResult = viewModel::onPermissionResult,
     )
     LaunchedEffect(permission) { if (permission != null) requester.request() }
@@ -530,6 +534,18 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
         }
     }
 
+    lensPickError?.let { message ->
+        AlertDialog(
+            onDismissRequest = { lensPickError = null },
+            title = { Text("Private Lens") },
+            text = { Text(message) },
+            confirmButton = {
+                TextButton(onClick = { lensPickError = null; showLensDialog = true }) { Text("Choose again") }
+            },
+            dismissButton = { TextButton(onClick = { lensPickError = null }) { Text("Close") } },
+        )
+    }
+
     if (showLensDialog) {
         PrivateLensDialog(
             onDismiss = { showLensDialog = false },
@@ -543,19 +559,19 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                 runCatching {
                     if (hasCamera) cameraLauncher.launch(null)
                     else cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                }.onFailure { viewModel.takeLensPick() }
+                }.onFailure { failLensPick("Camera unavailable. Choose a photo instead.") }
             },
             onPickImage = { prompt, save ->
                 showLensDialog = false
                 if (viewModel.beginLensPick(prompt, save)) {
-                    runCatching { imagePickerLauncher.launch("image/*") }.onFailure { viewModel.takeLensPick() }
+                    runCatching { imagePickerLauncher.launch("image/*") }.onFailure { failLensPick("Photo picker unavailable. Try the camera or a file.") }
                 }
             },
             onPickDocument = { prompt, save ->
                 showLensDialog = false
                 if (viewModel.beginLensPick(prompt, save)) {
                     runCatching { docPickerLauncher.launch(arrayOf("application/pdf", "text/plain", "text/markdown", "text/csv")) }
-                        .onFailure { viewModel.takeLensPick() }
+                        .onFailure { failLensPick("File picker unavailable. Choose a photo or use Share from your files app.") }
                 }
             },
         )
@@ -661,9 +677,9 @@ internal fun AssistantHomeContent(
     onOpenLens: () -> Unit = {},
     lensBusy: Boolean = false,
     onFinishSpeaking: () -> Unit,
-    undoBanner: String? = null,
+    undoBanner: UndoBanner? = null,
     patternSuggestion: PatternSuggestion? = null,
-    onQuickUndo: () -> Unit = {},
+    onQuickUndo: (UndoBanner) -> Unit = {},
     onDismissUndo: () -> Unit = {},
     onDismissPattern: () -> Unit = {},
     bluetoothDevice: String? = null,
@@ -940,14 +956,14 @@ internal fun AssistantHomeContent(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Text(
-                                    text = undoBanner,
+                                    text = undoBanner.message,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.onSurface,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
-                                TextButton(onClick = onQuickUndo) {
+                                TextButton(onClick = { onQuickUndo(undoBanner) }) {
                                     Text("Undo", fontWeight = FontWeight.SemiBold, color = colors.primary)
                                 }
                                 TextButton(onClick = onDismissUndo) {

@@ -1,4 +1,4 @@
-﻿package com.example.myassistant.skills
+package com.example.myassistant.skills
 
 import android.Manifest
 import android.content.ContentValues
@@ -28,7 +28,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-internal class CalendarSkill(private val now: () -> Long = System::currentTimeMillis) : Skill {
+internal class CalendarSkill(
+    private val interceptEvent: ((String, Long, Int) -> AssistantResponse)? = null,
+    private val now: () -> Long = System::currentTimeMillis,
+) : Skill {
     override val id = "create_calendar_event"
 
     private data class Calendar(val id: Long, val label: String, val primary: Boolean)
@@ -104,7 +107,9 @@ internal class CalendarSkill(private val now: () -> Long = System::currentTimeMi
 
     private suspend fun parseEvent(ctx: SkillContext, payload: String, raw: String): AssistantResponse {
         val duration = durationSuffix.find(payload)
-        val minutes = duration?.let { ReminderParser.relativeSeconds(it.groupValues[1])?.div(60) }
+        val minutes = duration?.let {
+            ReminderParser.relativeSeconds(it.groupValues[1])?.takeIf { seconds -> seconds % 60 == 0 }?.div(60)
+        }
         if (duration != null && (minutes == null || minutes !in 1..1440)) {
             return AssistantResponse("Try a calendar event lasting between one minute and one day.")
         }
@@ -127,6 +132,7 @@ internal class CalendarSkill(private val now: () -> Long = System::currentTimeMi
     }
 
     private suspend fun chooseCalendar(ctx: SkillContext, event: Event): AssistantResponse {
+        interceptEvent?.let { return it(event.title, event.start, event.minutes) }
         val context = ctx.appContext
         if (!hasPermission(context, Manifest.permission.READ_CALENDAR)) {
             return AssistantResponse(
@@ -196,7 +202,7 @@ internal class CalendarSkill(private val now: () -> Long = System::currentTimeMi
         val context = ctx.appContext
         if (!hasPermission(context, Manifest.permission.WRITE_CALENDAR)) {
             return AssistantResponse(
-                "Allow Nova to save the confirmed calendar event.",
+                "Allow ${context.getString(com.example.myassistant.R.string.app_name)} to save the confirmed calendar event.",
                 needsPermission = Manifest.permission.WRITE_CALENDAR,
                 afterPermissionGranted = { save(ctx, event, calendar) },
             )
@@ -236,6 +242,6 @@ internal class CalendarSkill(private val now: () -> Long = System::currentTimeMi
         val agendaQuery = Regex(
             """^(?:what(?:['’]s| is) on|what do i have on|show|read|check|list(?: events on)?) (?:my |the )?calend[ae]r(?: (today|tomorrow))?$""",
         )
-        val durationSuffix = Regex("""\s+for (\S.+(?:minutes?|mins?|hours?|hrs?))$""")
+        val durationSuffix = Regex("""\s+for ((?:(?!\s+for\s+).)+(?:minutes?|mins?|hours?|hrs?|seconds?|secs?))$""")
     }
 }

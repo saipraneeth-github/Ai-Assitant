@@ -51,6 +51,7 @@ internal class VoiceTurnController(
     private val source: VoicePcmSource,
     private val vadFactory: () -> VadFrameScorer,
     private val decoder: LocalVoiceTurnDecoder,
+    private val conditionQuietTaps: Boolean = false,
 ) {
     private class Active(
         val request: VoiceTurnRequest,
@@ -97,6 +98,7 @@ internal class VoiceTurnController(
             val startTimeout = request.startTimeoutMs.coerceIn(96, 10_000)
             val maxUtterance = request.maxUtteranceMs.coerceIn(384, 30_000)
             val silence = request.silenceDurationMs.coerceIn(96, 3_000)
+            val tap = conditionQuietTaps && mode == VoiceCaptureMode.TAP
             val vad = withContext(Dispatchers.IO) {
                 vadFactory().also { scorer = it }.let {
                     VadSegmenter(
@@ -104,9 +106,12 @@ internal class VoiceTurnController(
                         silenceDurationMs = silence,
                         startTimeoutMs = startTimeout,
                         maxUtteranceMs = maxUtterance,
+                        preRollFrames = if (tap && it.isSileroOnnx) 24 else 12,
                     ).also { segmenter = it }
                 }
             }
+            // Never amplify the energy-only fallback, live mode or gated playback.
+            val gain = if (tap && scorer?.isSileroOnnx == true) QuietTapGain() else null
             var endpointReached = false
             var startExpired = false
             val capturedWithinWindow = withTimeoutOrNull((startTimeout + maxUtterance + 1_000).toLong()) {
@@ -115,13 +120,21 @@ internal class VoiceTurnController(
                         currentCoroutineContext().ensureActive()
                         if (endpointReached || !isIn(turn, VoiceTurnPhase.CAPTURING)) return@process false
                         require(frame.samples.size == FRAME_SAMPLES) { "Voice frame must be 32 ms at 16 kHz" }
+                        if (tap && gain == null && !frame.gated) AudioCaptureManager.boostLowLevelSpeech(frame.samples)
                         withContext(observerContext) {
                             publishWhile(turn, VoiceTurnPhase.CAPTURING) {
                                 onLevel(if (frame.gated) 0f else frame.rms.coerceIn(0f, 1f))
                             }
                         }
 
-                        when (val decision = vad.process(frame.samples, frame.gated)) {
+                        val detection = if (gain != null && !frame.gated) frame.samples.copyOf().also(gain::apply)
+                            else frame.samples
+                        val result = try {
+                            vad.process(detection, frame.gated, retainedFrame = frame.samples)
+                        } finally {
+                            if (detection !== frame.samples) detection.fill(0)
+                        }
+                        when (val decision = result) {
                             VadSegmenter.Decision.StartTimeout -> {
                                 startExpired = true
                                 endpointReached = true
@@ -155,6 +168,7 @@ internal class VoiceTurnController(
             // Cooperative timeout: do not detach or forcibly kill native inference. A late final
             // must be discarded, and the controller keeps ownership until that backend returns.
             val decoded = withTimeoutOrNull(DECODE_TIMEOUT_MS) {
+                gain?.prepareDecode(pcm)
                 val decodingJob = currentCoroutineContext().job
                 Decoded(decoder.decode(turn.request, pcm) { partial ->
                     // A callback may arrive late or from another dispatcher.

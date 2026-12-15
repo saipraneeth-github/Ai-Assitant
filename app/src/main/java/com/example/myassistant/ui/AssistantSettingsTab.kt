@@ -206,6 +206,15 @@ internal fun SettingsTabContent(
     var userNameDraft by remember(userDisplayName) { mutableStateOf(userDisplayName) }
     var cityDraft by remember(homeCity) { mutableStateOf(homeCity) }
     var permTick by remember { mutableStateOf(0) }
+    val appLabel = context.getString(com.example.myassistant.R.string.app_name)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) permTick++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
         permTick++
     }
@@ -290,7 +299,7 @@ internal fun SettingsTabContent(
                                 }
                         }) { Text("Clear Google BT shortcut default") }
                         Text(
-                            "Use the MyAssistant Quick Settings tile or home-screen widget to talk. If a Bluetooth headset shortcut still opens Digital assistant settings, open Google above -> Open by default -> Clear, then press your headset button and pick MyAssistant (Always).",
+                            "Use the $appLabel Quick Settings tile or home-screen widget to talk. If a Bluetooth headset shortcut still opens Digital assistant settings, open Google above -> Open by default -> Clear, then press your headset button and pick $appLabel (Always).",
                             style = MaterialTheme.typography.bodySmall,
                         )
                         SettingsTextSaveField(
@@ -398,12 +407,31 @@ internal fun SettingsTabContent(
                             enabled = true,
                             onClick = onOpenDiagnostics,
                         )
+                        val blocked = remember(context, permTick, dailyDigestEnabled) {
+                            dailyDigestEnabled && !com.example.myassistant.service.DailyDigestReceiver.canNotify(context)
+                        }
                         SettingsNavigationRow(
-                            title = if (dailyDigestEnabled) "Morning Daily Digest · ON (8:00 AM)" else "Morning Daily Digest · OFF",
-                            subtitle = "Tap to toggle a local 8:00 AM briefing notification of pending reminders and notes",
+                            title = when {
+                                blocked -> "Morning Daily Digest · BLOCKED"
+                                dailyDigestEnabled -> "Morning Daily Digest · ON (8:00 AM)"
+                                else -> "Morning Daily Digest · OFF"
+                            },
+                            subtitle = if (blocked) "Notifications are off. Enable app and Morning Daily Digest notifications below or tap this row to turn off the digest."
+                                else "Tap to toggle a local 8:00 AM briefing notification of pending reminders and notes",
                             enabled = true,
                             onClick = { onDailyDigestChange(!dailyDigestEnabled) },
                         )
+                        if (blocked) {
+                            OutlinedButton(onClick = {
+                                val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                runCatching { context.startActivity(intent) }.onFailure {
+                                    android.widget.Toast.makeText(context,
+                                        "Open Android Settings > Apps > $appLabel > Notifications.",
+                                        android.widget.Toast.LENGTH_LONG).show()
+                                }
+                            }) { Text("Open notification settings") }
+                        }
                     }
                     PrototypeCard {
                         var homeDraft by remember(homeAddress) { mutableStateOf(homeAddress) }
@@ -530,11 +558,14 @@ internal fun SettingsTabContent(
                         val requiredPermissions = remember {
                             buildList {
                                 add(Manifest.permission.RECORD_AUDIO to "Microphone (voice & interpreter)")
+                                add(Manifest.permission.CAMERA to "Camera (Lens)")
+                                add(Manifest.permission.READ_CALENDAR to "Calendar (read events)")
+                                add(Manifest.permission.WRITE_CALENDAR to "Calendar (save confirmed events)")
                                 add(Manifest.permission.READ_CONTACTS to "Contacts (find who to call or text)")
                                 add(Manifest.permission.CALL_PHONE to "Phone (place calls directly)")
                                 add(Manifest.permission.SEND_SMS to "SMS (send a confirmed text)")
                                 if (Build.VERSION.SDK_INT >= 33) {
-                                    add(Manifest.permission.POST_NOTIFICATIONS to "Notifications (reminders)")
+                                    add(Manifest.permission.POST_NOTIFICATIONS to "Notifications (reminders & digest)")
                                 }
                                 add(Manifest.permission.BLUETOOTH_CONNECT to "Bluetooth (headset audio)")
                             }
@@ -553,14 +584,6 @@ internal fun SettingsTabContent(
                             val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.fromParts("package", context.packageName, null))
                             runCatching { context.startActivity(intent) }
                         }) { Text("Exact reminder alarms") }
-                        val lifecycleOwner = LocalLifecycleOwner.current
-                        DisposableEffect(lifecycleOwner) {
-                            val observer = LifecycleEventObserver { _, event ->
-                                if (event == Lifecycle.Event.ON_RESUME) permTick++
-                            }
-                            lifecycleOwner.lifecycle.addObserver(observer)
-                            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-                        }
                         requiredPermissions.forEach { (perm, label) ->
                             val granted = remember(permTick, perm) {
                                 ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
@@ -761,7 +784,7 @@ internal fun AppStorageCard() {
                 )
             }
             HorizontalDivider()
-            Text("Files measured by MyAssistant", style = MaterialTheme.typography.labelLarge)
+            Text("Files measured by ${context.getString(com.example.myassistant.R.string.app_name)}", style = MaterialTheme.typography.labelLarge)
             StorageRows(context, result.groups)
             if (result.bundles.isNotEmpty()) {
                 Text("Model files within the totals above", style = MaterialTheme.typography.labelLarge)

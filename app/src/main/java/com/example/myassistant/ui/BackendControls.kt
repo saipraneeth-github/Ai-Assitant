@@ -49,6 +49,8 @@ internal fun PreviewBackendCard(container: AppContainer) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val models = container.modelManager
     var snapshot by remember(models) { mutableStateOf(models.textPerformance) }
+    var releasing by remember(models) { mutableStateOf(false) }
+    var releaseBusy by remember(models) { mutableStateOf(false) }
     LaunchedEffect(lifecycle, models) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
@@ -59,9 +61,21 @@ internal fun PreviewBackendCard(container: AppContainer) {
     }
     PrototypeCard {
         Text("AI Model", style = MaterialTheme.typography.titleMedium)
-        PreviewBackendControls(container, snapshot)
+        PreviewBackendControls(container, snapshot, enabled = !releasing)
         if (snapshot?.active != null) {
-            OutlinedButton(onClick = { models.llm.unload() }) { Text("Release model") }
+            OutlinedButton(enabled = !releasing, onClick = {
+                releasing = true
+                releaseBusy = false
+                container.scope.launch {
+                    try {
+                        releaseBusy = !models.unloadAndAwait()
+                        snapshot = models.textPerformance
+                    } finally {
+                        releasing = false
+                    }
+                }
+            }) { Text(if (releasing) "Releasing model…" else "Release model") }
+            if (releaseBusy) Text(if (models.stopping) "Model still stopping. Retry release or restart the app." else "Finish the current turn first.")
         }
     }
 }

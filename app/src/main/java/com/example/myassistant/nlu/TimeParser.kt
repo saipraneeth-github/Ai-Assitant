@@ -38,6 +38,10 @@ object TimeParser {
 
     fun parse(text: String): ParsedTime? {
         val t = ReminderClock.normalizePeriod(text.lowercase())
+        ReminderClock.parse(t)?.let { clock ->
+            if (clock.day != null && clock.day !in setOf("today", "tomorrow")) return null
+            return ParsedTime(to24(clock.hour, clock.period), clock.minute, if (clock.day == "tomorrow") 1 else 0)
+        }
         val dayOffset = if (tomorrowPattern.containsMatchIn(t)) 1 else 0
         val fallbackMeridiem = meridiemPattern.findAll(t).lastOrNull()?.groupValues?.get(1)
 

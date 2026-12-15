@@ -6,6 +6,7 @@ import com.example.myassistant.core.AnswerOrigin
 import com.example.myassistant.core.InputOrigin
 import com.example.myassistant.core.PermissionNeeded
 import com.example.myassistant.core.SkillContext
+import com.example.myassistant.core.SkillRouter
 import com.example.myassistant.core.Utterance
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -19,6 +20,33 @@ class CapabilitySkillTest {
         override val appContext: Context get() = error("Do not inspect Android contacts in these tests")
     }
     private fun matchOnly() = CapabilitySkill({ error("No contact read expected") }, { error("No permission access expected") })
+
+    @Test fun calendar_access_questions_check_the_current_grant_without_reading_events_or_opening_web() = runTest {
+        var granted = false
+        var checks = 0
+        val capability = CapabilitySkill(
+            resolveContact = { error("No contacts") }, canReadContacts = { error("No contacts permission") },
+            calendarReadGranted = { checks++; granted },
+        )
+        val router = SkillRouter(listOf(capability, CalendarSkill()),
+            offlineAnswer = { _, _ -> error("A permission check must be local") })
+        val query = Utterance("Do you have access to my calendar?")
+        val denied = router.handle(ctx, query)
+        assertTrue(denied.spoken.contains("don't have calendar read permission"))
+        assertNull(denied.needsPermission)
+        assertNull(denied.pending)
+        assertNull(denied.lookupSuggestion)
+        granted = true
+        val allowed = router.handle(ctx, Utterance("Can you access my calendar?"))
+        assertEquals(AnswerOrigin.LOCAL, allowed.origin)
+        assertTrue(allowed.spoken.contains("granted calendar read access"))
+        assertNull(allowed.needsPermission)
+        assertNull(allowed.pending)
+        assertNull(capability.match(Utterance("What's on my calendar today?")))
+        assertNull(capability.match(Utterance("Read my calendar")))
+        assertNull(capability.match(query.copy(origin = InputOrigin.EXTERNAL_CONTENT)))
+        assertEquals(2, checks)
+    }
 
     @Test fun extracts_natural_contact_names_without_search_qualifiers() {
         val skill = matchOnly()

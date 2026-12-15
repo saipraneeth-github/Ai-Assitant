@@ -53,7 +53,7 @@ class ReminderParserTest {
     }
 
     @Test fun tomorrow_at() {
-        val c = p("remind me to water plants tomorrow at 9")!!
+        val c = p("remind me to water plants tomorrow at 9 am")!!
         assertEquals("water plants", c.text)
         val dt = localDateTime(c.triggerAtEpochMs)
         assertEquals(9, dt.hour)
@@ -73,11 +73,9 @@ class ReminderParserTest {
         assertEquals(now + 45 * 1000L, c.triggerAtEpochMs)
     }
 
-    @Test fun routes_call_to_reminder() {
-        val c = p("remind me to call mom at 5")!!
-        assertEquals("call mom", c.text)
-        // "at 5" has no am/pm, so it parses literally as 5:00 (next occurrence).
-        assertEquals(5, localDateTime(c.triggerAtEpochMs).hour)
+    @Test fun ambiguous_hours_are_not_silently_scheduled_for_the_morning() {
+        assertNull(p("remind me to call mom at 5"))
+        assertNull(p("remind me to water plants tomorrow at 9"))
     }
 
     // negatives

@@ -14,6 +14,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 /**
@@ -38,14 +39,13 @@ class InterpreterViewModel(app: Application) : AndroidViewModel(app) {
             val played = container.indicVoicePlayback.isInstalled(locale.language) && VoiceForegroundService.withPlayback {
                 container.stt.onTtsStart()
                 try {
-                    container.indicVoicePlayback.speak(text, locale.language)
+                    val rate = container.settings.speechPreferences.first().normalized().rate
+                    container.indicVoicePlayback.speak(text, locale.language, rate)
                 } finally {
                     withContext(NonCancellable) { container.stt.onTtsComplete() }
                 }
             }
-            if (!played) {
-                container.voicePlayback.speakIn(text, locale)
-            }
+            played || container.voicePlayback.speakIn(text, locale)
         },
         translator = translator,
         scope = viewModelScope,
@@ -61,10 +61,7 @@ class InterpreterViewModel(app: Application) : AndroidViewModel(app) {
     val modelInstalled: Boolean
         get() = container.modelManager.isInstalled(container.modelManager.active)
 
-    init {
-        preloadIfInstalled()
-    }
-
+    // InterpreterScreen requests preloading on entry. Do not queue a second initial load.
     fun preloadIfInstalled() {
         if (modelInstalled) {
             container.modelManager.preload()
@@ -78,13 +75,7 @@ class InterpreterViewModel(app: Application) : AndroidViewModel(app) {
             onResult(false)
             return
         }
-        val formatted = buildString {
-            appendLine("Interpreter (${session.pair.a.label} <-> ${session.pair.b.label})")
-            snapshot.forEach { turn ->
-                appendLine("${turn.speaker.label}: ${turn.source}")
-                appendLine("${turn.target.label}: ${turn.translated}")
-            }
-        }.trim()
+        val formatted = formatInterpreterTranscript(snapshot)
         viewModelScope.launch {
             val ok = try {
                 withContext(Dispatchers.IO) {

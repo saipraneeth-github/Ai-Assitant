@@ -7,6 +7,7 @@ import com.example.myassistant.core.SttResult
 import com.example.myassistant.nlu.DeviceParser
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import com.example.myassistant.core.AnswerOrigin
 import com.example.myassistant.core.AssistantResponse
 import com.example.myassistant.core.Confirm
@@ -35,6 +36,122 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OfflineAnswerTest {
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun typed_and_spoken_trade_questions_require_one_current_confirmation() = runTest {
+        val question = "Check the recent trade deal between India and the US"
+        val reply = "Okay, go ahead."
+        for (voice in listOf(false, true)) {
+            val queries = mutableListOf<String>()
+            val model = FakeLlmEngine(listOf("Unexpected local answer."))
+            lateinit var local: OfflineAnswer
+            val web = WebSkill(
+                lookupsEnabled = { true }, isOnline = { true },
+                providers = {
+                    listOf(LookupProvider("Fixture") { query ->
+                        queries += query
+                        SearchResult("Verified fixture.", emptyList(), emptyList())
+                    })
+                },
+                cache = SearchCache(), requireConfirmation = { false },
+                onSearchSubmitted = { local.recordSubmittedWebQuery(it) },
+            )
+            local = OfflineAnswer(model, lookup = { ctx, q -> web.offerLookup(ctx, q) },
+                confirmLookup = { ctx, q -> web.offerLookup(ctx, q, forceConfirmation = true) })
+            val skills = listOf(CapabilitySkill({ error("No contacts") }, { false }, { false }), CalendarSkill())
+            val fallback = LocalIntentFallback(model, TimerSkill(), TimerSkill(),
+                additionalTools = listOf(phoneSkillDelegation(skills)))
+            val router = SkillRouter(
+                skills, localFallback = { ctx, q -> local.priceAnswerIfApplicable(ctx, q) ?: fallback.handle(ctx, q) },
+                offlineAnswer = local::answer, semanticBridge = com.example.myassistant.nlu.SemanticIntentBridge(),
+                hasConversationContext = local::hasContext, onDirectTurnStarted = local::beginTurn,
+                onTurnCompleted = { user, result ->
+                    if (result.origin != AnswerOrigin.GEMMA) local.recordTurn(user, result.display)
+                },
+            )
+            val tts = FakeTts()
+            val stt = FakeStt(ArrayDeque(listOf(SttResult.Text(question), SttResult.Text(reply))))
+            val assistant = Orchestrator(stt, tts, router, stubContext, this)
+            if (voice) {
+                assistant.onTalk()
+                advanceUntilIdle()
+                assertTrue(tts.spoken.first().contains(question))
+                assertEquals("Verified fixture.", tts.spoken.last())
+            } else {
+                assistant.onText(question)
+                runCurrent()
+                assertTrue(queries.isEmpty())
+                assertTrue(assistant.approval.value != null)
+                assistant.onText(reply)
+                runCurrent()
+            }
+            assertEquals(listOf(question), queries)
+            assertNull(assistant.approval.value)
+            val stale = router.handle(stubContext, Utterance(reply))
+            assertNull(stale.pending)
+            assertTrue(stale.spoken.contains("no action"))
+            assertEquals(listOf(question), queries)
+            assertFalse(model.isLoaded)
+        }
+    }
+
+    @Test fun unsupported_search_claims_do_not_stream_or_supply_queries() = runTest {
+        val updates = mutableListOf<String>()
+        val question = "Explain the bilateral agreement"
+        val local = OfflineAnswer(FakeLlmEngine(listOf("I am sear", "ching for ", "fixture-secret.")),
+            lookup = { _, _ -> error("No lookup before approval") }, onStreamUpdate = { updates += it })
+        val offer = local.answer(stubContext, Utterance(question))
+        assertTrue(offer.pending is Confirm)
+        assertTrue(offer.display.contains(question))
+        assertFalse(offer.display.contains("fixture-secret"))
+        assertTrue(updates.none { "searching" in it || "fixture-secret" in it })
+        val personal = local.answer(stubContext, Utterance("Explain my calendar"))
+        assertNull(personal.pending)
+        assertTrue(personal.spoken.contains("personal request"))
+        val creative = local.answer(stubContext, Utterance("Write a story about a detective"))
+        assertEquals("I am searching for fixture-secret.", creative.display)
+        assertNull(creative.pending)
+        val offline = OfflineAnswer(FakeLlmEngine(listOf("I'm searching the web.")),
+            lookupsEnabled = { false }, lookup = { _, _ -> error("Disabled lookup") })
+        for (q in listOf(question, "Tell me about the recent India US trade agreement")) {
+            val answer = offline.answer(stubContext, Utterance(q))
+            assertNull(answer.pending)
+            assertTrue(answer.spoken.contains("turned off"))
+        }
+    }
+
+    @Test fun embedded_control_tokens_never_reach_the_stream_or_final_answer() = runTest {
+        val updates = mutableListOf<String>()
+        val webQueries = mutableListOf<String>()
+        val model = object : LlmEngine {
+            override val isLoaded = true
+            override suspend fun load() = Unit
+            override fun unload() = Unit
+            override fun generateStream(prompt: String, maxTokens: Int) =
+                flowOf("I lack information. ", "**NE", "ED_", "WEB", "**.")
+        }
+        val local = OfflineAnswer(model, lookup = { _, q ->
+            webQueries += q.raw
+            AssistantResponse("Web approval required.")
+        }, onStreamUpdate = { updates.add(it) })
+        val question = "Tell me about this discovery"
+        assertEquals("Web approval required.", local.answer(stubContext, Utterance(question)).display)
+        assertEquals(listOf(question), webQueries)
+        assertTrue(updates.all { it.isEmpty() || it == "I lack information." })
+        val disabled = OfflineAnswer(FakeLlmEngine(listOf("No details. NEEDWEB.")),
+            lookupsEnabled = { false }, lookup = { _, _ -> error("Disabled web access") })
+        assertTrue(disabled.answer(stubContext, Utterance(question)).spoken.contains("turned off"))
+    }
+
+    @Test fun current_events_get_exact_disclosure_but_capitals_remain_local() = runTest {
+        val model = FakeLlmEngine(listOf("New Delhi."))
+        val question = "What happened in Siberia yesterday?"
+        val local = OfflineAnswer(model, lookup = { _, _ -> error("Unexpected direct lookup") },
+            confirmLookup = { _, q -> AssistantResponse("Confirm: " + q.raw) })
+        assertEquals("Confirm: $question", local.answer(stubContext, Utterance(question)).display)
+        assertFalse(model.isLoaded)
+        assertEquals("New Delhi.", local.answer(stubContext, Utterance("What is the capital of India?")).display)
+    }
+
     @Test fun prompt_field_echo_requests_clarification_locally() = runTest {
         val updates = mutableListOf<String>()
         val local = OfflineAnswer(
@@ -296,6 +413,7 @@ class OfflineAnswerTest {
     @Test
     fun knowledge_policy_routes_live_and_medium_questions() {
         val live = listOf(
+            "What happened in Siberia yesterday?", "What happened last night in Lisbon?",
             "What happened today?", "What's the current exchange rate?", "What is Apple's share price?",
             "Who is the prime minister of Canada?", "Is the supermarket open now?", "Show live scores",
             "What is the flight status?", "What is today's weather?", "What are the latest results?",

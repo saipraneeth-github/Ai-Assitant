@@ -118,6 +118,7 @@ class PrivateLensEngine(
         val doc = LocalDocumentReader.read(context, uri, mimeType)
             ?: return LensResult.Error("Unsupported or unreadable file. Choose a PDF, TXT, MD, or CSV file.")
 
+        if (doc.exceedsLimit) return LensResult.Error(checkNotNull(doc.note))
         val pageRequest = parseScanPageRequest(cleanPrompt)
         if (pageRequest?.isValid == false) {
             return LensResult.Error("Choose a positive page number or an ascending range, such as Pages 2-4: Translate.")
@@ -132,9 +133,8 @@ class PrivateLensEngine(
                 modelManager.llm.generate(buildDocumentPrompt(doc.title, doc.text, cleanPrompt), maxTokens = 320)
             }
             return LensResult.Ok(
-                answer = generation.answer ?: buildFallbackDocumentPreview(
-                    doc.title, doc.text, doc.pageCount, generation.failure,
-                ),
+                answer = generation.answer?.let { documentAnswer(it, doc.text) }
+                    ?: buildFallbackDocumentPreview(doc.title, doc.text, doc.pageCount, generation.failure),
                 extractedContext = doc.text,
                 mode = LensMode.PDF_TEXT,
                 sourceTitle = doc.title,
@@ -485,8 +485,15 @@ class PrivateLensEngine(
             return sample
         }
 
+        private const val DOCUMENT_PROMPT_LIMIT = 3_600
+
+        internal fun documentAnswer(answer: String, text: String): String =
+            if (text.length <= DOCUMENT_PROMPT_LIMIT) answer
+            else "Partial answer: only the first $DOCUMENT_PROMPT_LIMIT of ${text.length} characters were analyzed. " +
+                "For later details, share a shorter section.\n\n$answer"
+
         internal fun buildDocumentPrompt(title: String, extractedText: String, question: String): String {
-            val excerpt = extractedText.take(3_600)
+            val excerpt = extractedText.take(DOCUMENT_PROMPT_LIMIT)
             return """
                 You are a private on-device assistant. Answer using ONLY the local document below.
                 Do not invent facts. Keep the answer concise and directly useful.
