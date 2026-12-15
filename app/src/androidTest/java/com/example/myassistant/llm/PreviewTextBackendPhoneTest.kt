@@ -48,7 +48,7 @@ class PreviewTextBackendPhoneTest {
         val activity = inst.startActivitySync(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         try {
             inst.waitForIdleSync()
-            assertTrue("Preview must be foreground for this test", app.container.previewResumed)
+            assertTrue("Preview must be foreground for this test", app.container.previewForeground.resumed)
             exercise(models, TextBackend.CPU, turns = 1)
             exercise(models, TextBackend.GPU, turns = 2)
         } finally {
