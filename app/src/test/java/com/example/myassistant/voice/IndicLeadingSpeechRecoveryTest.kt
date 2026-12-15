@@ -61,6 +61,8 @@ class IndicLeadingSpeechRecoveryTest {
         assertFalse(recovery.restoresMissingPrefix(original, "రేపు ViraLee కోసం 7:30 meeting"))
         assertFalse(recovery.restoresMissingPrefix(original, "రేపు Vira Lee కోసం 730 meeting"))
         assertFalse(recovery.restoresMissingPrefix(original, "రేపు Nav$original"))
+        assertFalse(recovery.restoresMissingPrefix(original, "రేపు Vira Lee కోసం 7.30 meeting"))
+        assertFalse(recovery.restoresMissingPrefix("రేపు ౭:౩౦ meeting", "ఉదయం రేపు ౭౩౦ meeting"))
     }
 
     @Test fun no_second_decode_when_suffix_is_too_short_to_verify() = runTest {

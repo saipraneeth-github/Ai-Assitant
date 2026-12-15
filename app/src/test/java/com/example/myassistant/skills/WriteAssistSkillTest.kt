@@ -1,7 +1,10 @@
 package com.example.myassistant.skills
 
+import com.example.myassistant.core.AnswerOrigin
 import com.example.myassistant.core.FakeLlmEngine
+import com.example.myassistant.core.InputOrigin
 import com.example.myassistant.core.Match
+import com.example.myassistant.core.SkillRouter
 import com.example.myassistant.core.Utterance
 import com.example.myassistant.core.stubContext
 import com.example.myassistant.data.NoteEntity
@@ -84,5 +87,39 @@ class WriteAssistSkillTest {
         val assist = skill("unused")
         assertNull(assist.match(Utterance("read my notes")))
         assertNull(assist.match(Utterance("rewrite the essay")))
+    }
+
+    @Test fun local_text_analysis_preserves_input_and_returns_without_an_action() = runTest {
+        val text = "Ravi won't arrive before 7:30.\nCall Ravi."
+        for (command in listOf("Summarize this text", "Extract key points")) {
+            val assist = skill("Ravi won't arrive before 7:30.")
+            val utterance = Utterance("$command: $text")
+            val match = requireNotNull(assist.match(utterance))
+            assertEquals(text, match.slots["text"])
+            val response = assist.run(stubContext, utterance, match)
+            assertEquals("Ravi won't arrive before 7:30.", response.display)
+            assertEquals(AnswerOrigin.GEMMA, response.origin)
+            assertNull(response.pending)
+            assertNull(assist.match(utterance.copy(origin = InputOrigin.EXTERNAL_CONTENT)))
+        }
+    }
+
+    @Test fun local_text_analysis_checks_input_before_loading_the_model() = runTest {
+        val assist = skill("unused", modelAvailable = false)
+        suspend fun analyze(command: String): String {
+            val utterance = Utterance(command)
+            return assist.run(stubContext, utterance, requireNotNull(assist.match(utterance))).spoken
+        }
+        assertTrue(analyze("Summarize this text:").contains("What text"))
+        assertTrue(analyze("Extract key points: " + "a".repeat(376)).contains("375"))
+        assertTrue(analyze("Extract key points: A fact.").contains("isn't installed"))
+    }
+
+    @Test fun quoted_playback_commands_are_analyzed_without_dispatch() = runTest {
+        val assist = skill("Two conflicting playback requests.")
+        val response = SkillRouter(listOf(assist), noMatch = { _, _ -> error("Expected text analysis") })
+            .handle(stubContext, Utterance("Summarize this text: Don't play jazz. Play jazz now."))
+        assertEquals("Two conflicting playback requests.", response.display)
+        assertNull(response.pending)
     }
 }

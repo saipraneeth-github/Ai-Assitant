@@ -10,6 +10,21 @@ Rule: do tasks in ID order within a phase. A task needs its `Deps` done.
 
 ## Reliability overhaul
 
+### SA-05 Development and local text skills
+
+- [x] Install LiteRT-LM and Android design guidance for repository agents.
+- [x] Add explicit local text summary and key point commands to the existing writing tool.
+- [x] Verify both commands in Preview with the local model installed.
+
+### SA-04 Preview microphone, model switching and headset checks
+
+- [x] Confirm Bluetooth input on the iQOO from the active recording device and verify route release after a turn.
+- [x] Add separate load, generation and release signals to the Preview-only CPU/GPU check. Identify which operation stalls.
+- [x] Check background CPU selection and preference retention in JVM tests and repeat a foreground CPU-to-GPU switch on the iQOO.
+- [x] Compare the same normal and reduced-volume English phrases with an unprompted silence control after conditioning.
+- [x] Compare unsplit local Telugu recognition with a pause-separated, known-order Telugu/English test. Keep the experimental result out of the action router.
+- [ ] Verify background CPU selection on real hardware, test very quiet speech across more distances, and evaluate natural mixed turns with unseen names, negation and numbers before considering automatic switching.
+
 ### SA-03 Preview chat and real microphone checks
 
 - [x] Compact message controls, retire stale voice recovery cards from the visible timeline, use the Preview default name and handle exact current-field echoes locally.

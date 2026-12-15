@@ -1,5 +1,6 @@
 package com.example.myassistant.llm
 
+import android.content.Intent
 import android.os.SystemClock
 import android.util.Log
 import androidx.test.core.app.ApplicationProvider
@@ -7,6 +8,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.myassistant.BuildConfig
 import com.example.myassistant.MyAssistantApp
+import com.example.myassistant.ui.MainActivity
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -42,15 +44,25 @@ class PreviewTextBackendPhoneTest {
             models.verify(ModelCatalog.E2B.copy(sha256 = GEMMA_SHA256))
         }
         assumeTrue("Not run: Preview Gemma SHA-256 unavailable or mismatched", verified == true)
-        exercise(models, TextBackend.CPU, turns = 1)
-        exercise(models, TextBackend.GPU, turns = 2)
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val activity = inst.startActivitySync(Intent(app, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        try {
+            inst.waitForIdleSync()
+            assertTrue("Preview must be foreground for this test", app.container.previewResumed)
+            exercise(models, TextBackend.CPU, turns = 1)
+            exercise(models, TextBackend.GPU, turns = 2)
+        } finally {
+            inst.runOnMainSync { activity.finish() }
+        }
     }
 
     private suspend fun exercise(models: ModelManager, backend: TextBackend, turns: Int) {
         // Do not change the user's opt-in preference or arm/clear the persistent guard.
         assertTrue("Model slot unavailable", models.selectTextBackend(backend))
         try {
+            Log.i("PreviewTextBackend", "backend=$backend stage=loading")
             withTimeout(90_000L) { models.llm.load() }
+            Log.i("PreviewTextBackend", "backend=$backend stage=loaded")
             val loaded = checkNotNull(models.textPerformance)
             assertEquals(backend, loaded.requested)
             // A successful CPU fallback is not evidence that GPU generation works.
@@ -79,8 +91,10 @@ class PreviewTextBackendPhoneTest {
                 )
             }
         } finally {
+            Log.i("PreviewTextBackend", "backend=$backend stage=releasing")
             assertTrue("Model teardown busy", withTimeout(20_000L) { models.unloadAndAwait() })
             assertTrue("Could not clear diagnostic selection", models.selectTextBackend(null))
+            Log.i("PreviewTextBackend", "backend=$backend stage=released")
         }
     }
 

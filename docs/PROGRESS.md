@@ -1,5 +1,24 @@
 # PROGRESS (handoff log: newest entry on top)
 
+## 2026-12-15 - SA-05 Development and local text skills
+
+- Installed repository-scoped LiteRT-LM and Android Material 3 design skills in `.agents/skills`. The lockfile records the upstream revisions. The skill files and their licenses remain in the development checkout.
+- Added explicit local text summary and key point requests to the writing tool. Source text preserves punctuation and case. Both commands use the existing writing permission and local model, including when source text quotes a device command.
+- Verified both commands on iQOO in Preview. The longer schedule passage condensed to the closure, reopening time, and appointment change. Key point extraction preserved the number of forms, check-in time, and door closure. Removed the temporary conversation.
+- The Preview APK and all 11 focused writing-tool tests passed. Stopped the remaining full lint run after recording the owner's rule to reserve it for major builds or substantial changes.
+
+## 2026-12-14 - SA-04 Preview headset and model switching
+
+- Final private Preview APK installed. The model test opened MainActivity before starting inference and completed one CPU turn and two GPU turns without intervention. CPU release took about 120 ms. GPU load took 4.17 s, followed by 23.78 and 31.94 tokens/s. A JVM test covered background CPU selection without overwriting the saved backend. Real background fallback remains unverified.
+- Kept raw frames for a uniform decode gain, used a separate Silero detection copy, and extended tap pre-roll to 768 ms. The two normal Talk probe questions and the 80% longer phrase matched exactly. The 50% short phrase timed out and a no-playback control returned no text. Through the actual Bluetooth route, the 80% arithmetic and 50% time questions both succeeded on the updated APK. Removed only the synthetic test chat.
+- The unsplit Telugu-only recognizer still missed the English tail. The optional test with mixedFixture=1 and compareSplit=1 found the pause and preserved key phrases from both halves via two local decoders with known language order. This is diagnostic only. Scratch files removed. No model weights or audio added to Git.
+- Final build and lint passed with 0 lint errors. Of 55 focused JVM checks, one initially expected an exact amplitude ratio after truncating samples to integers. Corrected the test to allow the mathematically bounded rounding difference and reran all 3 QuietTapGainTest cases successfully. No repeat full suite.
+
+- On the iQOO, granted Preview Bluetooth Connect after the owner connected the headset. The active Android recording stream reported AUDIO_DEVICE_IN_BLUETOOTH_SCO_HEADSET. Through the actual Talk UI, synthetic time and arithmetic requests produced correct local answers. The arithmetic request used 80% synthesis level. The communication route was released between turns. A continuous voice follow-up opened separately and timed out. No calls or external messages.
+- The first conditioning build passed 853 JVM tests, build and lint. Full-level synthetic questions matched. At 50% the short command produced NO_MATCH, and the 80% longer one lost the opening or failed recognition. A no-playback control timed out. Adjusted detection and decoding separately for the next comparison.
+- CPU teardown completed in under 400 ms. Two background GPU startups completed shortly after opening MainActivity, after total load times of 42.6 and 10.3 seconds. Both completed two GPU turns and native release. The connection stayed up on both retests. Preview now gates new GPU startup on a resumed activity. Existing loaded sessions are not migrated.
+- The separate staged Telugu control passed. A Telugu clip followed by a short English settings phrase retained the Telugu checkpoints but lost the English phrase when decoded as Telugu alone. The opt-in phone comparison uses scratch files and keyphrase flags only. It never dispatches an action or changes the installed language preference.
+
 ## 2026-12-14 - SA-03 Preview chat and physical microphone checks
 
 - Observed repeated permission cards after a grant, tall text action rows and a local response echoing the prompt field. Filtered obsolete cards in the UI only, observed permission on resume, added an inline three-dot menu, and changed the Preview default name without overwriting saved names. Exact current-field echoes now ask for clarification locally. Existing saved replies are unchanged.

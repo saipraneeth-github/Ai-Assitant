@@ -102,7 +102,7 @@ fun rationaleFor(permission: String?): String = when (permission) {
     Manifest.permission.RECORD_AUDIO -> "Jarvis needs the microphone for voice input. If Android no longer asks, open App settings, then Permissions > Microphone. You can always type instead."
     Manifest.permission.READ_CONTACTS -> "MyAssistant needs your contacts to find who to call or text."
     Manifest.permission.CALL_PHONE -> "MyAssistant needs permission to place calls for you."
-    Manifest.permission.BLUETOOTH_CONNECT -> "MyAssistant needs Bluetooth access to use your headset."
+    Manifest.permission.BLUETOOTH_CONNECT -> "Allow Bluetooth access to use your headset for voice input and replies."
     Manifest.permission.POST_NOTIFICATIONS -> "MyAssistant needs notifications to show reminders."
     else -> "MyAssistant needs this permission to do that."
 }

@@ -42,6 +42,7 @@ class LiteRtLlmEngine(
     private val cleanupScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val memoryInfo: () -> android.app.ActivityManager.MemoryInfo? = { null },
     private val backendPreferences: BackendPreferences? = null,
+    private val gpuForeground: () -> Boolean = { true },
 ) : LlmEngine {
     @Volatile
     internal var performance = TextPerformance()
@@ -119,13 +120,13 @@ class LiteRtLlmEngine(
     }.flowOn(worker)
 
     override fun unload() {
-        cleanupScope.launch(Dispatchers.IO) {
+        cleanupScope.launch(worker) {
             unloadCurrent()
         }
     }
 
     /** Suspends until any active conversation drains and the native Engine is fully closed. */
-    internal suspend fun unloadAndAwait() = withContext(Dispatchers.IO) {
+    internal suspend fun unloadAndAwait() = withContext(worker) {
         unloadCurrent()
     }
 
@@ -171,8 +172,9 @@ class LiteRtLlmEngine(
             engine?.let { return@withLock it }
             val startedNanos = System.nanoTime()
             try {
+                val foreground = backendPreferences == null || gpuForeground()
                 val (requested, chosen, ready, suppressed) = if (backendPreferences != null) {
-                    backendPreferences.start(modelBytes, budget, diagnostic, ::initializeCandidate)
+                    backendPreferences.start(modelBytes, budget, diagnostic, ::initializeCandidate, foreground)
                 } else {
                     val selected = performance.requested
                     val plan = textLoadPlan(selected, modelBytes, budget)
@@ -188,6 +190,7 @@ class LiteRtLlmEngine(
                     loadMs = (System.nanoTime() - startedNanos) / 1_000_000L,
                     headroomMiB = budget?.headroom?.div(1_048_576L),
                     note = when {
+                        suppressed && !foreground -> "Background load used CPU. Release and reload in Preview to use GPU."
                         suppressed -> "GPU startup paused. Using CPU."
                         budget != null && budget.headroom < modelBytes ->
                             "Limited memory. Using compact CPU context."

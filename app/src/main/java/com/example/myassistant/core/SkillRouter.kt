@@ -39,10 +39,23 @@ class SkillRouter(
     internal suspend fun handle(ctx: SkillContext, u: Utterance, pending: PendingAction?, onExecute: () -> Unit): AssistantResponse =
         try {
             if (u.origin == InputOrigin.DIRECT_USER) onDirectTurnStarted(u, pending != null)
-            val playback = if (u.origin == InputOrigin.DIRECT_USER) PlaybackInstruction.inspect(u.raw)
+            // A literal text analysis request can quote commands as source material.
+            val analysis = if (u.origin == InputOrigin.DIRECT_USER && pending == null) {
+                val skill = skills.firstOrNull { it.id == "write_assist" }
+                val match = skill?.match(u)
+                val operation = match?.slots?.get("op")
+                if (skill != null && match != null && (operation == "summary" || operation == "key_points")) {
+                    skill to match
+                } else null
+            } else null
+            val playback = if (u.origin == InputOrigin.DIRECT_USER && analysis == null) PlaybackInstruction.inspect(u.raw)
                 else PlaybackInstruction.Constraint.NONE
             val response = when {
                 u.origin != InputOrigin.DIRECT_USER -> AssistantResponse("I only run actions from your own commands.")
+                analysis != null -> {
+                    onExecute()
+                    analysis.first.run(ctx, u, analysis.second)
+                }
                 playback == PlaybackInstruction.Constraint.CONFLICT -> {
                     Log.i(TAG, "route stage=playback_guard result=clarify")
                     AssistantResponse(

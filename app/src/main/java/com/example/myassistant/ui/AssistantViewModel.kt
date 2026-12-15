@@ -667,11 +667,15 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
 
     fun unloadDebugModel() {
         if (modelJob?.isActive == true) return
-        val llm = container.modelManager.llm
-        llm.unload()
-        _modelRun.value = _modelRun.value.copy(
-            message = if (llm.isLoaded) "Model release requested." else "Model released.",
-        )
+        modelJob = viewModelScope.launch {
+            _modelRun.value = ModelRun(running = true, message = "Releasing model…")
+            try {
+                val released = container.modelManager.unloadAndAwait()
+                _modelRun.value = ModelRun(message = if (released) "Model released." else "Finish the current turn first.")
+            } finally {
+                _modelRun.value = _modelRun.value.copy(running = false)
+            }
+        }
     }
 
     /** Where to `adb push` model files; shown on the debug section. */

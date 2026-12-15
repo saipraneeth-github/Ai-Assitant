@@ -66,6 +66,23 @@ class ModelManagerTest {
     }
 
     @Test
+    fun explicit_release_refuses_active_turn_then_allows_a_fresh_load() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val fake = GatedFake(gate)
+        val manager = manager(fake)
+        val turn = launch { manager.llm.generate("test") }
+        runCurrent()
+        assertFalse(manager.unloadAndAwait())
+        assertTrue(fake.isLoaded)
+        gate.complete(Unit)
+        turn.join()
+        assertTrue(manager.unloadAndAwait())
+        assertFalse(fake.isLoaded)
+        manager.llm.load()
+        assertTrue(fake.isLoaded)
+    }
+
+    @Test
     fun vision_owns_model_until_its_session_finishes() = runTest {
         val fake = FakeLlmEngine(listOf("ok"))
         val manager = manager(fake)

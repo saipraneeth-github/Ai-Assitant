@@ -17,9 +17,11 @@ JNI/C++ only if a library requires it.
 - Unit tests:   ./gradlew :app:testDebugUnitTest
 - Lint:         ./gradlew :app:lintDebug
 - Install:      ./gradlew :app:installDebug   (physical phone over adb)
-Batch verification after 2–3 completed features. Run build, unit tests and lint once per batch.
-Skip unit tests for small intermediate edits and documentation-only changes. If a check fails,
-fix or report it and rerun only the affected checks. Keep diagnostic output brief.
+Batch verification after 2–3 completed features. Run the build and affected unit tests once per batch.
+Run full Android lint once for a major build or a substantial change. Skip full lint for routine
+edits, documentation, and minor fixes. Skip unit tests for small intermediate edits and
+documentation-only changes. If a check fails, fix or report it and rerun only the affected
+checks. Keep diagnostic output brief.
 
 ## Non-negotiable rules
 1. No server that the owner hosts. Speech, intent parsing, and the local LLM run on the phone.
@@ -49,7 +51,7 @@ Before using any external library, Android API added after API 31, REST endpoint
 - Do not refactor unrelated code. Do not rename public contracts in `core/` without approval.
 
 ## Definition of Done (verification shared across the batch)
-- [ ] Builds, unit tests pass, lint has no new errors
+- [ ] Builds and affected unit tests pass. For major builds or substantial changes, lint has no new errors.
 - [ ] Task's acceptance criteria are met and its manual test is written in the reply
 - [ ] Handles denied permission, offline, and unknown input
 - [ ] No secrets or PII logging

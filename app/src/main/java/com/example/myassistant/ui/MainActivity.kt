@@ -100,6 +100,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        (application as MyAssistantApp).container.previewResumed = true
         headsetTrigger.start()
         val container = (application as MyAssistantApp).container
         container.openDueReminder = { reminder ->
@@ -127,6 +128,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         resumed = false
+        (application as MyAssistantApp).container.previewResumed = false
         super.onPause()
         headsetTrigger.stop()
         val container = (application as MyAssistantApp).container

@@ -72,6 +72,7 @@ Then open **MyAssistant**, tap **Talk**, and try things like:
 - `the bike service is Friday at ten. Remind me Thursday evening to check the warranty` (capture → preview → confirm)
 - `what did I say about the bike?` · `search my notes for warranty` (local recall, works without the model)
 - `rewrite this politely: ...` · `draft a short reply saying ...` · `clean up my last note` (drafts stay reviewable)
+- `summarize this text: ...` · `extract key points: ...` (up to 375 characters of source text, processed by the installed local model)
 - `save my home address as 12 MG Road` · `take me home` · `start my commute` · `focus mode for 25 minutes` · `good night`
 - `remember that my passport is in the drawer` · `what do you remember?` (manage in the **Memory** tab or **Settings → Personal Memory**)
 - `check traffic to work` · `start my commute` · `open driving mode` · `tv power` / `create a movie night routine`

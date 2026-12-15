@@ -147,17 +147,23 @@ class ModelManager(
      * Unloads the active engine (when idle) and awaits full native teardown so another
      * LiteRT-LM instance (such as Private Lens vision) can initialize safely without cache/RAM collision.
      */
-    suspend fun unloadAndAwait(): Boolean = withVisionModel { true } ?: false
+    suspend fun unloadAndAwait(): Boolean = withExclusiveModel(releasing = true) { true } ?: false
 
     /**
      * Hold the model slot across text teardown and the entire vision session. Reserving
      * only teardown is insufficient: a text turn could load its model before vision
      * initializes, leaving both native engines resident. Null means a session was busy.
      */
-    internal suspend fun <T : Any> withVisionModel(block: suspend (File) -> T): T? {
+    internal suspend fun <T : Any> withVisionModel(block: suspend (File) -> T): T? =
+        withExclusiveModel(releasing = false, block)
+
+    private var releasingText = false
+
+    private suspend fun <T : Any> withExclusiveModel(releasing: Boolean, block: suspend (File) -> T): T? {
         val (target, selectedModel) = synchronized(lock) {
             if (busy != 0) return null
-            visionReserved = true
+            visionReserved = !releasing
+            releasingText = releasing
             busy++
             idleJob?.cancel()
             engine to modelFile(active)
@@ -172,6 +178,7 @@ class ModelManager(
         } finally {
             synchronized(lock) {
                 visionReserved = false
+                releasingText = false
                 busy--
                 scheduleIdleUnload()
             }
@@ -228,6 +235,7 @@ class ModelManager(
     }
 
     private fun beginWork(): LlmEngine = synchronized(lock) {
+        if (releasingText) throw LlmException("The model is still closing. Try again once it is released.")
         if (visionReserved) {
             throw LlmException("The local model is analyzing an image or PDF. Try again when it finishes.")
         }

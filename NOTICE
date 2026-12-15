@@ -5,6 +5,15 @@ This product includes third-party software. Versions are tracked in gradle/libs.
 Licenses below were verified against the linked project sources. Re-check when changing versions.
 The coverage checklist at the bottom maps every catalog entry to a license section.
 
+Repository development skills
+
+- LiteRT-LM guidance from the Android skills repository (Apache-2.0).
+  https://github.com/android/skills
+  License in .agents/skills/litert-lm/LICENSE.
+- Android mobile design guidance from wshobson/agents (MIT).
+  https://github.com/wshobson/agents
+  License in .agents/skills/mobile-android-design/LICENSE.
+
 Flipper IRDB profiles for TVs, fans, AV receivers, projectors, and set-top boxes are bundled under the MIT license.
 Copyright (c) Flipper Zero. Source revision f7b15366521cc81ba11b341538f0097bddbb748b.
 https://github.com/flipperdevices/IRDB/tree/f7b15366521cc81ba11b341538f0097bddbb748b/database/categories

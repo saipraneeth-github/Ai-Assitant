@@ -1,0 +1,19 @@
+{
+  "skills": {
+    "litert-lm": {
+      "commit": "be1f7881aa19e20341208930ef7527eaca102d83",
+      "computedHash": "039a8083fbd4f9ca9fde0f84c2ba4594992726ce34fcedc21d6ee6626c585f71",
+      "skillPath": "device-ai/litert/litert-lm/SKILL.md",
+      "source": "android/skills",
+      "sourceType": "github"
+    },
+    "mobile-android-design": {
+      "commit": "ec7a90c03fcb6a453bf79e14de611b23d04c1c53",
+      "computedHash": "55efd53301a7dedb208b426587aa66672e3450449c59f4729340f5fa1b96f7ff",
+      "skillPath": "plugins/ui-design/skills/mobile-android-design/SKILL.md",
+      "source": "wshobson/agents",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

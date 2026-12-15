@@ -83,7 +83,7 @@ internal object ToolPolicyCatalog {
         ToolPolicyDefinition("activity_patterns", "Local activity patterns", ToolPermission.AUTO_RUN),
         ToolPolicyDefinition("capture", "Note + reminder capture", ToolPermission.AUTO_RUN),
         ToolPolicyDefinition("personal_search", "Search my notes", ToolPermission.AUTO_RUN),
-        ToolPolicyDefinition("write_assist", "Write and rewrite drafts", ToolPermission.AUTO_RUN),
+        ToolPolicyDefinition("write_assist", "Draft, rewrite, and summarize text", ToolPermission.AUTO_RUN),
     )
 
     fun defaultFor(name: String): ToolPermission =
