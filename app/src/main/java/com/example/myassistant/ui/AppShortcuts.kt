@@ -13,6 +13,7 @@ import com.example.myassistant.R
  */
 internal object AppShortcuts {
     private const val ID_INTERPRETER = "shortcut_interpreter"
+    private const val ID_LENS = "shortcut_lens"
     private const val ID_COMMUTE = "shortcut_commute"
     private const val ID_IR_LAB = "shortcut_ir_lab"
 
@@ -21,12 +22,22 @@ internal object AppShortcuts {
         val icon = IconCompat.createWithResource(appContext, R.drawable.ic_launcher_foreground)
         val shortcuts = listOf(
             ShortcutInfoCompat.Builder(appContext, ID_INTERPRETER)
-                .setShortLabel("Interpreter")
-                .setLongLabel("50/50 Face-to-Face Interpreter")
+                .setShortLabel("Translate")
+                .setLongLabel("50/50 Face-to-Face Translate")
                 .setIcon(icon)
                 .setIntent(
                     Intent(appContext, MainActivity::class.java).apply {
                         action = MainActivity.ACTION_OPEN_INTERPRETER
+                    },
+                )
+                .build(),
+            ShortcutInfoCompat.Builder(appContext, ID_LENS)
+                .setShortLabel("Private Lens")
+                .setLongLabel("Ask about a photo or PDF")
+                .setIcon(icon)
+                .setIntent(
+                    Intent(appContext, MainActivity::class.java).apply {
+                        action = MainActivity.ACTION_OPEN_LENS
                     },
                 )
                 .build(),

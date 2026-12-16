@@ -319,8 +319,52 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // --- On-Device Multimodal "Private Lens" (Camera, Screenshot & PDF Vision) ----------------
+    internal data class PendingLensIndex(
+        val title: String,
+        val sourceType: String,
+        val text: String,
+        val pageCount: Int,
+    )
+
     private val lensProgress = LensProgress()
     val lensBusy: StateFlow<Boolean> = lensProgress.busy
+    private val _lensProgressText = MutableStateFlow<String?>(null)
+    val lensProgressText: StateFlow<String?> = _lensProgressText
+    private val _indexableLensDoc = MutableStateFlow<PendingLensIndex?>(null)
+    internal val indexableLensDoc: StateFlow<PendingLensIndex?> = _indexableLensDoc
+
+    fun dismissIndexableLensDoc() {
+        _indexableLensDoc.value = null
+    }
+
+    fun indexLastLensDocument() {
+        val pending = _indexableLensDoc.value ?: return
+        _indexableLensDoc.value = null
+        viewModelScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                try {
+                    container.personalDocumentStore.add(
+                        title = pending.title,
+                        sourceType = pending.sourceType,
+                        text = pending.text,
+                        pageCount = pending.pageCount,
+                    )
+                } catch (_: IOException) {
+                    null
+                }
+            }
+            if (saved != null) {
+                container.personalKnowledgeIndex.invalidate()
+                refreshSecondBrain()
+                chat.append(
+                    TranscriptEntry(
+                        TranscriptEntry.Kind.RESPONDED,
+                        "Indexed \"${pending.title}\" into Second Brain.",
+                    ),
+                )
+            }
+        }
+    }
 
     // In-memory only: survive rotation, but never attach a restored picker result to a new process.
     private var pendingLens: LensTurn? = null
@@ -340,8 +384,14 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun runLens(turn: LensTurn, sourceType: String, analyze: suspend LensTurn.() -> LensResult) {
+        _indexableLensDoc.value = null
+        _lensProgressText.value = null
         viewModelScope.launch {
-            lensProgress.run(turn, analyze) { result -> handleLensResult(result, sourceType) }
+            try {
+                lensProgress.run(turn, analyze) { result -> handleLensResult(result, sourceType) }
+            } finally {
+                _lensProgressText.value = null
+            }
         }
     }
 
@@ -371,7 +421,15 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         runLens(turn, "pdf") {
             val effectivePrompt = prompt.trim().ifBlank { PrivateLensEngine.DEFAULT_DOCUMENT_PROMPT }
             appendEntry(TranscriptEntry(TranscriptEntry.Kind.HEARD, "[Private Lens · Document] $effectivePrompt"))
-            container.privateLens.analyzeDocument(getApplication(), uri, mimeType, effectivePrompt)
+            container.privateLens.analyzeDocument(
+                context = getApplication(),
+                uri = uri,
+                mimeType = mimeType,
+                prompt = effectivePrompt,
+                onPageProgress = { current, total ->
+                    _lensProgressText.value = if (total > 1) "Page $current of $total…" else null
+                },
+            )
         }
 
     private suspend fun LensTurn.handleLensResult(result: LensResult, sourceType: String) {
@@ -396,6 +454,13 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
                     } else {
                         " · Not saved to Second Brain"
                     }
+                } else if (!saveToSecondBrain && result.extractedContext.isNotBlank()) {
+                    _indexableLensDoc.value = PendingLensIndex(
+                        title = result.sourceTitle,
+                        sourceType = sourceType,
+                        text = result.extractedContext,
+                        pageCount = result.pageCount,
+                    )
                 }
                 appendEntry(
                     TranscriptEntry(
@@ -712,6 +777,17 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     fun consumeOpenInterpreterEvent() {
         _openInterpreterEvent.value = false
         container.clearOpenInterpreterEvent()
+    }
+
+    private val _openLensEvent = MutableStateFlow(false)
+    val openLensEvent: StateFlow<Boolean> = _openLensEvent
+
+    fun requestOpenLens() {
+        _openLensEvent.value = true
+    }
+
+    fun consumeOpenLensEvent() {
+        _openLensEvent.value = false
     }
 
     private val bluetoothMonitor = BluetoothCommuteMonitor(app)

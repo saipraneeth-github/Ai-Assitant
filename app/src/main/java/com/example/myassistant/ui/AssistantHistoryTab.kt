@@ -1,6 +1,12 @@
 package com.example.myassistant.ui
 
+import android.app.AlarmManager
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.app.NotificationManagerCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -76,6 +82,7 @@ internal fun HistoryTabContent(
     toolPolicies: List<ToolPolicySetting> = emptyList(),
     onRefreshMemory: () -> Unit = {},
     onAddMemory: (String) -> Unit = {},
+    onEditMemory: (MemoryEntry, String) -> Unit = { _, _ -> },
     onDeleteMemory: (MemoryEntry) -> Unit = {},
     onClearMemory: () -> Unit = {},
     onDismissMemoryMessage: () -> Unit = {},
@@ -93,6 +100,7 @@ internal fun HistoryTabContent(
     var memoryDraft by rememberSaveable { mutableStateOf("") }
     var confirmClear by remember { mutableStateOf(false) }
     var deletion by remember { mutableStateOf<List<ReminderEntity>>(emptyList()) }
+    var editingMemory by remember { mutableStateOf<MemoryEntry?>(null) }
     var confirmClearMemory by remember { mutableStateOf(false) }
     val timeFormat = remember { DateTimeFormatter.ofPattern("HH:mm") }
     val dateFormat = remember { DateTimeFormatter.ofPattern("MMM d, HH:mm") }
@@ -216,6 +224,16 @@ internal fun HistoryTabContent(
                                         color = colors.onSurface,
                                         modifier = Modifier.weight(1f),
                                     )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .semantics { contentDescription = "Edit memory" }
+                                            .clickable(role = Role.Button) { editingMemory = entry },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        AssistantGlyph(AssistantIcon.EDIT, Modifier.size(15.dp), colors.onSurfaceVariant)
+                                    }
                                     Box(
                                         modifier = Modifier
                                             .size(32.dp)
@@ -366,6 +384,9 @@ internal fun HistoryTabContent(
                     }
                 }
                 MemoryVaultSegment.REMINDERS -> {
+                    item {
+                        ReminderReadinessCard()
+                    }
                     if (reminders.isEmpty()) {
                         item {
                             VaultEmptyCard(
@@ -619,6 +640,34 @@ internal fun HistoryTabContent(
             dismissButton = { TextButton(onClick = { deletion = emptyList() }) { Text("Cancel") } },
         )
     }
+    editingMemory?.let { target ->
+        var draft by remember(target.index, target.text) { mutableStateOf(target.text) }
+        AlertDialog(
+            onDismissRequest = { editingMemory = null },
+            title = { Text("Edit memory") },
+            text = {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it.take(240) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val clean = draft.trim()
+                        if (clean.isNotEmpty()) {
+                            onEditMemory(target, clean)
+                            editingMemory = null
+                        }
+                    },
+                    enabled = draft.isNotBlank(),
+                ) { Text("Save") }
+            },
+            dismissButton = { TextButton(onClick = { editingMemory = null }) { Text("Cancel") } },
+        )
+    }
     if (confirmClearMemory) {
         AlertDialog(
             onDismissRequest = { confirmClearMemory = false },
@@ -772,6 +821,72 @@ private fun VaultEmptyCard(
                 color = colors.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
+        }
+    }
+}
+
+@Composable
+private fun ReminderReadinessCard() {
+    val context = LocalContext.current
+    val notificationsOn = remember { NotificationManagerCompat.from(context).areNotificationsEnabled() }
+    val exactAlarmsOn = remember {
+        context.getSystemService(AlarmManager::class.java)?.canScheduleExactAlarms() ?: true
+    }
+    if (notificationsOn && exactAlarmsOn) return
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = colors.errorContainer.copy(alpha = 0.72f),
+        border = BorderStroke(1.dp, colors.error.copy(alpha = 0.4f)),
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "Reminder delivery needs attention",
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.onErrorContainer,
+            )
+            val missing = buildList {
+                if (!notificationsOn) add("Notifications are off")
+                if (!exactAlarmsOn) add("Exact alarms are restricted (reminders may fire late)")
+            }.joinToString(" · ")
+            Text(
+                text = missing,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onErrorContainer,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!notificationsOn) {
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                        putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    },
+                                )
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                    ) { Text("Notifications", fontSize = 12.sp) }
+                }
+                if (!exactAlarmsOn) {
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                context.startActivity(
+                                    Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                                        data = Uri.parse("package:${context.packageName}")
+                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    },
+                                )
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                    ) { Text("Exact alarms", fontSize = 12.sp) }
+                }
+            }
         }
     }
 }

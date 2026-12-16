@@ -68,6 +68,11 @@ class MainActivity : ComponentActivity() {
                 (application as MyAssistantApp).container.requestOpenInterpreter()
                 return
             }
+            ACTION_OPEN_LENS -> {
+                intent.action = null
+                viewModel.requestOpenLens()
+                return
+            }
             ACTION_OPEN_COMMUTE -> {
                 intent.action = null
                 (application as MyAssistantApp).container.requestOpenCommuteMode()
@@ -158,6 +163,7 @@ class MainActivity : ComponentActivity() {
     companion object {
         const val ACTION_ASSIST_TRIGGER = "com.example.myassistant.action.ASSIST_TRIGGER"
         const val ACTION_OPEN_INTERPRETER = "com.example.myassistant.action.OPEN_INTERPRETER"
+        const val ACTION_OPEN_LENS = "com.example.myassistant.action.OPEN_LENS"
         const val ACTION_OPEN_COMMUTE = "com.example.myassistant.action.OPEN_COMMUTE"
         const val ACTION_OPEN_IR = "com.example.myassistant.action.OPEN_IR"
         private const val EXTRA_TRIGGER_TOKEN = "com.example.myassistant.extra.TRIGGER_TOKEN"

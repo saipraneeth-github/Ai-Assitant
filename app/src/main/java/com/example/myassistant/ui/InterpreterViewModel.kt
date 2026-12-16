@@ -61,6 +61,12 @@ class InterpreterViewModel(app: Application) : AndroidViewModel(app) {
     val modelInstalled: Boolean
         get() = container.modelManager.isInstalled(container.modelManager.active)
 
+    val modelWarmLabel: String?
+        get() {
+            val perf = container.modelManager.textPerformance
+            return if (perf?.active != null) "Warm · ${perf.active.name}" else null
+        }
+
     // InterpreterScreen requests preloading on entry. Do not queue a second initial load.
     fun preloadIfInstalled() {
         if (modelInstalled) {

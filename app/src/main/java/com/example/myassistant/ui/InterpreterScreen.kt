@@ -243,7 +243,7 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
                     ) {
                         Text(
                             text = when (phase) {
-                                InterpreterSession.Phase.IDLE -> "Ready"
+                                InterpreterSession.Phase.IDLE -> viewModel.modelWarmLabel?.let { "Ready · $it" } ?: "Ready"
                                 InterpreterSession.Phase.LISTENING -> "Listening…"
                                 InterpreterSession.Phase.TRANSLATING -> "Translating…"
                                 InterpreterSession.Phase.SPEAKING -> "Speaking…"

@@ -113,6 +113,7 @@ class PrivateLensEngine(
         uri: Uri,
         mimeType: String? = null,
         prompt: String = DEFAULT_DOCUMENT_PROMPT,
+        onPageProgress: (current: Int, total: Int) -> Unit = { _, _ -> },
     ): LensResult {
         val cleanPrompt = prompt.trim().ifBlank { DEFAULT_DOCUMENT_PROMPT }
         val doc = LocalDocumentReader.read(context, uri, mimeType)
@@ -171,7 +172,7 @@ class PrivateLensEngine(
                             val question = pageRequest?.question ?: cleanPrompt
                             withVisionEngine(modelFile) { engine ->
                                 val start = System.nanoTime()
-                                scanPdfPages(doc.title, pdf.pageCount, MAX_SCAN_PAGES, firstPage, lastPage) { index ->
+                                scanPdfPages(doc.title, pdf.pageCount, MAX_SCAN_PAGES, firstPage, lastPage, onPageProgress) { index ->
                                     val remainingMs = SCAN_TIME_BUDGET_MS - (System.nanoTime() - start) / 1_000_000L
                                     if (remainingMs <= 0L) return@scanPdfPages null
                                     val renderedPage = renderPdfPage(pdf, index)
@@ -560,6 +561,7 @@ class PrivateLensEngine(
             pageLimit: Int,
             firstPage: Int = 1,
             lastPage: Int = pageCount,
+            onPageProgress: (current: Int, total: Int) -> Unit = { _, _ -> },
             analyzePage: suspend (index: Int) -> LensResult?,
         ): LensResult {
             if (firstPage < 1 || lastPage < firstPage || lastPage > pageCount || pageLimit < 1) {
@@ -573,6 +575,7 @@ class PrivateLensEngine(
             var attempted = 0
             for (index in (firstPage - 1) until (firstPage - 1 + limitedCount)) {
                 currentCoroutineContext().ensureActive()
+                onPageProgress(attempted + 1, limitedCount)
                 val result = analyzePage(index) ?: break // Caller time limit.
                 attempted++
                 when (result) {

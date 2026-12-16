@@ -169,49 +169,33 @@ internal fun LiveVoiceOverlay(
                 }
             }
 
-            // Center reactive orb + live transcript
+            // Center reactive animated voice figure + live transcript
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(24.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                val outerScale = ambientPulse + smoothLevel * 0.42f
-                val innerScale = 1.0f + smoothLevel * 0.22f
                 Box(
                     contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(220.dp),
+                    modifier = Modifier
+                        .size(220.dp)
+                        .semantics {
+                            contentDescription = if (state == AssistantState.SPEAKING) "Interrupt assistant" else "Live voice orb"
+                        }
+                        .clickable(role = Role.Button) {
+                            if (state == AssistantState.SPEAKING) onInterrupt()
+                        },
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(196.dp)
-                            .scale(outerScale)
-                            .clip(CircleShape)
-                            .background(orbColor.copy(alpha = 0.16f)),
+                    AnimatedVoiceFigure(
+                        state = state,
+                        voiceLevel = smoothLevel,
+                        bargeInTriggered = bargeInTriggered,
+                        orbSize = 220.dp,
+                        primaryColor = colors.primary,
+                        thinkingColor = colors.secondary,
+                        speakingColor = colors.tertiary,
+                        dotColor = colors.onPrimary,
                     )
-                    Box(
-                        modifier = Modifier
-                            .size(144.dp)
-                            .scale(innerScale)
-                            .clip(CircleShape)
-                            .background(
-                                Brush.radialGradient(
-                                    colors = listOf(orbColor, orbColor.copy(alpha = 0.72f)),
-                                ),
-                            )
-                            .semantics {
-                                contentDescription = if (state == AssistantState.SPEAKING) "Interrupt assistant" else "Live voice orb"
-                            }
-                            .clickable(role = Role.Button) {
-                                if (state == AssistantState.SPEAKING) onInterrupt()
-                            },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        AssistantGlyph(
-                            icon = AssistantIcon.LIVE,
-                            modifier = Modifier.size(48.dp),
-                            color = colors.onPrimary,
-                        )
-                    }
                 }
 
                 Text(

@@ -187,6 +187,8 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     val liveVoiceActive by viewModel.liveVoiceActive.collectAsState()
     val bargeInTriggered by viewModel.bargeInTriggered.collectAsState()
     val lensBusy by viewModel.lensBusy.collectAsState()
+    val lensProgressText by viewModel.lensProgressText.collectAsState()
+    val indexableLensDoc by viewModel.indexableLensDoc.collectAsState()
     val screenContext = LocalContext.current
     var showLensDialog by rememberSaveable { mutableStateOf(false) }
     var lensPickError by rememberSaveable { mutableStateOf<String?>(null) }
@@ -264,6 +266,20 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
             showDiagnostics = false
             showInterpreter = true
             viewModel.consumeOpenInterpreterEvent()
+        }
+    }
+    val openLensEvent by viewModel.openLensEvent.collectAsState()
+    LaunchedEffect(openLensEvent) {
+        if (openLensEvent) {
+            showSettings = false
+            showVoiceSettings = false
+            showMemory = false
+            showCommuteMode = false
+            showDiagnostics = false
+            showInterpreter = false
+            activeTab = AssistantTab.HOME
+            showLensDialog = true
+            viewModel.consumeOpenLensEvent()
         }
     }
     val dailyDigestEnabled by viewModel.dailyDigestEnabled.collectAsState()
@@ -444,6 +460,10 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                         onStartLiveVoice = viewModel::startLiveVoice,
                         onOpenLens = { showLensDialog = true },
                         lensBusy = lensBusy,
+                        lensProgressText = lensProgressText,
+                        indexableLensTitle = indexableLensDoc?.title,
+                        onIndexLensDoc = viewModel::indexLastLensDocument,
+                        onDismissIndexLensDoc = viewModel::dismissIndexableLensDoc,
                         onFinishSpeaking = viewModel::onFinishSpeaking,
                         undoBanner = undoBanner,
                         patternSuggestion = patternSuggestion,
@@ -482,6 +502,7 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                         toolPolicies = toolPolicies,
                         onRefreshMemory = viewModel::refreshMemory,
                         onAddMemory = viewModel::addMemory,
+                        onEditMemory = viewModel::editMemory,
                         onDeleteMemory = viewModel::deleteMemory,
                         onClearMemory = viewModel::clearMemory,
                         onDismissMemoryMessage = viewModel::dismissMemoryMessage,
@@ -676,6 +697,10 @@ internal fun AssistantHomeContent(
     onStartLiveVoice: () -> Unit = {},
     onOpenLens: () -> Unit = {},
     lensBusy: Boolean = false,
+    lensProgressText: String? = null,
+    indexableLensTitle: String? = null,
+    onIndexLensDoc: () -> Unit = {},
+    onDismissIndexLensDoc: () -> Unit = {},
     onFinishSpeaking: () -> Unit,
     undoBanner: UndoBanner? = null,
     patternSuggestion: PatternSuggestion? = null,
@@ -815,6 +840,7 @@ internal fun AssistantHomeContent(
         Conversation(
             assistantName = assistantName,
             state = state,
+            voiceLevel = smoothLevel,
             transcript = transcript,
             liveTranscript = liveTranscript,
             streamingResponse = streamingResponse,
@@ -984,11 +1010,39 @@ internal fun AssistantHomeContent(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(
-                                    text = "Private Lens · Analyzing on-device…",
+                                    text = lensProgressText?.let { "Private Lens · $it" } ?: "Private Lens · Analyzing on-device…",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = colors.onSecondaryContainer,
                                 )
                                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            }
+                        }
+                    } else if (!indexableLensTitle.isNullOrBlank()) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            color = colors.surfaceContainerHigh,
+                            border = BorderStroke(1.dp, colors.outlineVariant),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "Save \"$indexableLensTitle\" to Second Brain?",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                TextButton(onClick = onIndexLensDoc) {
+                                    Text("Index", style = MaterialTheme.typography.labelMedium)
+                                }
+                                TextButton(onClick = onDismissIndexLensDoc) {
+                                    Text("Dismiss", style = MaterialTheme.typography.labelMedium)
+                                }
                             }
                         }
                     }
@@ -1159,28 +1213,15 @@ private fun VoiceActivityBanner(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Canvas(Modifier.size(width = 26.dp, height = 20.dp)) {
-                val barCount = 5
-                val step = size.width / (barCount + 1)
-                val centerY = size.height / 2f
-                val energy = if (state == AssistantState.LISTENING) {
-                    (0.25f + voiceLevel * 0.75f)
-                } else {
-                    0.55f
-                }
-                for (i in 0 until barCount) {
-                    val osc = kotlin.math.sin(phase + i * 0.9f).toFloat()
-                    val halfH = (size.height * 0.16f) + (size.height * 0.32f * energy * ((osc + 1f) / 2f))
-                    val x = step * (i + 1)
-                    drawLine(
-                        color = colors.onPrimaryContainer,
-                        start = Offset(x, centerY - halfH),
-                        end = Offset(x, centerY + halfH),
-                        strokeWidth = 2.6.dp.toPx(),
-                        cap = StrokeCap.Round,
-                    )
-                }
-            }
+            AnimatedVoiceFigure(
+                state = state,
+                voiceLevel = voiceLevel,
+                orbSize = 38.dp,
+                primaryColor = colors.primary,
+                thinkingColor = colors.secondary,
+                speakingColor = colors.tertiary,
+                dotColor = colors.onPrimary,
+            )
             Text(
                 text = if (state == AssistantState.LISTENING) captureLabel(captureStage) else stateLabel(state),
                 modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
@@ -1203,6 +1244,7 @@ private fun VoiceActivityBanner(
 private fun Conversation(
     assistantName: String,
     state: AssistantState,
+    voiceLevel: Float,
     transcript: List<TranscriptEntry>,
     liveTranscript: String,
     streamingResponse: String,
@@ -1240,6 +1282,8 @@ private fun Conversation(
     if (count == 0) {
         AssistantEmptyState(
             assistantName = assistantName,
+            state = state,
+            voiceLevel = voiceLevel,
             modifier = modifier,
         )
         return
@@ -1309,7 +1353,11 @@ private fun Conversation(
         }
         if (approval != null) {
             item(key = "approval-${approval.id}") {
-                ConfirmationCard(approval, onApproval)
+                ConfirmationCard(
+                    approval = approval,
+                    listeningForApproval = state == AssistantState.LISTENING,
+                    onApproval = onApproval,
+                )
             }
         }
     }
@@ -1364,12 +1412,11 @@ private fun StreamingAssistantBubble(streamingText: String) {
 @Composable
 private fun AssistantEmptyState(
     assistantName: String,
+    state: AssistantState,
+    voiceLevel: Float,
     modifier: Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    val glowBrush = remember {
-        Brush.linearGradient(listOf(PrototypeBlue, Color(0xFF6366F1)))
-    }
     Column(
         modifier = modifier
             .verticalScroll(rememberScrollState())
@@ -1378,22 +1425,15 @@ private fun AssistantEmptyState(
         verticalArrangement = Arrangement.Center,
     ) {
         Spacer(Modifier.height(12.dp))
-        Box(
-            modifier = Modifier
-                .size(68.dp)
-                .background(colors.primaryContainer.copy(alpha = 0.65f), CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(46.dp)
-                    .clip(CircleShape)
-                    .background(glowBrush),
-                contentAlignment = Alignment.Center,
-            ) {
-                AssistantGlyph(AssistantIcon.HOME, Modifier.size(22.dp), Color.White)
-            }
-        }
+        AnimatedVoiceFigure(
+            state = state,
+            voiceLevel = voiceLevel,
+            orbSize = 96.dp,
+            primaryColor = PrototypeBlue,
+            thinkingColor = Color(0xFF6366F1),
+            speakingColor = colors.tertiary,
+            dotColor = Color.White,
+        )
         Spacer(Modifier.height(16.dp))
         Text(
             text = "What can I help with?",
@@ -1413,7 +1453,11 @@ private fun AssistantEmptyState(
 }
 
 @Composable
-private fun ConfirmationCard(approval: ApprovalPrompt, onApproval: (Long, Boolean) -> Unit) {
+private fun ConfirmationCard(
+    approval: ApprovalPrompt,
+    listeningForApproval: Boolean,
+    onApproval: (Long, Boolean) -> Unit,
+) {
     var remaining by remember(approval.id) { mutableLongStateOf(approval.remainingMs) }
     LaunchedEffect(approval.id) {
         while (remaining > 0) {
@@ -1437,7 +1481,7 @@ private fun ConfirmationCard(approval: ApprovalPrompt, onApproval: (Long, Boolea
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
-                        text = "CONFIRMATION REQUIRED",
+                        text = if (listeningForApproval) "CONFIRMATION REQUIRED · LISTENING FOR YES / NO" else "CONFIRMATION REQUIRED",
                         style = MaterialTheme.typography.labelSmall,
                         color = ink,
                     )
