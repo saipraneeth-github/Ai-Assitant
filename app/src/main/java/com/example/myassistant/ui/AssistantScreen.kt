@@ -1428,7 +1428,7 @@ private fun AssistantEmptyState(
         AnimatedVoiceFigure(
             state = state,
             voiceLevel = voiceLevel,
-            orbSize = 96.dp,
+            orbSize = 124.dp,
             primaryColor = PrototypeBlue,
             thinkingColor = Color(0xFF6366F1),
             speakingColor = colors.tertiary,

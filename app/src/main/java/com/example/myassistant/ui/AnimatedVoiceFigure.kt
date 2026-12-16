@@ -21,18 +21,20 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.example.myassistant.core.AssistantState
 import kotlin.math.PI
-import kotlin.math.cos
+import kotlin.math.abs
 import kotlin.math.sin
 
 /**
- * Expressive animated voice avatar (ChatGPT-style morphing dots & soundwave figure)
- * that reacts to IDLE, LISTENING (live RMS), THINKING, and SPEAKING states.
+ * Cute animated mascot figure (warm retro-bot with flickering flame crest, blinking eyes,
+ * animated speaking mouth, and glowing chest equalizer core) that reacts to
+ * IDLE, LISTENING (live RMS), THINKING, and SPEAKING states.
  */
 @Composable
 internal fun AnimatedVoiceFigure(
@@ -49,37 +51,37 @@ internal fun AnimatedVoiceFigure(
     val smoothLevel by animateFloatAsState(
         targetValue = voiceLevel.coerceIn(0f, 1f),
         animationSpec = tween(80),
-        label = "voice-figure-level",
+        label = "mascot-level",
     )
-    val transition = rememberInfiniteTransition(label = "voice-figure-loop")
+    val transition = rememberInfiniteTransition(label = "mascot-loop")
     val phase by transition.animateFloat(
         initialValue = 0f,
         targetValue = (2f * PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1600, easing = LinearEasing),
+            animation = tween(durationMillis = 1800, easing = LinearEasing),
             repeatMode = RepeatMode.Restart,
         ),
-        label = "voice-figure-phase",
+        label = "mascot-phase",
     )
     val breathe by transition.animateFloat(
-        initialValue = 0.94f,
-        targetValue = 1.06f,
+        initialValue = -1f,
+        targetValue = 1f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
         ),
-        label = "voice-figure-breathe",
+        label = "mascot-breathe",
     )
-    val orbColor by animateColorAsState(
+    val auraColor by animateColorAsState(
         targetValue = when {
             bargeInTriggered -> speakingColor
             state == AssistantState.LISTENING -> primaryColor
             state == AssistantState.THINKING -> thinkingColor
             state == AssistantState.SPEAKING -> speakingColor
-            else -> primaryColor
+            else -> Color(0xFFF97316)
         },
         animationSpec = tween(250),
-        label = "voice-figure-color",
+        label = "mascot-aura",
     )
 
     Box(
@@ -89,119 +91,287 @@ internal fun AnimatedVoiceFigure(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
+            val u = minOf(w, h) / 100f
             val cx = w / 2f
-            val cy = h / 2f
-            val baseRadius = minOf(w, h) * 0.34f
+            val compactHeadOnly = minOf(w, h) < 52.dp.toPx()
 
-            // Outer reactive halo
-            val haloScale = when (state) {
-                AssistantState.LISTENING -> breathe + smoothLevel * 0.38f
-                AssistantState.SPEAKING -> breathe + 0.14f + 0.08f * sin(phase * 3f)
-                AssistantState.THINKING -> breathe
-                AssistantState.IDLE -> breathe
+            // Soft reactive ambient glow behind the character
+            val haloRadius = when (state) {
+                AssistantState.LISTENING -> u * (38f + smoothLevel * 12f)
+                AssistantState.SPEAKING -> u * (40f + 4f * sin(phase * 3f))
+                else -> u * (36f + breathe * 1.5f)
             }
             drawCircle(
-                color = orbColor.copy(alpha = 0.16f),
-                radius = baseRadius * 1.28f * haloScale,
-                center = Offset(cx, cy),
+                color = auraColor.copy(alpha = if (state == AssistantState.IDLE) 0.12f else 0.22f),
+                radius = haloRadius,
+                center = Offset(cx, h * 0.54f),
             )
 
-            // Second subtle ripple ring during speaking or active listening
-            if (state == AssistantState.SPEAKING || (state == AssistantState.LISTENING && smoothLevel > 0.08f)) {
-                val ripple = 1.08f + ((phase / (2f * PI.toFloat())) * 0.32f)
-                val rippleAlpha = (1f - (phase / (2f * PI.toFloat()))) * 0.28f
-                drawCircle(
-                    color = orbColor.copy(alpha = rippleAlpha.coerceIn(0f, 0.3f)),
-                    radius = baseRadius * ripple,
-                    center = Offset(cx, cy),
+            // Palette inspired by the warm retro-bot mascot
+            val shellOuter = Color(0xFF9A2A0E)
+            val shellHighlight = Color(0xFFEA580C)
+            val faceCream = Color(0xFFFFE4C4)
+            val bodyCream = Color(0xFFF5CFA0)
+            val bodyShade = Color(0xFFD9A773)
+            val darkInk = Color(0xFF1E1410)
+            val cheekPink = Color(0xFFFCA5A5)
+            val flameOuter = Color(0xFFEA580C)
+            val flameMid = Color(0xFFF59E0B)
+            val flameInner = Color(0xFFFEF08A)
+
+            val bobY = when (state) {
+                AssistantState.SPEAKING -> sin(phase * 3f) * u * 1.6f
+                AssistantState.LISTENING -> -smoothLevel * u * 2.2f
+                AssistantState.THINKING -> sin(phase * 1.5f) * u * 1.1f
+                AssistantState.IDLE -> breathe * u * 1.1f
+            }
+
+            // Head geometry
+            val headW = if (compactHeadOnly) u * 64f else u * 48f
+            val headH = if (compactHeadOnly) u * 48f else u * 35f
+            val headLeft = cx - headW / 2f
+            val headTop = (if (compactHeadOnly) h * 0.34f else h * 0.30f) + bobY
+
+            // Flickering flame crest on top of head
+            val flameBoost = when (state) {
+                AssistantState.SPEAKING -> 1.22f + 0.18f * sin(phase * 4f)
+                AssistantState.LISTENING -> 1.08f + smoothLevel * 0.35f
+                AssistantState.THINKING -> 0.85f
+                AssistantState.IDLE -> 1.0f + 0.08f * sin(phase * 2f)
+            }
+            val sway = sin(phase * 2.5f) * u * 2.4f
+            val flameBaseY = headTop + u * 1.5f
+            val flameTipY = flameBaseY - u * (if (compactHeadOnly) 22f else 19f) * flameBoost
+
+            val outerFlame = Path().apply {
+                moveTo(cx - headW * 0.30f, flameBaseY)
+                quadraticTo(cx - headW * 0.34f, flameBaseY - u * 9f, cx - headW * 0.16f, flameBaseY - u * 12f)
+                quadraticTo(cx - headW * 0.06f + sway, flameTipY, cx + sway * 0.6f, flameTipY)
+                quadraticTo(cx + headW * 0.12f + sway, flameBaseY - u * 11f, cx + headW * 0.24f, flameBaseY - u * 13f)
+                quadraticTo(cx + headW * 0.36f, flameBaseY - u * 6f, cx + headW * 0.30f, flameBaseY)
+                close()
+            }
+            drawPath(outerFlame, flameOuter)
+
+            val innerFlame = Path().apply {
+                moveTo(cx - headW * 0.17f, flameBaseY)
+                quadraticTo(cx - headW * 0.15f, flameBaseY - u * 7f, cx + sway * 0.4f, flameTipY + u * 5.5f)
+                quadraticTo(cx + headW * 0.16f, flameBaseY - u * 7f, cx + headW * 0.17f, flameBaseY)
+                close()
+            }
+            drawPath(innerFlame, flameMid)
+            drawCircle(
+                color = flameInner,
+                radius = u * 4.2f * flameBoost.coerceAtMost(1.25f),
+                center = Offset(cx + sway * 0.2f, flameBaseY - u * 4.5f),
+            )
+
+            if (!compactHeadOnly) {
+                val bodyTop = headTop + headH - u * 1.5f
+                val bodyW = u * 28f
+                val bodyH = u * 21f
+                val bodyLeft = cx - bodyW / 2f
+
+                // Legs
+                val legW = u * 8.5f
+                val legH = u * 8f
+                val legTop = bodyTop + bodyH - u * 2f
+                val leftLegBob = if (state == AssistantState.SPEAKING) maxOf(0f, sin(phase * 3f)) * u * 1.2f else 0f
+                val rightLegBob = if (state == AssistantState.SPEAKING) maxOf(0f, -sin(phase * 3f)) * u * 1.2f else 0f
+                drawRoundRect(
+                    color = bodyShade,
+                    topLeft = Offset(cx - bodyW * 0.38f, legTop - leftLegBob),
+                    size = Size(legW, legH),
+                    cornerRadius = CornerRadius(u * 2.5f, u * 2.5f),
                 )
+                drawRoundRect(
+                    color = bodyShade,
+                    topLeft = Offset(cx + bodyW * 0.38f - legW, legTop - rightLegBob),
+                    size = Size(legW, legH),
+                    cornerRadius = CornerRadius(u * 2.5f, u * 2.5f),
+                )
+
+                // Arms (gesture slightly while speaking or listening)
+                val armW = u * 6.5f
+                val armH = u * 13.5f
+                val armSwing = when (state) {
+                    AssistantState.SPEAKING -> sin(phase * 3.5f) * u * 2.6f
+                    AssistantState.LISTENING -> -smoothLevel * u * 2.4f
+                    else -> breathe * u * 0.6f
+                }
+                drawRoundRect(
+                    color = bodyCream,
+                    topLeft = Offset(bodyLeft - armW + u * 1.5f, bodyTop + u * 2.5f + armSwing),
+                    size = Size(armW, armH),
+                    cornerRadius = CornerRadius(u * 3f, u * 3f),
+                )
+                drawRoundRect(
+                    color = bodyCream,
+                    topLeft = Offset(bodyLeft + bodyW - u * 1.5f, bodyTop + u * 2.5f - armSwing),
+                    size = Size(armW, armH),
+                    cornerRadius = CornerRadius(u * 3f, u * 3f),
+                )
+
+                // Torso
+                drawRoundRect(
+                    color = bodyCream,
+                    topLeft = Offset(bodyLeft, bodyTop),
+                    size = Size(bodyW, bodyH),
+                    cornerRadius = CornerRadius(u * 6f, u * 6f),
+                )
+                drawRoundRect(
+                    color = darkInk.copy(alpha = 0.22f),
+                    topLeft = Offset(bodyLeft, bodyTop),
+                    size = Size(bodyW, bodyH),
+                    cornerRadius = CornerRadius(u * 6f, u * 6f),
+                    style = Stroke(width = u * 1.1f),
+                )
+
+                // Glowing chest core / equalizer grille
+                val coreSize = u * 10.5f
+                val coreLeft = cx - coreSize / 2f
+                val coreTop = bodyTop + bodyH * 0.28f
+                drawRoundRect(
+                    color = darkInk,
+                    topLeft = Offset(coreLeft, coreTop),
+                    size = Size(coreSize, coreSize),
+                    cornerRadius = CornerRadius(u * 3f, u * 3f),
+                )
+                val barCount = 3
+                val barW = u * 1.8f
+                val barStep = coreSize / (barCount + 1)
+                for (i in 0 until barCount) {
+                    val energy = when (state) {
+                        AssistantState.SPEAKING -> 0.45f + 0.55f * ((sin(phase * 4f + i * 1.2f) + 1f) / 2f)
+                        AssistantState.LISTENING -> 0.30f + 0.70f * smoothLevel
+                        AssistantState.THINKING -> 0.35f + 0.35f * ((sin(phase * 2f + i) + 1f) / 2f)
+                        AssistantState.IDLE -> 0.45f + 0.15f * breathe
+                    }
+                    val bh = (coreSize * 0.68f * energy).coerceAtLeast(u * 2f)
+                    val bx = coreLeft + barStep * (i + 1) - barW / 2f
+                    drawRoundRect(
+                        color = if (state == AssistantState.LISTENING) primaryColor else Color(0xFFF97316),
+                        topLeft = Offset(bx, coreTop + coreSize / 2f - bh / 2f),
+                        size = Size(barW, bh),
+                        cornerRadius = CornerRadius(barW / 2f, barW / 2f),
+                    )
+                }
             }
 
-            // Core gradient orb
-            val coreScale = when (state) {
-                AssistantState.LISTENING -> 1f + smoothLevel * 0.16f
-                AssistantState.SPEAKING -> 1f + 0.05f * sin(phase * 3f)
-                else -> 0.98f + 0.02f * breathe
-            }
-            val coreRadius = baseRadius * coreScale
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(orbColor, orbColor.copy(alpha = 0.78f)),
-                    center = Offset(cx, cy),
-                    radius = coreRadius,
-                ),
-                radius = coreRadius,
-                center = Offset(cx, cy),
+            // Head 3D side-casing + outer bezel
+            drawRoundRect(
+                color = shellOuter,
+                topLeft = Offset(headLeft - u * 3f, headTop),
+                size = Size(headW + u * 3f, headH),
+                cornerRadius = CornerRadius(u * 9f, u * 9f),
+            )
+            drawRoundRect(
+                color = shellHighlight,
+                topLeft = Offset(headLeft, headTop),
+                size = Size(headW, headH),
+                cornerRadius = CornerRadius(u * 8.5f, u * 8.5f),
             )
 
-            // Expressive inner animated figure (dots / waveform)
+            // Inner cream screen face
+            val bezel = u * 3.4f
+            drawRoundRect(
+                color = faceCream,
+                topLeft = Offset(headLeft + bezel, headTop + bezel),
+                size = Size(headW - bezel * 2f, headH - bezel * 2f),
+                cornerRadius = CornerRadius(u * 6f, u * 6f),
+            )
+
+            // Rosy cheeks
+            val faceCy = headTop + headH * 0.54f
+            val cheekOffsetX = headW * 0.27f
+            val cheekY = faceCy + headH * 0.13f
+            drawCircle(
+                color = cheekPink.copy(alpha = 0.72f),
+                radius = headW * 0.068f,
+                center = Offset(cx - cheekOffsetX, cheekY),
+            )
+            drawCircle(
+                color = cheekPink.copy(alpha = 0.72f),
+                radius = headW * 0.068f,
+                center = Offset(cx + cheekOffsetX, cheekY),
+            )
+
+            // Eyes (blink periodically in IDLE, look around when THINKING)
+            val blinkCycle = abs(sin(phase * 0.5f))
+            val isBlinking = state == AssistantState.IDLE && blinkCycle > 0.985f
+            val eyeOffsetX = headW * 0.17f
+            val eyeY = faceCy - headH * 0.04f
+            val eyeW = headW * 0.105f
+            val eyeH = if (isBlinking) u * 1.4f else headH * 0.20f
+            val lookDx = if (state == AssistantState.THINKING) sin(phase * 1.8f) * u * 1.8f else 0f
+            val lookDy = if (state == AssistantState.THINKING) -u * 1.2f else 0f
+
+            for (sign in listOf(-1f, 1f)) {
+                val ex = cx + sign * eyeOffsetX + lookDx - eyeW / 2f
+                val ey = eyeY + lookDy - eyeH / 2f
+                drawRoundRect(
+                    color = darkInk,
+                    topLeft = Offset(ex, ey),
+                    size = Size(eyeW, eyeH),
+                    cornerRadius = CornerRadius(eyeW * 0.35f, eyeW * 0.35f),
+                )
+                if (!isBlinking) {
+                    drawCircle(
+                        color = Color.White,
+                        radius = eyeW * 0.22f,
+                        center = Offset(ex + eyeW * 0.32f, ey + eyeH * 0.28f),
+                    )
+                }
+            }
+
+            // Animated mouth
+            val mouthY = faceCy + headH * 0.16f
             when (state) {
-                AssistantState.IDLE -> {
-                    val count = 4
-                    val spacing = coreRadius * 0.36f
-                    val startX = cx - spacing * (count - 1) / 2f
-                    val dotR = (coreRadius * 0.11f).coerceAtLeast(3f)
-                    for (i in 0 until count) {
-                        val dy = sin(phase + i * 0.85f) * (coreRadius * 0.09f)
-                        drawCircle(
-                            color = dotColor.copy(alpha = 0.92f),
-                            radius = dotR,
-                            center = Offset(startX + i * spacing, cy + dy),
-                        )
-                    }
+                AssistantState.SPEAKING -> {
+                    val open = (sin(phase * 4.5f) + 1f) / 2f
+                    val mw = headW * (0.12f + 0.05f * open)
+                    val mh = headH * (0.06f + 0.11f * open)
+                    drawRoundRect(
+                        color = darkInk,
+                        topLeft = Offset(cx - mw / 2f, mouthY - mh / 2f),
+                        size = Size(mw, mh),
+                        cornerRadius = CornerRadius(mh / 2f, mh / 2f),
+                    )
                 }
                 AssistantState.LISTENING -> {
-                    val count = 5
-                    val spacing = coreRadius * 0.31f
-                    val startX = cx - spacing * (count - 1) / 2f
-                    val dotWidth = (coreRadius * 0.14f).coerceAtLeast(4f)
-                    val maxBarH = coreRadius * (0.48f + smoothLevel * 0.72f)
-                    for (i in 0 until count) {
-                        val weight = 1f - kotlin.math.abs(i - 2) * 0.18f
-                        val wave = 0.38f + 0.62f * ((sin(phase * 2.5f + i * 1.1f) + 1f) / 2f)
-                        val barH = (dotWidth + maxBarH * weight * (0.25f + smoothLevel * 0.75f) * wave)
-                            .coerceIn(dotWidth, coreRadius * 1.15f)
-                        drawRoundRect(
-                            color = dotColor,
-                            topLeft = Offset(startX + i * spacing - dotWidth / 2f, cy - barH / 2f),
-                            size = Size(dotWidth, barH),
-                            cornerRadius = CornerRadius(dotWidth / 2f, dotWidth / 2f),
-                        )
-                    }
+                    val r = headW * (0.045f + smoothLevel * 0.03f)
+                    drawCircle(
+                        color = darkInk,
+                        radius = r,
+                        center = Offset(cx, mouthY),
+                    )
                 }
                 AssistantState.THINKING -> {
-                    val count = 4
-                    val orbitR = coreRadius * 0.38f
-                    val dotR = (coreRadius * 0.12f).coerceAtLeast(3.5f)
-                    for (i in 0 until count) {
-                        val angle = phase * 1.5f + (i * 2f * PI.toFloat() / count)
-                        val px = cx + cos(angle) * orbitR
-                        val py = cy + sin(angle) * orbitR
-                        val pulseR = dotR * (0.8f + 0.3f * sin(phase * 2f + i))
+                    // Thinking dots floating beside/above head
+                    val mw = headW * 0.09f
+                    drawRoundRect(
+                        color = darkInk,
+                        topLeft = Offset(cx - mw / 2f, mouthY),
+                        size = Size(mw, u * 1.5f),
+                        cornerRadius = CornerRadius(u, u),
+                    )
+                    for (i in 0 until 3) {
+                        val dy = sin(phase * 2.5f + i * 1.1f) * u * 1.8f
                         drawCircle(
-                            color = dotColor,
-                            radius = pulseR,
-                            center = Offset(px, py),
+                            color = thinkingColor,
+                            radius = u * 2.1f,
+                            center = Offset(cx + headW * 0.32f + i * u * 5.2f, headTop - u * 4f + dy),
                         )
                     }
                 }
-                AssistantState.SPEAKING -> {
-                    val count = 5
-                    val spacing = coreRadius * 0.31f
-                    val startX = cx - spacing * (count - 1) / 2f
-                    val barW = (coreRadius * 0.15f).coerceAtLeast(4f)
-                    for (i in 0 until count) {
-                        val envelope = 1f - kotlin.math.abs(i - 2) * 0.16f
-                        val osc = (sin(phase * 3.5f + i * 1.25f) + 1f) / 2f
-                        val barH = (barW + coreRadius * 0.92f * envelope * (0.28f + 0.72f * osc))
-                            .coerceIn(barW, coreRadius * 1.2f)
-                        drawRoundRect(
-                            color = dotColor,
-                            topLeft = Offset(startX + i * spacing - barW / 2f, cy - barH / 2f),
-                            size = Size(barW, barH),
-                            cornerRadius = CornerRadius(barW / 2f, barW / 2f),
-                        )
-                    }
+                AssistantState.IDLE -> {
+                    val mw = headW * 0.13f
+                    drawRoundRect(
+                        color = darkInk,
+                        topLeft = Offset(cx - mw / 2f, mouthY - u * 0.8f),
+                        size = Size(mw, u * 1.8f),
+                        cornerRadius = CornerRadius(u, u),
+                    )
                 }
             }
         }
