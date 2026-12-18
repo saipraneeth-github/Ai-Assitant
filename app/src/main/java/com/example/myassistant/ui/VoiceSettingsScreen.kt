@@ -115,7 +115,9 @@ internal fun VoiceSettingsScreen(viewModel: AssistantViewModel, onClose: () -> U
                             if (tag != draft.languageTag) draft = draft.copy(languageTag = tag, voiceId = "")
                         }
                         Text(
-                            "Recognition language: ${draft.locale().toLanguageTag()}. Use English for device commands.",
+                            if (draft.locale().toLanguageTag() == "en-IN")
+                                "Indian English. Talk and Live Voice recognise local terms. Some word corrections from your edits apply until you change chats."
+                            else "Recognition language: ${draft.locale().toLanguageTag()}. Use English for device commands.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
                         )

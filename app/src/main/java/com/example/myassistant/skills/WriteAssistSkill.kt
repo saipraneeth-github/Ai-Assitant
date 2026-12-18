@@ -30,9 +30,11 @@ internal class WriteAssistSkill(
     override fun match(utterance: Utterance): Match? {
         if (utterance.origin == InputOrigin.DIRECT_USER) {
             textAnalysis.matchEntire(utterance.raw.trim())?.let { match ->
-                val operation = if (match.groupValues[1].equals("summarize this text", ignoreCase = true)) {
-                    "summary"
-                } else "key_points"
+                val operation = when (match.groupValues[1].lowercase()) {
+                    "summarize this text" -> "summary"
+                    "extract action items" -> "action_items"
+                    else -> "key_points"
+                }
                 return Match(1f, mapOf("op" to operation, "text" to match.groupValues[2].trim()))
             }
         }
@@ -53,6 +55,7 @@ internal class WriteAssistSkill(
 
     override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match): AssistantResponse {
         val operation = match.slots.getValue("op")
+        if (operation == "action_items") return actionItems(match.slots.getValue("text"))
         if (operation == "summary" || operation == "key_points") {
             return analyzeText(match.slots.getValue("text"), keyPoints = operation == "key_points")
         }
@@ -62,6 +65,23 @@ internal class WriteAssistSkill(
             "draft" -> draft(match.slots.getValue("text"))
             else -> cleanup(ctx, utterance)
         }
+    }
+
+    // Extract complete source sentences for review. No scheduling, handoff or model calls.
+    private fun actionItems(text: String): AssistantResponse {
+        if (text.isBlank()) return AssistantResponse("What text should I check for tasks?")
+        if (text.length > MAX_ANALYSIS_CHARS) return AssistantResponse("Use up to $MAX_ANALYSIS_CHARS characters at a time.")
+        val tasks = text.split(taskBoundary).map { it.trim().trimStart('-', '*', ' ') }
+            .filter { taskCue.containsMatchIn(it) && !veto.containsMatchIn(it) }
+            .distinct()
+        if (tasks.isEmpty()) return AssistantResponse("I didn't find a clear task. Try starting a line with TODO.")
+        val count = tasks.size
+        val label = if (count == 1) "one possible task" else "$count possible tasks"
+        return AssistantResponse(
+            spoken = "I found $label. Review the list on screen. Nothing was scheduled or sent.",
+            display = "Possible tasks for review",
+            keyPoints = tasks,
+        )
     }
 
     private suspend fun analyzeText(text: String, keyPoints: Boolean): AssistantResponse {
@@ -144,8 +164,16 @@ internal class WriteAssistSkill(
         // Leave room for the command prefix in the 400-character chat composer.
         const val MAX_ANALYSIS_CHARS = 375
 
+        val taskBoundary = Regex("""[\r\n]+|(?<=[.!?])\s+""")
+        const val ACTION_VERBS = "send|call|email|book|buy|review|check|finish|submit|schedule|update|prepare|pay|follow up"
+        val taskCue = Regex(
+            """^(?:todo|to-do|action item|(?:please )?(?:$ACTION_VERBS))\b|\b(?:needs? to|must|has to|have to|will (?:$ACTION_VERBS))\b""",
+            RegexOption.IGNORE_CASE,
+        )
+        val veto = Regex("""\b(?:not|never|no|cancel(?:led|ed)?|won['\u2019]t|don['\u2019]t|doesn['\u2019]t|already|done|completed)\b""", RegexOption.IGNORE_CASE)
+
         val textAnalysis = Regex(
-            """^(summarize this text|extract key points)(?:\s*:\s*|\s+|$)(.*)$""",
+            """^(summarize this text|extract key points|extract action items)(?:\s*:\s*|\s+|$)(.*)$""",
             setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL),
         )
 

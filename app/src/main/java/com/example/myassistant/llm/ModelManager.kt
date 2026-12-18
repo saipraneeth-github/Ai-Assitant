@@ -7,6 +7,8 @@ import com.example.myassistant.core.LlmException
 import java.io.File
 import java.security.MessageDigest
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -137,13 +139,27 @@ class ModelManager(
         return file.isFile && file.canRead() && file.length() > 0
     }
 
-    /** SHA-256 when published; otherwise "exists and size > 0". Returns false for a missing file. */
-    suspend fun verify(info: ModelInfo): Boolean {
+    internal enum class Integrity { MISSING, UNREADABLE, NO_REFERENCE, CHANGED, MATCH, DIFFERENT }
+
+    /** Explicit diagnostic only. Never hash a multi-gigabyte bundle on startup or per turn. */
+    internal suspend fun integrity(info: ModelInfo): Integrity = withContext(Dispatchers.IO) {
         val file = modelFile(info)
-        if (!file.isFile || !file.canRead() || file.length() <= 0) return false
-        val expected = info.sha256 ?: return true
-        val actual = withContext(Dispatchers.IO) { sha256Hex(file) } ?: return false
-        return actual.equals(expected, ignoreCase = true)
+        val size = file.length()
+        if (!file.isFile || size <= 0) return@withContext Integrity.MISSING
+        if (!file.canRead()) return@withContext Integrity.UNREADABLE
+        val expected = info.sha256 ?: return@withContext Integrity.NO_REFERENCE
+        val modified = file.lastModified()
+        val actual = sha256Hex(file) ?: return@withContext Integrity.UNREADABLE
+        when {
+            file != modelFile(info) || file.length() != size || modified != file.lastModified() -> Integrity.CHANGED
+            actual.equals(expected, ignoreCase = true) -> Integrity.MATCH
+            else -> Integrity.DIFFERENT
+        }
+    }
+
+    suspend fun verify(info: ModelInfo): Boolean = when (integrity(info)) {
+        Integrity.MATCH, Integrity.NO_REFERENCE -> true
+        else -> false
     }
 
     /**
@@ -280,17 +296,20 @@ class ModelManager(
         }
     }
 
-    private fun sha256Hex(file: File): String? = try {
+    private suspend fun sha256Hex(file: File): String? = try {
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { input ->
             val buffer = ByteArray(64 * 1024)
             while (true) {
+                currentCoroutineContext().ensureActive()
                 val read = input.read(buffer)
                 if (read < 0) break
                 digest.update(buffer, 0, read)
             }
         }
         digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xff) }
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: Exception) {
         null
     }

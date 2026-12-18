@@ -27,9 +27,11 @@ class ModelCatalogTest {
     }
 
     @Test
-    fun no_published_checksums_yet() {
-        // Gate L (T-050b) may add SHA-256 values; until then verify() uses exists && size > 0.
-        assertNull(ModelCatalog.E2B.sha256)
+    fun e2b_checksum_matches_the_gate_l_reference_release() {
+        assertEquals(
+            "181938105e0eefd105961417e8da75903eacda102c4fce9ce90f50b97139a63c",
+            ModelCatalog.E2B.sha256,
+        )
         assertNull(ModelCatalog.GEMMA3_1B.sha256)
     }
 }

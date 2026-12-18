@@ -37,35 +37,43 @@ class IrRemoteStore(private val rootDir: File) {
         }
     }
 
-    suspend fun save(profile: IrRemoteProfile): IrRemoteProfile = withContext(Dispatchers.IO) {
+    suspend fun save(profile: IrRemoteProfile): IrRemoteProfile = write(profile, createOnly = false)
+
+    private suspend fun write(profile: IrRemoteProfile, createOnly: Boolean): IrRemoteProfile = withContext(Dispatchers.IO) {
         require(profile.signals.isNotEmpty()) { "Cannot save an empty IR remote." }
         val safeId = sanitizeId(profile.id.ifBlank { profile.name })
-        val serialized = FlipperIrFormat.serialize(profile.name, profile.signals)
-        val content = buildString {
+        val header = buildString {
             // Place category and brand in the header block so metadata is preserved regardless of signal count.
             appendLine("# Category: ${profile.category.replace(Regex("[\r\n]+"), " ").trim()}")
             appendLine("# Brand: ${profile.brand.replace(Regex("[\r\n]+"), " ").trim()}")
-            append(serialized)
         }
         mutex.withLock {
             rootDir.mkdirs()
-            val target = File(rootDir, "$safeId.ir").toPath()
-            val temp = File(rootDir, "$safeId.ir.tmp").toPath()
+            var id = safeId
+            var index = 2
+            while (createOnly && File(rootDir, "$id.ir").exists()) {
+                val suffix = "_${index++}"
+                id = safeId.take(48 - suffix.length).trimEnd('_') + suffix
+            }
+            val displayName = if (id == safeId) profile.name else "${profile.name} (${index - 1})"
+            val content = header + FlipperIrFormat.serialize(displayName, profile.signals)
+            val target = File(rootDir, "$id.ir").toPath()
+            val temp = File(rootDir, "$id.ir.tmp").toPath()
             try {
                 Files.write(temp, content.toByteArray(Charsets.UTF_8))
                 LocalFileCrypto.atomicMoveWithFallback(temp, target)
             } finally {
                 Files.deleteIfExists(temp)
             }
+            profile.copy(id = id, name = displayName)
         }
-        profile.copy(id = safeId)
     }
 
     suspend fun importFlipperIr(name: String, category: String, irText: String): IrRemoteProfile? {
-        val signals = FlipperIrFormat.parse(irText)
+        val signals = withContext(Dispatchers.Default) { FlipperIrFormat.parse(irText) }
         if (signals.isEmpty()) return null
         val cleanName = name.trim().ifEmpty { "Imported Remote" }.take(60)
-        return save(
+        return write(
             IrRemoteProfile(
                 id = sanitizeId(cleanName),
                 name = cleanName,
@@ -73,6 +81,7 @@ class IrRemoteStore(private val rootDir: File) {
                 brand = "Flipper Import",
                 signals = signals,
             ),
+            createOnly = true,
         )
     }
 

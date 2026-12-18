@@ -1,7 +1,7 @@
 package com.example.myassistant.skills
 
 import android.app.KeyguardManager
-import android.app.Notification
+import com.example.myassistant.service.NotificationAccessService.Companion.readableBy
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
@@ -20,12 +20,14 @@ internal data class NotificationAppMetadata(val packageName: String, val label: 
 internal class NotificationSkill(
     private val locked: (SkillContext) -> Boolean = { ctx -> isLocked(ctx.appContext) },
     private val hasAccess: (SkillContext) -> Boolean = { ctx -> NotificationAccessService.isGranted(ctx.appContext) },
+    private val mailCount: (SkillContext) -> Int? = { NotificationAccessService.activeMailCount(it.appContext) },
     private val snapshot: (SkillContext) -> List<NotificationAppMetadata>? = { ctx -> appMetadata(ctx.appContext) },
 ) : Skill {
     override val id = "notifications"
 
     override fun match(utterance: Utterance): Match? {
         val request = utterance.text.removePrefix("can you ").removePrefix("could you ").removePrefix("please ")
+        if (email.matches(request)) return Match(1f, mapOf("action" to "email"))
         val match = command.matchEntire(request) ?: return null
         return Match(1f, mapOf("action" to match.groupValues[1], "app" to
             match.groupValues[3].ifBlank { match.groupValues[2] }.trim()))
@@ -44,6 +46,15 @@ internal class NotificationSkill(
                 pending = Confirm(onYes = {
                     if (mustUnlock(ctx)) unlockResponse() else openSettings(ctx.appContext)
                 }),
+            )
+        }
+        if (match.slots["action"] == "email") {
+            val count = try { mailCount(ctx) } catch (_: RuntimeException) { null }
+            if (mustUnlock(ctx)) return unlockResponse()
+            if (count == null) return AssistantResponse("Email alerts unavailable. Check notification access and try again.")
+            return AssistantResponse(
+                spoken = mailLabel(count) + ".",
+                display = mailLabel(count) + ". Only alerts marked as email by Android apps are counted. Inbox unread totals may differ.",
             )
         }
         val metadata = try {
@@ -108,10 +119,13 @@ internal class NotificationSkill(
     }
 
     companion object {
+        private val email = Regex("""(?:(?:check|show|count)(?: me)?|do i have|are there|how many) (?:(?:my|any|new|active) )*(?:emails?|e-mails?|mail)(?: alerts?| notifications?)?(?: do i have)?""")
+        internal fun mailLabel(count: Int) = "$count active email " + if (count == 1) "alert" else "alerts"
+
         private const val MAX_APPS = 5
         private val command = Regex("""^(read|show|check)\s+(?:me\s+)?(?:(?:my|active|recent|latest)\s+)*(?:(.+?)\s+)?notifications?(?:\s+from\s+(.+))?$""")
 
-        private fun isLocked(context: Context): Boolean {
+        internal fun isLocked(context: Context): Boolean {
             val keyguard = context.getSystemService(KeyguardManager::class.java) ?: return true
             return keyguard.isDeviceLocked || keyguard.isKeyguardLocked
         }
@@ -120,8 +134,7 @@ internal class NotificationSkill(
             val manager = context.packageManager
             val labels = mutableMapOf<String, String>()
             return NotificationAccessService.snapshot()?.asSequence()
-                ?.filter { it.packageName != context.packageName && it.notification.visibility != Notification.VISIBILITY_SECRET }
-                ?.filter { it.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 }
+                ?.filter { it.readableBy(context.packageName) }
                 ?.sortedByDescending { it.postTime }
                 ?.map { entry ->
                     val packageName = entry.packageName

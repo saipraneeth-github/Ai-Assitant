@@ -16,6 +16,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WriteAssistSkillTest {
+    @Test fun action_items_are_verbatim_review_only_and_work_without_a_model() = runTest {
+        val recorder = RecordingSkill("note")
+        val assist = skill("unused", recorder, modelAvailable = false)
+        val router = SkillRouter(listOf(assist, recorder))
+        val raw = "Extract action items: We met today. It will be sunny. Riya must send 2 files by Friday. Do not call Sam.\nTODO: review v1.2"
+        val response = router.handle(stubContext, Utterance(raw))
+        assertEquals(listOf("Riya must send 2 files by Friday.", "TODO: review v1.2"), response.keyPoints)
+        assertNull(response.pending)
+        assertTrue(recorder.calls.isEmpty())
+        assertTrue(router.handle(stubContext, Utterance("Extract action items: Never play music")).keyPoints.isEmpty())
+        assertTrue(router.handle(stubContext, Utterance("Extract action items:")).spoken.contains("What text"))
+        assertTrue(router.handle(stubContext, Utterance("Extract action items: " + "a".repeat(376))).spoken.contains("375"))
+    }
+
     @Test fun draft_and_rewrite_pass_raw_payloads_and_never_send() = runTest {
         val input = "Deploy v1.2.RC to Test.User@Example.invalid,  Ref AbC-X!\nLine TWO."
         var seen = ""

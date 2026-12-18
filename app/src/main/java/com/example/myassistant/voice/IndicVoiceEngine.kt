@@ -25,7 +25,10 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 /** Plays voice packs staged under the application's private files/voices directory. */
-internal class IndicVoiceEngine(private val directory: File) {
+internal class IndicVoiceEngine(
+    private val directory: File,
+    private val audioSink: (suspend (ShortArray, Int) -> Boolean)? = null,
+) {
     private val mutex = Mutex()
 
     fun isInstalled(language: String): Boolean {
@@ -54,7 +57,9 @@ internal class IndicVoiceEngine(private val directory: File) {
                                 val model = IndicVoiceSynthesis(config, environment, encoder, decoder, vocoder, rate)
                                 for (tokens in chunks) {
                                     currentCoroutineContext().ensureActive()
-                                    if (!play(model.synthesize(tokens), model.sampleRate)) return@withLock false
+                                    val samples = model.synthesize(tokens)
+                                    val rendered = audioSink?.invoke(samples, model.sampleRate) ?: play(samples, model.sampleRate)
+                                    if (!rendered) return@withLock false
                                     if (chunks.size > 1) delay(120)
                                 }
                             }

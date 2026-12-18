@@ -41,7 +41,7 @@ class ProgrammableSearch(
             val request = Request.Builder().url(url).build()
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@withContext emptyList()
-                ProgrammableSearchParser.parse(response.body.string())
+                ProgrammableSearchParser.parse(response.providerText())
             }
         } catch (e: CancellationException) {
             throw e

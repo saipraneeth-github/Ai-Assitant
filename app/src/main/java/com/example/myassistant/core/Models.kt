@@ -38,6 +38,7 @@ data class AssistantResponse(
     val panel: ResponsePanel? = null,
     /** Only attached to this live response after a successful action-log insert. Never persisted in chat. */
     val undoActionId: Long? = null,
+    val sessionOnly: Boolean = false,
 )
 
 interface PendingAction {

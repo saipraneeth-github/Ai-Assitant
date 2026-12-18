@@ -9,6 +9,7 @@ import com.example.myassistant.core.Utterance
 import com.example.myassistant.ir.IrDatabase
 import com.example.myassistant.ir.IrEncoders
 import com.example.myassistant.ir.IrHardware
+import com.example.myassistant.ir.IrMacro
 import com.example.myassistant.ir.IrMacroStore
 import com.example.myassistant.ir.IrRemoteProfile
 import com.example.myassistant.ir.IrRemoteStore
@@ -99,16 +100,36 @@ internal class IrSkill(
 
     private suspend fun runMacro(name: String): AssistantResponse {
         val macros = macroStore ?: return AssistantResponse("IR macros aren't configured on this device.", origin = AnswerOrigin.LOCAL)
-        val macro = macros.findMatching(name)
+        val macro = try {
+            macros.findMatching(name)
+        } catch (_: java.io.IOException) {
+            return AssistantResponse("I couldn't read your saved IR macros. No signal was sent.")
+        }
             ?: return AssistantResponse("I couldn't identify one IR macro. Say its full name.", origin = AnswerOrigin.LOCAL)
+        return executeMacro(macro)
+    }
+
+    /** Voice and the remote pad must choose the same single target for a saved step. */
+    internal suspend fun executeMacro(macro: IrMacro): AssistantResponse {
         if (!hardware.isSupported) {
             return AssistantResponse("This phone does not have a hardware IR blaster.", origin = AnswerOrigin.LOCAL)
         }
         val notes = mutableListOf<String>()
+        val profiles = store.list()
         var sent = 0
         for ((idx, step) in macro.steps.withIndex()) {
-            val res = transmitCommand(step.buttonName, step.profileQuery) { sent++ }
-            notes += res.display
+            val target = resolveUniqueProfile(step.profileQuery, profiles)
+            val power = powerAction(step.buttonName)
+            val signal = when {
+                target == null || step.buttonName.isBlank() -> null
+                power != null -> resolvePowerSignal(target, power)
+                else -> resolveSignal(target, step.buttonName)
+            }
+            notes += if (target == null || signal == null) {
+                "Step ${idx + 1} skipped. Choose one remote and an exact button."
+            } else {
+                transmit(target, signal) { sent++ }.display
+            }
             if (idx < macro.steps.lastIndex) {
                 delay(step.delayAfterMs.coerceIn(150L, 2_000L))
             }
@@ -131,7 +152,7 @@ internal class IrSkill(
         val saved = store.list()
         val power = powerAction(buttonQuery)
         if (power != null) {
-            val target = resolvePowerProfile(targetQuery, saved) ?: return AssistantResponse(
+            val target = resolveUniqueProfile(targetQuery, saved) ?: return AssistantResponse(
                 "I couldn't identify one IR remote for $targetQuery. Name a specific saved remote or open IR Remote to set one up.",
             )
             val signal = resolvePowerSignal(target, power) ?: return AssistantResponse(
@@ -141,52 +162,9 @@ internal class IrSkill(
             return transmit(target, signal, onSent)
         }
 
-        val matched = resolveProfile(targetQuery, saved)
-        val hasSavedInCategory = saved.any { it.category.equals(normalizeCategory(targetQuery), ignoreCase = true) }
-        val genericTarget = isGenericCategoryQuery(targetQuery) && !hasSavedInCategory
-
-        if (genericTarget) {
-            val category = normalizeCategory(targetQuery)
-            val candidates = IrDatabase.builtInProfiles
-                .filter { it.category.equals(category, ignoreCase = true) }
-                .mapNotNull { profile -> resolveSignal(profile, buttonQuery)?.let { profile to it } }
-            if (candidates.isNotEmpty()) {
-                var sentCount = 0
-                var lastFreq = 38_000
-                var lastErr: Throwable? = null
-                val firedBrands = mutableListOf<String>()
-                for ((idx, pair) in candidates.withIndex()) {
-                    val (profile, sig) = pair
-                    hardware.transmit(sig).fold(
-                        onSuccess = { wave ->
-                            sentCount++
-                            lastFreq = wave.frequencyHz
-                            firedBrands += profile.brand
-                        },
-                        onFailure = { err -> lastErr = err },
-                    )
-                    if (idx < candidates.lastIndex) delay(90)
-                }
-                if (sentCount > 0) {
-                    onSent()
-                    val actionName = candidates.first().second.name
-                    val brandSummary = firedBrands.distinct().joinToString(", ")
-                    return AssistantResponse(
-                        spoken = "Sent $actionName across $sentCount $category brands.",
-                        display = "Auto Universal IR · $actionName across $sentCount $category profiles ($brandSummary, ${lastFreq / 1000} kHz). Save an exact remote in IR Lab for 1-pulse control.",
-                        origin = AnswerOrigin.LOCAL,
-                    )
-                }
-                return AssistantResponse(
-                    "IR transmit failed: ${lastErr?.message ?: "hardware error"}.",
-                    origin = AnswerOrigin.LOCAL,
-                )
-            }
-        }
-
-        val profile = matched
+        val profile = resolveUniqueProfile(targetQuery, saved)
             ?: return AssistantResponse(
-                "I couldn't find an IR profile for $targetQuery. Open IR Remote to auto-sweep or import a Flipper .ir file.",
+                "I couldn't identify one IR remote for $targetQuery. Name a specific remote or open IR Lab.",
                 origin = AnswerOrigin.LOCAL,
             )
         val signal = resolveSignal(profile, buttonQuery)
@@ -224,7 +202,7 @@ internal class IrSkill(
         else -> null
     }
 
-    private fun resolvePowerProfile(query: String, saved: List<IrRemoteProfile>): IrRemoteProfile? {
+    private fun resolveUniqueProfile(query: String, saved: List<IrRemoteProfile>): IrRemoteProfile? {
         val target = normalizeTarget(query)
         val builtIn = IrDatabase.builtInProfiles
         val exactSaved = saved.filter { normalizeTarget(it.name) == target }
@@ -264,22 +242,14 @@ internal class IrSkill(
         return n in setOf("tv", "ac", "fan", "audio", "soundbar", "projector", "stb")
     }
 
-    private fun resolveProfile(targetQuery: String, saved: List<IrRemoteProfile>): IrRemoteProfile? {
-        val needle = normalizeTarget(targetQuery)
-        val combined = saved + IrDatabase.builtInProfiles
-        return combined.firstOrNull { it.name.isNotBlank() && needle == it.name.lowercase() }
-            ?: combined.firstOrNull { it.name.isNotBlank() && needle.contains(it.name.lowercase()) }
-            ?: combined.firstOrNull { it.brand.isNotBlank() && needle.contains(it.brand.lowercase()) }
-            ?: combined.firstOrNull { it.category.equals(normalizeCategory(needle), ignoreCase = true) }
-    }
 
     private fun resolveSignal(profile: IrRemoteProfile, buttonQuery: String): IrSignal? {
         val b = buttonQuery.lowercase().trim()
         val aliases = when (b) {
-            "vol+", "volume up", "louder" -> listOf("vol+", "volume up")
-            "vol-", "volume down", "quieter" -> listOf("vol-", "volume down")
-            "ch+", "channel up", "next channel" -> listOf("ch+", "channel up")
-            "ch-", "channel down", "previous channel" -> listOf("ch-", "channel down")
+            "vol+", "volume up", "louder" -> listOf("vol+", "volume up", "vol_up", "vol up")
+            "vol-", "volume down", "quieter" -> listOf("vol-", "volume down", "vol_dn", "vol_down", "vol down")
+            "ch+", "channel up", "next channel" -> listOf("ch+", "channel up", "ch_next", "ch_up")
+            "ch-", "channel down", "previous channel" -> listOf("ch-", "channel down", "ch_prev", "ch_dn")
             "speed+", "speed up", "faster" -> listOf("speed+", "boost")
             "speed-", "speed down", "slower" -> listOf("speed-", "sleep")
             "temp+", "warmer", "temperature up" -> listOf("temp+")
@@ -287,9 +257,11 @@ internal class IrSkill(
             "input", "source", "hdmi" -> listOf("input", "source")
             else -> listOf(b)
         }
-        return aliases.firstNotNullOfOrNull { alias ->
-            profile.signals.firstOrNull { it.name.equals(alias, ignoreCase = true) }
-        } ?: profile.signals.firstOrNull { it.name.contains(b, ignoreCase = true) }
+        val exact = profile.signals.filter { it.name.equals(b, ignoreCase = true) }
+        if (exact.isNotEmpty()) return exact.singleOrNull()
+        fun key(name: String) = name.lowercase().filter { it.isLetterOrDigit() || it == '+' || it == '-' }
+        val keys = (aliases + b).map(::key).filter(String::isNotEmpty)
+        return profile.signals.singleOrNull { key(it.name) in keys }
     }
 
     private fun normalizeTarget(raw: String): String = raw.lowercase()

@@ -37,6 +37,7 @@ internal class CalculatorSkill(
     )
 
     override fun match(utterance: Utterance): Match? {
+        IndianScale.answer(utterance.raw)?.let { return Match(1f, mapOf("scale" to it)) }
         val question = utterance.raw.lowercase().replace('’', '\'').trim()
             .trimEnd('?', '!', '=', '.').trim().replace(leadIn, "")
         val body = question.replace(calculationVerb, "").trim()
@@ -69,6 +70,7 @@ internal class CalculatorSkill(
     }
 
     override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match): AssistantResponse {
+        match.slots["scale"]?.let { return AssistantResponse(it) }
         if ("invalidGrouping" in match.slots) return unreadable()
         match.slots["expression"]?.let { return calculate(it) }
         val model = llm ?: return unreadable()

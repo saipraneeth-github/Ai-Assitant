@@ -7,6 +7,10 @@ The coverage checklist at the bottom maps every catalog entry to a license secti
 
 Repository development skills
 
+- Astra verification guidance from 51bodila (MIT).
+  https://github.com/51bodila/101-percent-of-astra-6.3
+  License in .agents/skills/astra-verify-done/LICENSE.
+
 - LiteRT-LM guidance from the Android skills repository (Apache-2.0).
   https://github.com/android/skills
   License in .agents/skills/litert-lm/LICENSE.
@@ -36,7 +40,8 @@ https://github.com/k2-fsa/sherpa-onnx/tree/v2.0.3
   Covers: core-ktx; lifecycle-runtime-ktx; lifecycle-viewmodel-compose; activity-compose;
   Compose (compose-bom, ui, material3, ui-tooling-preview; ui-tooling is debug-only);
   Room (room-runtime, room-ktx; room-compiler is build-time); datastore-preferences;
-  browser; work-runtime-ktx.
+  browser; Media3 Session 1.11.1 (androidx.media3:media3-session).
+  https://github.com/androidx/media
 - Kotlin standard library and kotlinx.coroutines (kotlinx-coroutines-android)
   Copyright JetBrains s.r.o. Licensed under Apache-2.0.
   https://github.com/JetBrains/kotlin , https://github.com/Kotlin/kotlinx.coroutines
@@ -158,7 +163,7 @@ okhttp ............................... Apache-2.0 (shipped)
 jsoup ................................ MIT (shipped)
 readability4j ........................ Apache-2.0 (shipped)
 androidx-browser ..................... Apache-2.0 (shipped)
-androidx-work-runtime ................ Apache-2.0 (shipped)
+androidx.media3:media3-session ....... Apache-2.0 (direct dependency in app/build.gradle.kts)
 junit ................................ EPL-1.0 (test-only)
 androidx-test-ext-junit .............. Apache-2.0 (test-only)
 androidx-test-runner ................. Apache-2.0 (test-only)

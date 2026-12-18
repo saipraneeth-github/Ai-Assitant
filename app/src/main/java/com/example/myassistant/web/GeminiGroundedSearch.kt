@@ -45,7 +45,7 @@ class GeminiGroundedSearch(
                 .build()
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@withContext null
-                val body = response.body?.string() ?: return@withContext null
+                val body = response.providerText()
                 GeminiResponseParser.parseResponse(body)
             }
         } catch (e: CancellationException) {
@@ -59,10 +59,12 @@ class GeminiGroundedSearch(
         const val MODEL = "gemini-2.5-flash"
         const val PROMPT_TEMPLATE = "Answer the question using current web results.\n" +
             "Reply in EXACTLY this format, no markdown, no extra text:\n" +
-            "SUMMARY: <2 to 3 plain sentences suitable to be read aloud>\n" +
+            "Give the direct answer first. Use natural sentences without ordinals or point labels. Do not repeat facts.\n" +
+            "For sports match the requested teams and format, keep different matches separate and verify dates before calling a score live.\n" +
+            "SUMMARY: <one short sentence answering the question>\n" +
             "KEY POINTS:\n" +
             "- <most important point first>\n" +
-            "- <up to 5 points, each under 20 words>\n" +
+            "- <2 or 3 distinct supporting facts under 20 words each, fewer if evidence is limited>\n" +
             "Question: {query}"
     }
 }

@@ -94,7 +94,7 @@ internal class CommandAudioCapture(private val context: Context) {
         const val SAMPLE_RATE = 16_000
         private const val FRAME_SAMPLES = SAMPLE_RATE / 50
         private const val PRE_ROLL_FRAMES = 18 // 360 ms pre-roll to avoid clipping soft onsets
-        private const val END_SILENCE_MS = 1_100
+        private const val END_SILENCE_MS = LocalVoiceChatPolicy.PAUSE_MS
         private const val MAX_DURATION_SECONDS = 12
     }
 }

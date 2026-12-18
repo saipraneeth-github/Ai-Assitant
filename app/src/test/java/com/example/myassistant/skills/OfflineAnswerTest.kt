@@ -36,6 +36,117 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class OfflineAnswerTest {
+    @Test fun internal_current_label_is_not_spoken_or_shown() = runTest {
+        val model = FakeLlmEngine(listOf("Current: It means moving the meeting earlier."))
+        val local = OfflineAnswer(model, lookup = { _, _ -> error("Unexpected lookup") })
+        val result = local.answer(stubContext, Utterance("What does prepone mean?"))
+        assertEquals("It means moving the meeting earlier.", result.spoken)
+        assertEquals(result.spoken, result.display)
+    }
+    @Test fun numbered_odi_requires_teams_and_never_guesses_from_model_history() = runTest {
+        val sent = mutableListOf<String>()
+        val model = FakeLlmEngine(listOf("Unrelated team"))
+        val local = OfflineAnswer(model, lookup = { _, q -> sent += q.raw; AssistantResponse("Result") })
+        suspend fun ask(raw: String): AssistantResponse {
+            val q = Utterance(raw)
+            local.beginTurn(q, false)
+            return local.answer(stubContext, q)
+        }
+        local.recordTurn("Cricket", "India vs New Zealand")
+        assertTrue(ask("Who won the second ODI?").spoken.contains("two teams"))
+        assertTrue(ask("1 second audio versus 3 lanca").spoken.contains("both teams"))
+        assertTrue(sent.isEmpty())
+        ask("What is the score between India vs Sri Lanka?")
+        assertEquals(1, sent.size)
+        local.recordSubmittedWebQuery(sent.single())
+        val award = ask("Who won the Man of the Match in second ODI?")
+        assertTrue(award.display.contains("India vs Sri Lanka"))
+        assertFalse(award.display.contains("New Zealand"))
+        checkNotNull(award.pending).onReply(Utterance("yes"))
+        assertTrue(sent.last().contains("Man of the Match"))
+        local.recordSubmittedWebQuery("Who won India vs Sri Lanka second ODI on 16 December 2026")
+        val dated = ask("Who was Player of the Match?")
+        assertTrue(dated.display, dated.display.contains("second ODI"))
+        assertTrue(dated.display, dated.display.contains("16 December 2026"))
+        val correction = ask("I asked you about the India versus Sri Lanka series.")
+        assertTrue(correction.display.contains("India vs Sri Lanka cricket series"))
+        assertFalse(model.isLoaded)
+    }
+
+    @Test fun match_updates_use_the_web_and_only_a_submitted_match_can_anchor_a_score() = runTest {
+        val model = FakeLlmEngine(listOf("Stale match fixture"))
+        val query = "India vs srilanka match updates"
+        val sent = mutableListOf<String>()
+        val local = OfflineAnswer(model, lookup = { _, q -> sent += q.raw; AssistantResponse("Fixture result") })
+        local.recordTurn("Explain cricket", "Private chat marker")
+        local.beginTurn(Utterance(query), false)
+        assertEquals("Fixture result", local.answer(stubContext, Utterance(query)).spoken)
+        assertEquals(listOf(query), sent)
+        local.recordSubmittedWebQuery(query)
+        val follow = Utterance("What's the score now?")
+        local.beginTurn(follow, false)
+        val offer = local.answer(stubContext, follow)
+        assertTrue(offer.display.contains(query))
+        assertFalse(offer.display.contains("Private chat marker"))
+        assertEquals(1, sent.size)
+        checkNotNull(offer.pending).onReply(Utterance("yes"))
+        assertEquals(2, sent.size)
+        assertTrue(sent.last().startsWith(query))
+        assertFalse(model.isLoaded)
+    }
+
+    @Test fun spoken_format_correction_reuses_only_a_submitted_fixture_after_approval() = runTest {
+        val sent = mutableListOf<String>()
+        val local = OfflineAnswer(FakeLlmEngine(listOf("Unused")), lookup = { _, q -> sent += q.raw; AssistantResponse("Web") })
+        local.recordSubmittedWebQuery("India vs Sri Lanka T20 score")
+        val turn = Utterance("I meant ODA")
+        local.beginTurn(turn, false)
+        val offer = local.answer(stubContext, turn)
+        assertTrue(offer.display.contains("ODI"))
+        assertFalse(offer.display.contains("T20"))
+        assertTrue(sent.isEmpty())
+        checkNotNull(offer.pending).onReply(Utterance("yes"))
+        assertTrue(sent.single().contains("India vs Sri Lanka"))
+    }
+
+    @Test fun sports_requests_do_not_require_a_date_and_generic_comparisons_stay_local() {
+        for (q in listOf("ODI updates", "ODI score", "India vs srilanka match updates", "India v/s Sri Lanka scorecard",
+            "India versus Sri Lanka live", "score of India vs Sri Lanka", "IPL match status", "cricket updates")) {
+            assertEquals(q, KnowledgeNeed.LIVE, KnowledgeNeed.detect(Utterance(q).text, hasHistory = true))
+            assertTrue(LocalIntentFallback.shouldSkipToolClassification(Utterance(q).text, hasKeywordMatch = true))
+        }
+        for (q in listOf("Explain the rules of cricket", "Who won the 2011 cricket World Cup?",
+            "Compare India vs Sri Lanka geography", "Write a poem about match updates")) {
+            assertEquals(q, KnowledgeNeed.LOCAL, KnowledgeNeed.detect(Utterance(q).text, hasHistory = true))
+        }
+    }
+
+    @Test fun fresh_public_questions_bypass_local_generation_even_after_a_chat_turn() = runTest {
+        val model = FakeLlmEngine(listOf("Stale answer"))
+        val sent = mutableListOf<String>()
+        val local = OfflineAnswer(model, lookup = { _, q -> sent += q.raw; AssistantResponse("Web") })
+        local.recordTurn("Note a private marker", "Sensitive fixture")
+        val prompts = listOf("Show the latest Android security news", "What is the latest version of this app?",
+            "What are the IPL standings this week?", "Who won the match yesterday?",
+            "What is the latest on India's space program?", "Check the news", "Look up Android releases")
+        for (text in prompts) {
+            assertEquals(text, "Web", local.answer(stubContext, Utterance(text)).spoken)
+        }
+        assertEquals(prompts, sent)
+        assertFalse(model.isLoaded)
+    }
+
+    @Test fun live_data_never_comes_from_a_stale_model_or_a_private_query() = runTest {
+        val model = FakeLlmEngine(listOf("Stale answer"))
+        val local = OfflineAnswer(model, lookup = { _, _ -> error("Private lookup") })
+        for (u in listOf(Utterance("Latest news from my messages"), Utterance("Latest updates for account number 123456789"),
+            Utterance("Latest cricket news", InputOrigin.EXTERNAL_CONTENT))) {
+            assertTrue(local.answer(stubContext, u).spoken.contains("won't send"))
+        }
+        val off = OfflineAnswer(model, lookupsEnabled = { false }, lookup = { _, _ -> error("Disabled lookup") })
+        assertTrue(off.answer(stubContext, Utterance("Show the latest cricket scores")).spoken.contains("turned off"))
+        assertFalse(model.isLoaded)
+    }
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test fun typed_and_spoken_trade_questions_require_one_current_confirmation() = runTest {
         val question = "Check the recent trade deal between India and the US"
@@ -279,6 +390,13 @@ class OfflineAnswerTest {
         assertEquals("Conversation context cleared.", ask("Clear conversation context").spoken)
         ask("Imagine a short story.")
         assertEquals(9, prompts.size)
+        assertEquals("Conversation context cleared.", ask("New topic").spoken)
+        assertFalse(local.hasContext())
+        local.hydrateContext(listOf(
+            "Explain Saturn" to "Gas giant",
+            "New topic!" to "Conversation context cleared.",
+        ))
+        assertFalse(local.hasContext())
         assertEquals(0, prompts.last().getJSONArray("recent").length())
     }
 

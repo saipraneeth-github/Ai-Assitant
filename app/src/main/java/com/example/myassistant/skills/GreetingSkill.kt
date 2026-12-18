@@ -15,6 +15,7 @@ import kotlinx.coroutines.CancellationException
 internal class GreetingSkill(
     private val userDisplayName: suspend () -> String = { "" },
     private val assistantName: suspend () -> String = { "MyAssistant" },
+    private val enabled: suspend (String) -> Boolean = { true },
 ) : Skill {
     override val id = "greeting"
 
@@ -22,11 +23,17 @@ internal class GreetingSkill(
         val clean = utterance.text
             .replace(Regex("""[.,!?]+$"""), "")
             .trim()
+        if (helpRegex.matches(clean)) return Match(1f, mapOf("op" to "help"))
         if (!greetingRegex.matches(clean)) return null
         return Match(1.0f, mapOf("raw" to clean))
     }
 
     override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match): AssistantResponse {
+        if (match.slots["op"] == "help") {
+            val tools = examples.filterKeys { enabled(it) }.values.toList()
+            return if (tools.isEmpty()) AssistantResponse("Check Settings to enable offline tools.")
+            else AssistantResponse("Offline, you can say: ${tools.joinToString(". ")}.", keyPoints = tools)
+        }
         val raw = match.slots["raw"].orEmpty()
         val userName = try { userDisplayName().trim() } catch (e: CancellationException) { throw e } catch (_: Exception) { "" }
         val botName = try { assistantName().trim() } catch (e: CancellationException) { throw e } catch (_: Exception) { "" }.ifEmpty { "MyAssistant" }
@@ -55,6 +62,13 @@ internal class GreetingSkill(
     }
 
     private companion object {
+        val helpRegex = Regex("""(?:help|what can you do(?: for me)?|how can you help(?: me)?|what are your capabilities)""")
+        val examples = mapOf(
+            "timer" to "Set a timer for five minutes",
+            "note" to "Note buy milk",
+            "list" to "Read my shopping list",
+            "reminder" to "Remind me tomorrow at nine to call Sam",
+        )
         val greetingRegex = Regex(
             """^(?:hi|hello|hellow|hey|heyy|yo|good morning|good afternoon|good evening)(?:\s+(?:there|jarvis|jarivs|myassistant|my assistant|assistant|echo|buddy|bro|friend))?(?:\s+how are you(?:\s+doing)?)?$""",
         )

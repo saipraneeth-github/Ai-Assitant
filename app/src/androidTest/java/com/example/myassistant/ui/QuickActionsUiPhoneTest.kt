@@ -19,6 +19,41 @@ import org.junit.runner.RunWith
 class QuickActionsUiPhoneTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
 
+    @Test fun topLevelBackReturnsHomeAndDeviceListsEmitter() {
+        val context = instrumentation.targetContext
+        val activity = instrumentation.startActivitySync(
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        ) as MainActivity
+        try {
+            await("Talk")
+            repeat(2) {
+                click("Memory")
+                await("Chats")
+                instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+                await("Talk")
+                click("Tools")
+                await("IR Lab")
+                instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+                await("Talk")
+            }
+            click("Memory")
+            await("Chats")
+            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            await("Talk")
+            click("Tools")
+            click("Engine")
+            click("Device")
+            await("IR emitter")
+            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            await("IR Lab")
+            assertNull(findVisible("IR emitter"))
+            instrumentation.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            await("Talk")
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+        }
+    }
+
     @Test fun settingsToggleHidesOnlyQuickActionsAndPersists() {
         val context = instrumentation.targetContext
         val settings = SettingsStore(context)

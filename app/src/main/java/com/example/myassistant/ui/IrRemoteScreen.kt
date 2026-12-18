@@ -72,6 +72,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.myassistant.ir.FlipperIrFormat
+import com.example.myassistant.ir.FlipperPreview
+import com.example.myassistant.ir.inspectFlipperCapture
 import com.example.myassistant.ir.IrDatabase
 import com.example.myassistant.ir.IrRemoteProfile
 import com.example.myassistant.ir.IrMacroStep
@@ -231,6 +233,8 @@ internal fun IrRemoteScreen(
                         },
                     )
                     IrLabTab.FLIPPER -> FlipperImportTab(
+                        hasEmitter = viewModel.irSupported,
+                        carrierRanges = viewModel.irCarrierRanges,
                         onImportAndSave = { name, cat, text ->
                             viewModel.importFlipperIr(name, cat, text) { saved ->
                                 selectedProfileId = saved.id
@@ -658,6 +662,8 @@ private fun AutoSweepTab(
 
 @Composable
 private fun FlipperImportTab(
+    hasEmitter: Boolean,
+    carrierRanges: List<IntRange>,
     onImportAndSave: (String, String, String) -> Unit,
     onTestSignal: (IrSignal) -> Unit,
     onNotify: (String) -> Unit,
@@ -666,10 +672,19 @@ private fun FlipperImportTab(
     val scope = rememberCoroutineScope()
     var remoteName by rememberSaveable { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf("TV") }
-    var irText by rememberSaveable { mutableStateOf("") }
+    // Large capture files must stay out of Android's saved-state bundle.
+    var irText by remember { mutableStateOf("") }
     var showEditor by rememberSaveable { mutableStateOf(false) }
     var importing by remember { mutableStateOf(false) }
-    val parsed = remember(irText) { FlipperIrFormat.parse(irText) }
+    var preview by remember(irText) { mutableStateOf<FlipperPreview?>(null) }
+    LaunchedEffect(irText) {
+        val source = irText
+        if (source.isNotBlank()) {
+            kotlinx.coroutines.delay(150)
+            preview = withContext(Dispatchers.Default) { inspectFlipperCapture(source) }
+        }
+    }
+    val parsed = preview?.signals.orEmpty()
     val openIrFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             scope.launch {
@@ -703,7 +718,7 @@ private fun FlipperImportTab(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        AssistantPageHeading("Import a remote", subtitle = "Load a Flipper .ir file or paste its signal data.")
+        AssistantPageHeading("Import a remote", subtitle = "Learn buttons with a Flipper Zero, then open its .ir file here. Android can send signals but cannot record them through the emitter.")
         PrototypeCard {
             Button(
                 onClick = { openIrFile.launch(arrayOf("text/*", "application/octet-stream", "*/*")) },
@@ -716,7 +731,10 @@ private fun FlipperImportTab(
             if (showEditor) {
                 OutlinedTextField(
                     value = irText,
-                    onValueChange = { irText = it.take(IR_IMPORT_LIMIT) },
+                    onValueChange = {
+                        if (it.length <= IR_IMPORT_LIMIT) irText = it
+                        else onNotify("Capture too large. Paste up to 256,000 characters.")
+                    },
                     label = { Text(".ir signal text") },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 130.dp, max = 260.dp),
                 )
@@ -725,10 +743,17 @@ private fun FlipperImportTab(
         if (irText.isNotBlank()) {
             PrototypeCard {
                 Text(
-                    if (parsed.isEmpty()) "No supported signals found" else "${parsed.size} supported signals",
+                    when {
+                        preview == null -> "Checking signals…"
+                        parsed.isEmpty() -> "No supported signals found"
+                        else -> "${parsed.size} supported signals"
+                    },
                     style = MaterialTheme.typography.titleMedium,
                 )
-                if (parsed.isNotEmpty()) {
+                val skipped = preview?.skipped ?: 0
+                if (skipped > 0) Text("$skipped invalid or unsupported buttons will be skipped.")
+                if (parsed.isNotEmpty() && !importing) {
+                    FlipperButtonPreview(parsed, hasEmitter, carrierRanges, onTestSignal)
                     OutlinedTextField(
                         value = remoteName,
                         onValueChange = { remoteName = it.take(50) },
@@ -743,7 +768,6 @@ private fun FlipperImportTab(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    TextButton(onClick = { onTestSignal(parsed.first()) }) { Text("Test ${parsed.first().name}") }
                     Button(
                         onClick = { onImportAndSave(remoteName, category, irText) },
                         enabled = remoteName.isNotBlank(),

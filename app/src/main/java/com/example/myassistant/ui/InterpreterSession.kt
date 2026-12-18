@@ -49,6 +49,8 @@ class InterpreterSession(
 
     private val _phase = MutableStateFlow(Phase.IDLE)
     val phase: StateFlow<Phase> = _phase
+    private val _translationProgress = MutableStateFlow("")
+    val translationProgress: StateFlow<String> = _translationProgress
     private val _turns = MutableStateFlow<List<Turn>>(emptyList())
     val turns: StateFlow<List<Turn>> = _turns
     // The log can contain multiple language pairs. Only the current result belongs on the panels.
@@ -168,7 +170,28 @@ class InterpreterSession(
         return startTurn(speaker)
     }
 
+    private var pausedDraft: Draft? = null
+
+    /** Do not spend the model deadline while Android suspends this activity. */
+    fun background() {
+        val current = _phase.value
+        if (current == Phase.IDLE) return
+        val interrupted = if (current == Phase.TRANSLATING) _draft.value else null
+        _autoTurn.value = false
+        stop()
+        pausedDraft = interrupted
+    }
+
+    fun foreground() {
+        val draft = pausedDraft ?: return
+        pausedDraft = null
+        if (draft !== _draft.value || !canStart(draft.speaker)) return
+        // Only resume local text generation, never the microphone or playback.
+        launchTurn(draft.speaker, draft.text, silent = true)
+    }
+
     fun stop() {
+        pausedDraft = null
         val previous = job
         job = null
         previous?.cancel()
@@ -181,6 +204,7 @@ class InterpreterSession(
     }
 
     fun clear() {
+        pausedDraft = null
         if (job?.isActive == true) stop()
         _draft.value = null
         _turns.value = emptyList()
@@ -198,7 +222,8 @@ class InterpreterSession(
         _message.value = null
     }
 
-    private fun launchTurn(speaker: InterpreterLanguage, typed: String?): Boolean {
+    private fun launchTurn(speaker: InterpreterLanguage, typed: String?, silent: Boolean = false): Boolean {
+        pausedDraft = null
         _draft.value = null
         _displayedTurn.value = null
         _message.value = null
@@ -206,11 +231,11 @@ class InterpreterSession(
         _voiceLevel.value = 0f
         _activeSpeaker.value = speaker
         _phase.value = if (typed == null) Phase.LISTENING else Phase.TRANSLATING
-        startOwned { runTurn(speaker, typed) }
+        startOwned { runTurn(speaker, typed, silent) }
         return true
     }
 
-    private suspend fun runTurn(initialSpeaker: InterpreterLanguage, initialTyped: String?) {
+    private suspend fun runTurn(initialSpeaker: InterpreterLanguage, initialTyped: String?, silent: Boolean) {
         val turnJob = coroutineContext[Job]
         var speaker = initialSpeaker
         var typed = initialTyped
@@ -254,9 +279,12 @@ class InterpreterSession(
                 // Private, editable source; never enter the log or Replay until translation succeeds.
                 _draft.value = Draft(speaker, source)
                 _partial.value = source
+                _translationProgress.value = ""
                 _phase.value = Phase.TRANSLATING
                 val target = _pair.value.other(speaker)
-                val translation = translator.translate(source, speaker, target)
+                val translation = translator.translate(source, speaker, target) { index, total ->
+                    _translationProgress.value = if (total > 1) "$index/$total" else ""
+                }
                 coroutineContext.ensureActive()
                 when (translation) {
                     is Translation.Ok -> {
@@ -265,6 +293,10 @@ class InterpreterSession(
                         _turns.value = _turns.value + turn
                         _partial.value = ""
                         _displayedTurn.value = turn
+                        if (silent) {
+                            _message.value = "Translation finished. Tap Replay to hear it."
+                            return
+                        }
                         _activeSpeaker.value = target
                         _phase.value = Phase.SPEAKING
                         if (!play(turn)) return
@@ -284,7 +316,8 @@ class InterpreterSession(
                         return
                     }
                     Translation.WrongLanguage -> {
-                        _message.value = "Couldn't verify the ${target.label} translation. Check both languages or try a shorter phrase."
+                        val part = _translationProgress.value.takeIf { it.isNotEmpty() }?.let { " (part $it)" }.orEmpty()
+                        _message.value = "Couldn't verify the ${target.label} translation$part. Your full text is here. Edit it or retry."
                         return
                     }
                     Translation.Empty -> {

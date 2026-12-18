@@ -5,6 +5,12 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ListParserTest {
+    @Test fun mixed_shopping_items_keep_quantities_and_quoted_names() {
+        assertEquals(listOf("1,000 g rice", "mac and cheese", "milk"),
+            ListParser.additions("shopping", "1,000 g rice, \"mac and cheese\", and milk"))
+        assertEquals("mac and cheese", p("remove \"mac and cheese\" from shopping list")?.item)
+        assertEquals(listOf("fix and test"), ListParser.additions("work", "fix and test"))
+    }
     private fun p(s: String) = ListParser.parse(s)
 
     @Test fun store_trip_reads_remaining_items() =

@@ -12,6 +12,7 @@ import com.google.ai.edge.litertlm.ExperimentalFlags
 import com.google.ai.edge.litertlm.LogSeverity
 import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.MessageCallback
+import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ThinkingConfig
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -42,6 +43,8 @@ class LiteRtLlmEngine(
     private val cleanupScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val memoryInfo: () -> android.app.ActivityManager.MemoryInfo? = { null },
     private val backendPreferences: BackendPreferences? = null,
+    private val thermalStatus: () -> Int = { 0 },
+    private val lowRamDevice: () -> Boolean = { false },
     private val gpuForeground: () -> Boolean = { true },
 ) : LlmEngine {
     @Volatile
@@ -61,7 +64,7 @@ class LiteRtLlmEngine(
 
     private val mutex = Mutex()
     private val drain = NativeDrain()
-    internal val isStopping: Boolean get() = drain.busy
+    internal val isStopping: Boolean get() = drain.busy || releaseGate.failed
 
     @Volatile
     private var engine: Engine? = null
@@ -92,7 +95,13 @@ class LiteRtLlmEngine(
             }
             try {
                 performance = performance.copy(decodeTokensPerSecond = null)
-                val conversation = loaded.createConversation(ConversationConfig(automaticToolCalling = false))
+                val style = kotlinx.coroutines.currentCoroutineContext()[AnswerStyle]
+                val conversation = loaded.createConversation(ConversationConfig(
+                    automaticToolCalling = false,
+                    samplerConfig = style?.let {
+                        SamplerConfig(topK = it.topK, topP = it.topP, temperature = it.temperature)
+                    },
+                ))
                 var cleanupDeferred = false
                 try {
                     emitAll(stream(conversation, prompt, maxTokens) { finished ->
@@ -133,20 +142,16 @@ class LiteRtLlmEngine(
 
     private suspend fun unloadCurrent(): Boolean =
         mutex.withLock {
-            if (!drain.awaitSafeRelease()) return@withLock false
+            if (releaseGate.failed || !drain.awaitSafeRelease()) return@withLock false
             // Serialize native teardown against any subsequent engine initialization across instances.
             nativeLifecycleLock.withLock release@{
-                val target = engine ?: return@release
-                try {
-                    target.close()
-                } catch (_: Exception) {
-                    // Android still owns process teardown if native release fails.
-                } finally {
-                    performance = TextPerformance(requested = performance.requested)
-                    engine = null
-                }
+                if (releaseGate.failed) return@release false
+                val target = engine ?: return@release true
+                if (!releaseGate.release { target.close() }) return@release false
+                performance = TextPerformance(requested = performance.requested)
+                engine = null
+                true
             }
-            true
         }
 
     private suspend fun loadIfNeeded(): Engine {
@@ -158,13 +163,19 @@ class LiteRtLlmEngine(
         if (!model.canRead()) {
             throw LlmException("MyAssistant can't read the model. Copy it to the app's private model directory.")
         }
+        val heat = try { thermalStatus() } catch (_: RuntimeException) { android.os.PowerManager.THERMAL_STATUS_MODERATE }
+        val limited = try { lowRamDevice() } catch (_: RuntimeException) { true }
         val budget = try {
-            memoryInfo()?.let { LoadBudget(it.availMem, it.threshold, it.lowMemory) }
+            memoryInfo()?.let { LoadBudget(it.availMem, it.threshold, it.lowMemory, heat, limited) }
         } catch (_: RuntimeException) {
             null // Unknown memory never opts Auto into GPU.
         }
+        if (budget == null && (heat >= android.os.PowerManager.THERMAL_STATUS_MODERATE || limited)) {
+            throw LlmException("Can't verify available memory. Let the phone cool and retry.")
+        }
         val modelBytes = model.length()
         return nativeLifecycleLock.withLock {
+            releaseGate.requireAvailable()
             engine?.let { return@withLock it }
             val startedNanos = System.nanoTime()
             try {
@@ -186,6 +197,7 @@ class LiteRtLlmEngine(
                     loadMs = (System.nanoTime() - startedNanos) / 1_000_000L,
                     headroomMiB = budget?.headroom?.div(1_048_576L),
                     note = when {
+                        budget?.compact == true -> "Heat or device limits. Using compact CPU context."
                         suppressed && !foreground -> "Background load used CPU. Release and reload in Preview to use GPU."
                         suppressed -> "GPU startup paused. Using CPU."
                         budget != null && budget.headroom < modelBytes ->
@@ -207,7 +219,7 @@ class LiteRtLlmEngine(
             } catch (_: OutOfMemoryError) {
                 throw LlmException("Not enough memory. Close other apps or choose a smaller model.")
             } catch (_: Exception) {
-                throw LlmException("I couldn't load the model. Check that the file matches the runtime.")
+                throw LlmException("I couldn't load the model. Check the file in Engine under Models, then try CPU.")
             }
         }
     }
@@ -310,10 +322,35 @@ class LiteRtLlmEngine(
         private const val MAX_PROMPT_LENGTH = 32_768
         /** Prevents native initialization and close from running at the same time across text & vision engines. */
         private val nativeLifecycleLock = Mutex()
+        internal val releaseGate = NativeReleaseGate()
         @OptIn(ExperimentalCoroutinesApi::class)
         private val worker = Dispatchers.IO.limitedParallelism(1)
 
         internal suspend fun <T> withNativeLifecycleLock(block: suspend () -> T): T =
-            nativeLifecycleLock.withLock { block() }
+            nativeLifecycleLock.withLock {
+                releaseGate.requireAvailable()
+                block()
+            }
+    }
+}
+
+/** Called under the process-wide native lifecycle mutex. Failed close requires process restart. */
+internal class NativeReleaseGate {
+    @Volatile var failed = false
+        private set
+
+    fun requireAvailable() {
+        if (failed) throw LlmException("The local model couldn't stop safely. Restart the app.")
+    }
+
+    fun release(close: () -> Unit): Boolean {
+        if (failed) return false
+        return try {
+            close()
+            true
+        } catch (_: Exception) {
+            failed = true
+            false
+        }
     }
 }

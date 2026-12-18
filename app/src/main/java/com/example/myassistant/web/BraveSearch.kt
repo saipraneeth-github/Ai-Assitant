@@ -42,7 +42,7 @@ class BraveSearch(
                 .build()
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@withContext emptyList()
-                BraveSearchParser.parse(response.body.string())
+                BraveSearchParser.parse(response.providerText())
             }
         } catch (e: CancellationException) {
             throw e

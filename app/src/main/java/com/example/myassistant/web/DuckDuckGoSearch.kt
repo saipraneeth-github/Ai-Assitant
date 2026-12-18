@@ -31,7 +31,7 @@ internal class DuckDuckGoSearch(private val client: OkHttpClient) : PrivateSearc
         runCatching {
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) return@withContext emptyList()
-                val html = response.body?.string().orEmpty()
+                val html = response.providerText()
                 parseResults(html)
             }
         }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())

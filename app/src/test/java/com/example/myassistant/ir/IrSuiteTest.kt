@@ -18,6 +18,115 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 
 class IrSuiteTest {
+    @Test fun ambiguous_category_never_broadcasts_a_button_or_macro() = runTest {
+        val sent = mutableListOf<IrSignal>()
+        val store = IrRemoteStore(temp.newFolder())
+        val signal = IrSignal("Mute", IrProtocol.NEC, 1, 2)
+        for (room in listOf("Office", "Hall")) {
+            store.save(IrRemoteProfile(room, "$room TV", "TV", "Test", listOf(signal)))
+        }
+        val skill = IrSkill(recordingIr(sent), store)
+        val u = Utterance("mute TV")
+        skill.run(stubContext, u, checkNotNull(skill.match(u)))
+        skill.executeMacro(IrMacro("", "test", listOf(IrMacroStep("TV", "Mute"), IrMacroStep("Office TV", "Mut"))))
+        assertTrue(sent.isEmpty())
+        skill.executeMacro(IrMacro("", "test", listOf(IrMacroStep("Office TV", "Mute"))))
+        assertEquals(listOf(signal), sent)
+    }
+
+    @Test fun full_or_damaged_macro_storage_never_loses_records() = runTest {
+        val dir = temp.newFolder()
+        val store = IrMacroStore(dir)
+        fun macro(i: Int) = IrMacro("", "Scene $i", listOf(IrMacroStep("Office TV", "Mute")))
+        repeat(32) { store.save(macro(it)) }
+        val before = store.list()
+        assertTrue(runCatching { store.save(macro(33)) }.exceptionOrNull() is IrMacroStore.Full)
+        assertEquals(before, store.list())
+        store.save(macro(0))
+        assertEquals(32, store.list().size)
+        val file = dir.resolve("macros.json")
+        file.writeText("[{")
+        assertTrue(runCatching { store.save(macro(1)) }.exceptionOrNull() is java.io.IOException)
+        assertEquals("[{", file.readText())
+    }
+    @Test fun imported_button_labels_work_with_voice_and_macro_aliases() = runTest {
+        val sent = mutableListOf<IrSignal>()
+        val store = IrRemoteStore(temp.newFolder())
+        val down = IrSignal("Vol_dn", IrProtocol.NEC, 1, 2)
+        val next = IrSignal("Ch_next", IrProtocol.NEC, 1, 3)
+        store.save(IrRemoteProfile("studio", "Studio TV", "TV", "Studio", listOf(down, next)))
+        val skill = IrSkill(recordingIr(sent), store)
+        SkillRouter(listOf(skill)).handle(stubContext, Utterance("Volume down on Studio TV"))
+        skill.executeMacro(IrMacro("demo", "Demo", listOf(IrMacroStep("Studio TV", "Next channel"))))
+        assertEquals(listOf(down, next), sent)
+    }
+
+    @Test fun macros_never_guess_a_device_or_reverse_a_volume_button() = runTest {
+        val sent = mutableListOf<IrSignal>()
+        val store = IrRemoteStore(temp.newFolder())
+        val up = IrSignal("Vol+", IrProtocol.NEC, 1, 2)
+        val down = IrSignal("Vol-", IrProtocol.NEC, 1, 3)
+        for (room in listOf("Desk", "Hall")) {
+            store.save(IrRemoteProfile(room, "$room TV", "TV", room, listOf(up, down)))
+        }
+        val skill = IrSkill(recordingIr(sent), store)
+        skill.executeMacro(IrMacro("demo", "Demo", listOf(
+            IrMacroStep("TV", "Vol+"), IrMacroStep("Missing TV", "Vol+"),
+            IrMacroStep("Hall TV", "Vol"), IrMacroStep("Desk TV", "Volume down"),
+        )))
+        assertEquals(listOf(down), sent)
+    }
+
+    private val capture = """
+        Filetype: IR signals file
+        Version: 1
+        #
+        name: Power
+        type: raw
+        frequency: 38000
+        duty_cycle: 0.33
+        data: 9000 4500 560
+    """.trimIndent()
+
+    @Test fun preview_selects_each_supported_button_and_counts_unsupported_captures() {
+        val file = capture + "\n#\nname: Unknown\ntype: parsed\nprotocol: Other\n" +
+            capture.replace("Power", "Mute").replace("38000", "39000")
+        val preview = inspectFlipperCapture(file)
+        assertEquals(listOf("Power", "Mute"), preview.signals.map { it.name })
+        assertEquals(1, preview.skipped)
+        val wave = previewTransmission(preview.signals.last(), listOf(38000..38000))
+        assertEquals(38000, wave.frequencyHz)
+        assertTrue(wave.patternUs.contentEquals(intArrayOf(9000, 4500, 560, 40000)))
+        assertEquals(preview.signals, FlipperIrFormat.parse(FlipperIrFormat.serialize("Demo", preview.signals)))
+    }
+
+    @Test fun rejects_invalid_carriers_timings_and_hex_without_silent_substitution() {
+        for (bad in listOf("0", "-2", "1999999", "1000000 1000000", "2147483647 2", "10 ".repeat(1025))) {
+            assertTrue(FlipperIrFormat.parse(capture.replace("9000 4500 560", bad)).isEmpty())
+        }
+        for (bad in listOf("0", "99999", "NaN")) {
+            assertTrue(FlipperIrFormat.parse(capture.replace("38000", bad)).isEmpty())
+            assertTrue(FlipperIrFormat.parse(capture.replace("0.33", bad)).isEmpty())
+        }
+        for (bad in listOf("100 00", "-1", "00 00 00 00 01", "0x100000000")) {
+            assertNull(FlipperIrFormat.parseFlipperHex(bad))
+        }
+        val longest = FlipperIrFormat.parse(capture.replace("9000 4500 560", "1999998")).single()
+        assertEquals(1999999L, previewTransmission(longest, emptyList()).totalDurationUs)
+    }
+
+    @Test fun importing_twice_preserves_both_remotes_after_reload() = runTest {
+        val dir = temp.newFolder()
+        val store = IrRemoteStore(dir)
+        val original = checkNotNull(store.importFlipperIr("Desk TV", "TV", capture))
+        val second = checkNotNull(store.importFlipperIr("Desk TV", "TV", capture.replace("Power", "Mute")))
+        assertFalse(original.id == second.id)
+        val profiles = IrRemoteStore(dir).list()
+        assertEquals(2, profiles.size)
+        assertEquals("Power", profiles.single { it.name == "Desk TV" }.signals.single().name)
+        assertEquals("Mute", profiles.single { it.name == "Desk TV (2)" }.signals.single().name)
+    }
+
     @get:Rule val temp = TemporaryFolder()
 
     @Test
@@ -139,8 +248,14 @@ class IrSuiteTest {
         assertTrue(tvOff.spoken.contains("Samsung TV"))
         assertEquals(IrProtocol.Samsung32, sent.single().protocol)
 
-        val muteFan = router.handle(stubContext, Utterance("Fan speed up"))
-        assertTrue(muteFan.spoken.contains("Speed+"))
+        val noFan = router.handle(stubContext, Utterance("Fan speed up"))
+        assertTrue(noFan.spoken.contains("identify one IR remote"))
+        assertEquals(1, sent.size)
+        val faster = IrSignal("Speed+", IrProtocol.NEC, 1, 3)
+        store.save(IrRemoteProfile("desk_fan", "Desk Fan", "Fan", "Test", listOf(faster)))
+        val fan = router.handle(stubContext, Utterance("Fan speed up"))
+        assertTrue(fan.spoken.contains("Speed+"))
+        assertEquals(faster, sent.last())
         assertEquals(2, sent.size)
 
         val open = router.handle(stubContext, Utterance("Open IR remote"))

@@ -2,6 +2,7 @@ package com.example.myassistant.ir
 
 import com.example.myassistant.data.LocalFileCrypto
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -27,6 +28,7 @@ data class IrMacro(
  * one-tap appliance sequences (e.g., "cool down bedroom", "living room off").
  */
 class IrMacroStore(private val rootDir: File) {
+    class Full : IOException("Macro limit reached")
     private val file = File(rootDir, "macros.json")
     private val mutex = Mutex()
 
@@ -42,12 +44,13 @@ class IrMacroStore(private val rootDir: File) {
             val all = readAllLocked()
             val existing = if (macro.id.isEmpty()) all.firstOrNull { it.name.equals(name, true) }
                 else all.firstOrNull { it.id == macro.id }
+            if (existing == null && all.size >= MAX_MACROS) throw Full()
             val base = sanitizeId(macro.id.ifBlank { name })
             val safeId = existing?.id ?: if (all.none { it.id == base }) base else java.util.UUID.randomUUID().toString()
             val normalized = macro.copy(id = safeId, name = name)
             val current = all.filterNot { it.id == safeId }.toMutableList()
             current.add(0, normalized)
-            writeAllLocked(current.take(MAX_MACROS))
+            writeAllLocked(current)
             normalized
         }
     }
@@ -72,30 +75,36 @@ class IrMacroStore(private val rootDir: File) {
     }
 
     private fun readAllLocked(): List<IrMacro> {
-        if (!file.isFile || file.length() == 0L) return emptyList()
-        return runCatching {
-            val array = JSONArray(file.readText(Charsets.UTF_8))
+        val contents = try {
+            Files.readAllBytes(file.toPath()).toString(Charsets.UTF_8)
+        } catch (_: java.nio.file.NoSuchFileException) {
+            return emptyList()
+        }
+        return try {
+            val array = JSONArray(contents)
             buildList {
                 for (i in 0 until array.length()) {
-                    val obj = array.optJSONObject(i) ?: continue
-                    val id = obj.optString("id").takeIf { it.isNotBlank() } ?: continue
+                    val obj = array.getJSONObject(i)
+                    val id = obj.getString("id").takeIf { it.isNotBlank() } ?: throw IOException("Invalid macro ID")
                     val name = obj.optString("name").ifBlank { id }
-                    val stepsJson = obj.optJSONArray("steps") ?: continue
+                    val stepsJson = obj.getJSONArray("steps")
                     val steps = buildList {
                         for (j in 0 until stepsJson.length()) {
-                            val s = stepsJson.optJSONObject(j) ?: continue
+                            val s = stepsJson.getJSONObject(j)
                             val profile = s.optString("profileQuery").trim()
                             val button = s.optString("buttonName").trim()
                             val delayMs = s.optLong("delayAfterMs", 350L).coerceIn(100L, 2_000L)
-                            if (profile.isNotEmpty() && button.isNotEmpty()) {
-                                add(IrMacroStep(profile, button, delayMs))
-                            }
+                            if (profile.isEmpty() || button.isEmpty()) throw IOException("Incomplete macro step")
+                            add(IrMacroStep(profile, button, delayMs))
                         }
                     }
-                    if (steps.isNotEmpty()) add(IrMacro(id, name, steps))
+                    if (steps.isEmpty()) throw IOException("Empty macro")
+                    add(IrMacro(id, name, steps))
                 }
             }
-        }.getOrDefault(emptyList())
+        } catch (error: org.json.JSONException) {
+            throw IOException("Unreadable IR macros", error)
+        }
     }
 
     private fun writeAllLocked(macros: List<IrMacro>) {

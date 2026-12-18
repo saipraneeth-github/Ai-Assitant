@@ -16,7 +16,7 @@ import com.example.myassistant.web.PrivatePipeline
  */
 internal class ClipboardSummarizeSkill(
     private val pipeline: PrivatePipeline,
-    private val isFocused: () -> Boolean,
+    private val isFocused: suspend () -> Boolean,
     private val offerUrlSummary: suspend (String) -> AssistantResponse,
     private val readClipboard: (Context) -> String? = ::defaultClipboardText,
 ) : Skill {
@@ -30,12 +30,16 @@ internal class ClipboardSummarizeSkill(
             return AssistantResponse("I only summarize the clipboard when you ask directly.")
         }
         if (!isFocused()) {
-            return AssistantResponse("Open MyAssistant and keep it on screen to summarize the clipboard.")
+            return AssistantResponse("Return to the assistant and keep it on screen to summarize the clipboard.")
         }
-        val text = readClipboard(ctx.appContext)?.trim().orEmpty()
+        val text = try {
+            readClipboard(ctx.appContext)?.trim().orEmpty()
+        } catch (_: SecurityException) {
+            return AssistantResponse("Android blocked clipboard access. Copy the text again and try here.")
+        }
         if (text.isEmpty()) return AssistantResponse("Your clipboard is empty.")
         val url = URL.find(text)?.value
-        return if (url != null) offerUrlSummary(url) else pipeline.summarizeText(text)
+        return (if (url != null) offerUrlSummary(url) else pipeline.summarizeText(text)).copy(sessionOnly = true)
     }
 
     private companion object {

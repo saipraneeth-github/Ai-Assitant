@@ -60,10 +60,11 @@ class AndroidIrTransmitter(context: Context) : IrHardware {
          */
         internal fun prepareForHal(wave: IrWaveform, protocol: IrProtocol): IntArray {
             val base = wave.patternUs
-            if (base.isEmpty()) return intArrayOf(560, 40_000)
+            require(base.isNotEmpty() && base.all { it > 0 }) { "Invalid IR pulse sequence" }
+            val totalUs = base.sumOf { it.toLong() }
+            require(totalUs + base.size % 2 < IrEncoders.MAX_TOTAL_US) { "IR signal too long" }
             val evenBase = if (base.size % 2 != 0) {
-                val totalUs = base.sumOf { it.toLong() }
-                val pad = minOf(40_000L, (2_000_000L - totalUs).coerceAtLeast(1L)).toInt()
+                val pad = minOf(40_000L, IrEncoders.MAX_TOTAL_US - 1 - totalUs).toInt()
                 base + pad
             } else {
                 base

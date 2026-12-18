@@ -6,6 +6,11 @@ import com.example.myassistant.nlu.PlaybackInstruction
 import com.example.myassistant.nlu.SemanticIntentBridge
 import kotlinx.coroutines.CancellationException
 
+internal object TopicReset {
+    const val reply = "Conversation context cleared."
+    fun matches(text: String) = text == "clear conversation context" || text == "new topic" || text == "change the subject"
+}
+
 class SkillRouter(
     private val skills: List<Skill>,
     private val localFallback: (suspend (SkillContext, Utterance) -> AssistantResponse?)? = null,
@@ -47,7 +52,7 @@ class SkillRouter(
                 val skill = skills.firstOrNull { it.id == "write_assist" }
                 val match = skill?.match(u)
                 val operation = match?.slots?.get("op")
-                if (skill != null && match != null && (operation == "summary" || operation == "key_points")) {
+                if (skill != null && match != null && (operation == "summary" || operation == "key_points" || operation == "action_items")) {
                     skill to match
                 } else null
             } else null
@@ -123,6 +128,11 @@ class SkillRouter(
     }
 
     private suspend fun route(ctx: SkillContext, u: Utterance, onExecute: () -> Unit, useCorrections: Boolean = true): AssistantResponse {
+        if (useCorrections && TopicReset.matches(u.text) && localFallback != null) {
+            onExecute()
+            semanticBridge?.clearWorkingMemory()
+            return localFallback.invoke(ctx, u) ?: AssistantResponse("No conversation to clear.")
+        }
         if (YesNo.isStandaloneReply(u.text)) {
             if (hasConversationContext() && offlineAnswer != null) {
                 Log.i(TAG, "route stage=conversational_reply -> stage=2b_ai_answer")

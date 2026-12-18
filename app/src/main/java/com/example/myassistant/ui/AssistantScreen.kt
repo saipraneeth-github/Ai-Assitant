@@ -93,7 +93,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -315,6 +315,7 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     if (liveVoiceActive) {
         val lastAssistantReply = transcript.lastOrNull { it.kind == TranscriptEntry.Kind.RESPONDED }?.text
         LiveVoiceOverlay(
+            request = transcript.lastOrNull { it.kind == TranscriptEntry.Kind.HEARD }?.text.orEmpty(),
             assistantName = assistantName,
             state = state,
             voiceLevel = voiceLevel,
@@ -323,6 +324,7 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
             streamingResponse = streamingResponse,
             bargeInTriggered = bargeInTriggered,
             lastResponse = lastAssistantReply,
+            captureError = viewModel.captureError.collectAsState().value,
             approval = approval,
             onApproval = { approved -> approval?.let { viewModel.onApproval(it.id, approved) } },
             onInterrupt = viewModel::onTalk,
@@ -389,6 +391,8 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                         activeTab = AssistantTab.IR_LAB
                     },
                     onOpenDiagnostics = { showDiagnostics = true },
+                    digestCalendar = viewModel.digestCalendar.collectAsState().value,
+                    onDigestCalendar = viewModel::setDigestCalendar,
                     dailyDigestEnabled = dailyDigestEnabled,
                     onDailyDigestChange = viewModel::setDailyDigestEnabled,
                     homeAddress = savedPlaces["home"].orEmpty(),
@@ -401,8 +405,8 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
     }
 
     val toolDetail = activeTab == AssistantTab.IR_LAB || activeTab == AssistantTab.ENGINE
-    androidx.activity.compose.BackHandler(enabled = toolDetail && !showLensDialog) {
-        activeTab = AssistantTab.TOOLS
+    androidx.activity.compose.BackHandler(enabled = activeTab != AssistantTab.HOME && !showLensDialog) {
+        activeTab = if (toolDetail) AssistantTab.TOOLS else AssistantTab.HOME
     }
     val wakeArmed = wakeStatus == VoiceForegroundService.WakeStatus.Enabled
 
@@ -448,6 +452,7 @@ fun AssistantScreen(viewModel: AssistantViewModel = viewModel()) {
                         assistantName = assistantName,
                         showQuickActions = showQuickActions,
                         state = state,
+                        allowMailWatch = toolPolicies.any { it.name == "notifications" && it.policy == ToolPermission.AUTO_RUN },
                         transcript = transcript,
                         approval = approval,
                         liveTranscript = liveTranscript,
@@ -724,7 +729,9 @@ internal fun AssistantHomeContent(
     onCancelCorrection: () -> Unit,
     onEditTranscript: (() -> Unit)?,
     regenerate: (suspend (String) -> String?)? = null,
+    allowMailWatch: Boolean = false,
 ) {
+    var watchMail by remember(allowMailWatch, showQuickActions) { mutableStateOf(false) }
     val commandFocus = remember { FocusRequester() }
     LaunchedEffect(editingTranscript) { if (editingTranscript) commandFocus.requestFocus() }
     var showShortcuts by rememberSaveable { mutableStateOf(false) }
@@ -749,23 +756,6 @@ internal fun AssistantHomeContent(
         focus.clearFocus()
     }
 
-    val smoothLevel by animateFloatAsState(
-        targetValue = if (state == AssistantState.LISTENING) voiceLevel.coerceIn(0f, 1f) else 0f,
-        animationSpec = tween(90),
-        label = "voice-level",
-    )
-    val pulseTransition = rememberInfiniteTransition(label = "mic-pulse")
-    val idlePulse by pulseTransition.animateFloat(
-        initialValue = 1.0f,
-        targetValue = 1.16f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(850, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "mic-pulse-scale",
-    )
-    val haloScale = if (state == AssistantState.LISTENING) 1.06f + smoothLevel * 0.34f else idlePulse
-
     Column(Modifier.fillMaxSize()) {
         if (transcript.isEmpty()) {
             TodayCard(
@@ -775,6 +765,7 @@ internal fun AssistantHomeContent(
                 onCommand = onText,
             )
         }
+        if (watchMail) MailWatch { watchMail = false }
         if (bluetoothDevice != null) {
             Surface(
                 modifier = Modifier
@@ -840,7 +831,7 @@ internal fun AssistantHomeContent(
         Conversation(
             assistantName = assistantName,
             state = state,
-            voiceLevel = smoothLevel,
+            voiceLevel = voiceLevel,
             transcript = transcript,
             liveTranscript = liveTranscript,
             streamingResponse = streamingResponse,
@@ -914,6 +905,15 @@ internal fun AssistantHomeContent(
                         }
                         if (showShortcuts) {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                item {
+                                    FilterChip(
+                                        selected = watchMail,
+                                        onClick = {
+                                            if (allowMailWatch) watchMail = !watchMail else onText("check my email")
+                                        },
+                                        label = { Text(if (allowMailWatch) "Watch email" else "Check email") },
+                                    )
+                                }
                                 item {
                                     FilterChip(selected = false, onClick = onEnterCommute, label = { Text("Commute") })
                                 }
@@ -1048,8 +1048,9 @@ internal fun AssistantHomeContent(
                     }
                     if (state != AssistantState.IDLE) {
                         VoiceActivityBanner(
+                            request = transcript.lastOrNull { it.kind == TranscriptEntry.Kind.HEARD }?.text.orEmpty(),
                             state = state,
-                            voiceLevel = smoothLevel,
+                            voiceLevel = voiceLevel,
                             captureStage = captureStage,
                             hasLiveTranscript = liveTranscript.isNotBlank(),
                             talking = talking,
@@ -1143,7 +1144,7 @@ internal fun AssistantHomeContent(
                                 Box(
                                     modifier = Modifier
                                         .size(54.dp)
-                                        .scale(haloScale)
+                                        .voiceHalo(state, voiceLevel)
                                         .background(
                                             (if (talking) colors.error else colors.primary).copy(alpha = 0.24f),
                                             CircleShape,
@@ -1184,6 +1185,7 @@ internal fun captureLabel(stage: CaptureStage) = when (stage) {
 
 @Composable
 private fun VoiceActivityBanner(
+    request: String,
     state: AssistantState,
     voiceLevel: Float,
     captureStage: CaptureStage,
@@ -1194,13 +1196,6 @@ private fun VoiceActivityBanner(
     onTalk: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val waveTransition = rememberInfiniteTransition(label = "wave-phase")
-    val phase by waveTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 6.283f,
-        animationSpec = infiniteRepeatable(tween(1100), RepeatMode.Restart),
-        label = "wave-angle",
-    )
     Surface(
         color = colors.primaryContainer,
         shape = RoundedCornerShape(16.dp),
@@ -1216,11 +1211,8 @@ private fun VoiceActivityBanner(
             AnimatedVoiceFigure(
                 state = state,
                 voiceLevel = voiceLevel,
+                cue = remember(state, request) { mascotCue(state, request) },
                 orbSize = 38.dp,
-                primaryColor = colors.primary,
-                thinkingColor = colors.secondary,
-                speakingColor = colors.tertiary,
-                dotColor = colors.onPrimary,
             )
             Text(
                 text = if (state == AssistantState.LISTENING) captureLabel(captureStage) else stateLabel(state),
@@ -1429,10 +1421,6 @@ private fun AssistantEmptyState(
             state = state,
             voiceLevel = voiceLevel,
             orbSize = 124.dp,
-            primaryColor = PrototypeBlue,
-            thinkingColor = Color(0xFF6366F1),
-            speakingColor = colors.tertiary,
-            dotColor = Color.White,
         )
         Spacer(Modifier.height(16.dp))
         Text(
@@ -1635,3 +1623,26 @@ private fun OriginBadge(origin: AnswerOrigin) {
     }
 }
 
+@Composable
+private fun Modifier.voiceHalo(state: AssistantState, voiceLevel: Float): Modifier {
+    val smoothLevel by animateFloatAsState(
+        targetValue = if (state == AssistantState.LISTENING && voiceLevel.isFinite()) voiceLevel.coerceIn(0f, 1f) else 0f,
+        animationSpec = tween(90),
+        label = "voice-level",
+    )
+    val pulseTransition = rememberInfiniteTransition(label = "mic-pulse")
+    val idlePulse by pulseTransition.animateFloat(
+        initialValue = 1.0f,
+        targetValue = 1.16f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(850, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "mic-pulse-scale",
+    )
+    return graphicsLayer {
+        val scale = if (state == AssistantState.LISTENING) 1.06f + smoothLevel * 0.34f else idlePulse
+        scaleX = scale
+        scaleY = scale
+    }
+}

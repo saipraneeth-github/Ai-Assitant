@@ -64,6 +64,37 @@ class InterpreterSessionTest {
         return s
     }
 
+    @Test fun background_translation_restarts_silently_once_and_never_reopens_the_mic() = runTest {
+        val stt = FakeStt(SttResult.Text("నమస్కారం"))
+        val speaker = FakeSpeak()
+        var calls = 0
+        val model = object : LlmEngine {
+            override val isLoaded = true
+            override suspend fun load() = Unit
+            override fun unload() = Unit
+            override fun generateStream(prompt: String, maxTokens: Int) = flow {
+                if (++calls == 1) kotlinx.coroutines.awaitCancellation()
+                emit("Hello")
+            }
+        }
+        val s = session(stt, speaker, model, scope = this)
+        s.setAutoTurn(true)
+        s.startTurn(te)
+        runCurrent()
+        s.background()
+        advanceUntilIdle()
+        assertEquals("నమస్కారం", s.draft.value?.text)
+        assertTrue(s.turns.value.isEmpty())
+        s.foreground()
+        s.foreground()
+        advanceUntilIdle()
+        assertEquals("Hello", s.turns.value.single().translated)
+        assertTrue(speaker.calls.isEmpty())
+        assertEquals(1, stt.calls.size)
+        assertFalse(s.autoTurn.value)
+        assertEquals(2, calls)
+    }
+
     @Test fun rejected_source_can_be_edited_without_recapture_and_clears_on_pair_switch() = runTest {
         val mic = FakeStt(SttResult.Text("wrong alphabet"))
         val session = session(mic, FakeSpeak(), scope = this)
@@ -279,6 +310,27 @@ class InterpreterSessionTest {
         advanceUntilIdle()
         assertEquals(listOf(te), stt.calls)
         assertEquals(2, s.turns.value.size)
+    }
+
+    @Test fun failed_second_part_keeps_whole_spoken_draft_without_partial_playback() = runTest {
+        val source = "నమస్కారం. ధర 250."
+        val speak = FakeSpeak()
+        val model = object : LlmEngine {
+            override val isLoaded = true
+            override suspend fun load() = Unit
+            override fun unload() = Unit
+            override fun generateStream(prompt: String, maxTokens: Int) = flow {
+                emit(if ("250" in prompt) "ମୂଲ୍ୟ 25" else "ନମସ୍କାର।")
+            }
+        }
+        val s = session(FakeStt(SttResult.Text(source)), speak, model, scope = this)
+        s.setBottomLanguage(InterpreterLanguage.ODIA)
+        s.startTurn(te)
+        advanceUntilIdle()
+        assertEquals(source, s.draft.value?.text)
+        assertTrue(s.message.value.orEmpty().contains("2/2"))
+        assertTrue(s.turns.value.isEmpty())
+        assertTrue(speak.calls.isEmpty())
     }
 
     @Test fun wrong_translation_never_enters_history_replay_or_auto_turn() = runTest {

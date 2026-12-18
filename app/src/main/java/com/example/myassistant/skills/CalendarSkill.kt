@@ -20,7 +20,6 @@ import com.example.myassistant.core.YesNo
 import com.example.myassistant.nlu.ReminderClock
 import com.example.myassistant.nlu.ReminderParser
 import java.time.Instant
-import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -65,6 +64,9 @@ internal class CalendarSkill(
 
     private suspend fun readAgenda(ctx: SkillContext, day: String): AssistantResponse {
         val context = ctx.appContext
+        fun mustUnlock() = try { NotificationSkill.isLocked(context) } catch (_: SecurityException) { true }
+        val unlock = AssistantResponse("Unlock your phone to read the calendar.")
+        if (mustUnlock()) return unlock
         if (!hasPermission(context, Manifest.permission.READ_CALENDAR)) {
             return AssistantResponse(
                 "Allow Calendar access so I can read your calendar for $day.",
@@ -73,21 +75,24 @@ internal class CalendarSkill(
             )
         }
         val zone = ZoneId.systemDefault()
-        val date = LocalDate.now(zone).plusDays(if (day == "tomorrow") 1 else 0)
-        val start = date.atStartOfDay(zone).toInstant().toEpochMilli()
-        val end = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
-        val clock = DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault()).withZone(zone)
-        val entries: List<String> = withContext<List<String>?>(Dispatchers.IO) {
+        val date = Instant.ofEpochMilli(now()).atZone(zone).toLocalDate().plusDays(if (day == "tomorrow") 1 else 0)
+        val range = AgendaRange(date, zone)
+        val entries = withContext<List<AgendaEntry>?>(Dispatchers.IO) {
             try {
                 Instances.query(
-                    context.contentResolver, arrayOf(Instances.BEGIN, Events.TITLE, Events.ALL_DAY), start, end,
+                    context.contentResolver,
+                    arrayOf(Instances.BEGIN, Instances.END, Events.TITLE, Events.ALL_DAY, Events.AVAILABILITY, Events.STATUS),
+                    minOf(range.start, range.utcStart), maxOf(range.end, range.utcEnd),
                 )?.use { cursor ->
-                    buildList<String> {
+                    buildList<AgendaEntry> {
                         while (cursor.moveToNext()) {
-                            val time = if (cursor.getInt(2) == 1) "All day"
-                            else clock.format(Instant.ofEpochMilli(cursor.getLong(0)))
-                            val title = cursor.getString(1).orEmpty().ifBlank { "Untitled event" }
-                            add("$time — $title")
+                            if (cursor.getInt(5) == Events.STATUS_CANCELED) continue
+                            add(AgendaEntry(
+                                cursor.getLong(0), cursor.getLong(1),
+                                cursor.getString(2).orEmpty().ifBlank { "Untitled event" },
+                                allDay = cursor.getInt(3) == 1,
+                                busy = cursor.getInt(4) != Events.AVAILABILITY_FREE,
+                            ))
                         }
                     }
                 }
@@ -97,12 +102,8 @@ internal class CalendarSkill(
                 null
             }
         } ?: return AssistantResponse("I couldn’t read the Android calendar right now.")
-        if (entries.isEmpty()) return AssistantResponse("Your visible calendars have no events for $day.")
-        return AssistantResponse(
-            "On your calendar for $day. ${entries.take(3).joinToString(". ")}.",
-            display = "Calendar for $day",
-            keyPoints = entries.take(20),
-        )
+        if (mustUnlock()) return unlock
+        return range.describe(day, entries)
     }
 
     private suspend fun parseEvent(ctx: SkillContext, payload: String, raw: String): AssistantResponse {

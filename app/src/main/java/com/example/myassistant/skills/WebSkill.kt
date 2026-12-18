@@ -15,6 +15,9 @@ import com.example.myassistant.web.GoogleHandoff
 import com.example.myassistant.web.PublicPageReader
 import com.example.myassistant.web.SearchCache
 import com.example.myassistant.web.SearchResult
+import com.example.myassistant.web.SearchReadout
+import com.example.myassistant.web.LookupEvidence
+import com.example.myassistant.core.CricketQuery
 import okhttp3.HttpUrl
 
 internal data class LookupProvider(
@@ -43,6 +46,7 @@ internal class WebSkill(
     private val openBrowser: (SkillContext, String) -> Unit = { ctx, query ->
         GoogleHandoff.openInGoogle(ctx.appContext, query)
     },
+    private val matchAward: (suspend (String, SearchResult) -> SearchResult?)? = null,
 ) : Skill {
     override val id = "web"
 
@@ -122,9 +126,7 @@ internal class WebSkill(
                     onSearchSubmitted(query)
                     val result = provider.search(query)
                     if (result != null) {
-                        cache.put(query, result)
-                        if (!wikiOnly) privateSynthesis?.invoke(query, result) ?: toResponse(result)
-                        else toResponse(result)
+                        present(query, result, wikiOnly)
                     } else if (wikiOnly) {
                         AssistantResponse("Wikipedia didn't return a readable result. Try the topic's full name.")
                     } else {
@@ -151,9 +153,7 @@ internal class WebSkill(
                     }
                 }
                 if (matchedResult != null) {
-                    cache.put(query, matchedResult)
-                    if (!wikiOnly) privateSynthesis?.invoke(query, matchedResult) ?: toResponse(matchedResult)
-                    else toResponse(matchedResult)
+                    present(query, matchedResult, wikiOnly)
                 } else if (!anyAllowed) {
                     AssistantResponse("That search provider is disabled. Try again.")
                 } else if (wikiOnly) {
@@ -211,7 +211,7 @@ internal class WebSkill(
         if (enabled && isOnline()) return null
         val cached = cache.get(query)
         return when {
-            cached != null -> toResponse(cached, cached = true)
+            cached != null -> toResponse(cached, cached = true, query = query)
             !enabled -> AssistantResponse("Internet lookups are turned off in Settings. Switch to Auto mode to search online.")
             else -> AssistantResponse(Spoken.OFFLINE)
         }
@@ -242,8 +242,39 @@ internal class WebSkill(
         }
     })
 
-    private fun toResponse(result: SearchResult, cached: Boolean = false) = AssistantResponse(
-        spoken = if (cached) "${result.summary} (cached)" else result.summary,
+    private suspend fun present(query: String, result: SearchResult, wikiOnly: Boolean): AssistantResponse {
+        if (!wikiOnly && CricketQuery.asksForAward(query)) {
+            val verified = matchAward?.invoke(query, result) ?: return AssistantResponse(
+                "I couldn't verify the Player of the Match from these reports.",
+                sources = result.sources, origin = AnswerOrigin.WEB,
+            )
+            cache.put(query, verified)
+            return toResponse(verified, query = query)
+        }
+        val answer = if (wikiOnly) null else privateSynthesis?.invoke(query, result)
+        // Cache the answer that was actually shown. Never re-fetch pages during offline replay.
+        val ready = if (answer != null && answer.display.isNotBlank() && answer.sources.isNotEmpty() &&
+            !(answer.keyPoints.isEmpty() && SearchReadout.isSourceCount(answer.display)) &&
+            !(result.snippetCards && answer.display == result.summary && answer.keyPoints == result.keyPoints)
+        ) {
+            SearchResult(answer.display, answer.keyPoints, answer.sources)
+        } else result
+        if (!wikiOnly && !LookupEvidence.answersFixture(query, ready.summary)) {
+            return AssistantResponse(
+                "I couldn't verify that match result. Which date or tournament did you mean?",
+                origin = AnswerOrigin.WEB,
+            )
+        }
+        val checked = if (ready.snippetCards || wikiOnly) ready else
+            ready.copy(keyPoints = ready.keyPoints.filter { LookupEvidence.relevant(query, it) })
+        cache.put(query, checked)
+        return toResponse(checked, query = query)
+    }
+
+    private fun toResponse(result: SearchResult, cached: Boolean = false, query: String = "") = AssistantResponse(
+        spoken = (if (cached) "Cached result. " else "") +
+            if (result.snippetCards) result.summary
+            else SearchReadout.brief(result.summary, result.keyPoints, query),
         display = if (cached) "${result.summary} (cached)" else result.summary,
         keyPoints = result.keyPoints,
         sources = result.sources,

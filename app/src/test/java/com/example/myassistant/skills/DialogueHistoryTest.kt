@@ -33,7 +33,7 @@ class DialogueHistoryTest {
         val question = "Which stop was second?"
         local.answer(stubContext, Utterance(question))
         val first = JSONObject(prompts.single().substringAfterLast('\n'))
-        assertEquals(6, first.getJSONArray("recent").length())
+        assertEquals(0, first.getJSONArray("recent").length()) // all six recent turns are unrelated
         val old = first.getJSONArray("older")
         assertEquals(1, old.length())
         assertTrue(old.getJSONObject(0).getString("user").contains("Vizag on 17 July"))
@@ -87,7 +87,8 @@ class DialogueHistoryTest {
         val json = JSONObject(history.payload(current, false))
         assertEquals(current, json.getString("current"))
         assertTrue(json.getJSONArray("older").getJSONObject(0).getString("user").contains("Cedar locker P-14 on 22 May"))
-        val window = json.getJSONArray("recent")
+        assertEquals(0, json.getJSONArray("recent").length())
+        val window = JSONObject(history.payload("Question about ab", false)).getJSONArray("recent")
         assertTrue(window.toString().length <= 2402)
         assertTrue(window.getJSONObject(window.length() - 1).getString("assistant").startsWith("Answer 5"))
         assertTrue(window.length() < 6)
@@ -127,6 +128,32 @@ class DialogueHistoryTest {
         assertTrue(prompt.contains("971"))
         assertFalse(prompt.contains("287"))
         assertTrue(prompt.contains("NEED_WEB"))
+    }
+
+    @Test fun a_follow_up_keeps_only_the_current_topic_and_switches_without_old_turns() {
+        val history = DialogueHistory()
+        history.add("Explain Saturn", "A gas giant with rings.", false)
+        assertTrue(history.payload("What are its rings made of?", false).contains("Saturn"))
+        history.add("What are its rings made of?", "Mostly ice.", false)
+        assertTrue(history.payload("Tell me more", false).contains("Saturn"))
+        val fresh = history.payload("Explain sourdough", false)
+        assertFalse(fresh.contains("Saturn"))
+        assertFalse(fresh.contains("Mostly ice"))
+        history.add("Explain sourdough", "Bread made with a starter.", false)
+        val follow = history.payload("How does it work?", false)
+        assertTrue(follow.contains("starter"))
+        assertFalse(follow.contains("Saturn"))
+        assertFalse(history.payload("What about Jupiter?", false).contains("starter"))
+        assertFalse(history.payload("New topic: sourdough", false).contains("starter"))
+        history.add("New topic: sourdough", "Fresh answer", false)
+        assertFalse(history.payload("Tell me more about sourdough", false).contains("starter"))
+    }
+
+    @Test fun recent_labels_also_exclude_other_projects() {
+        val history = DialogueHistory()
+        history.add("Project B deadline", "Monday", false)
+        assertFalse(history.payload("Project A deadline?", false).contains("Monday"))
+        assertTrue(history.payload("Project B deadline?", false).contains("Monday"))
     }
 
     @Test fun older_label_must_be_adjacent_in_one_message_not_split_between_speakers() {

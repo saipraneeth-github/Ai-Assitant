@@ -1,4 +1,65 @@
 # TASKS
+
+### SA-21 Device checks and corrections
+
+- [x] Exercise Talk, Live Voice and CPU/GPU switching on I2220. Record the failures in [SA-21](SA-21.md).
+- [x] Check corrected scale answers, retained match date, safe award fallback and resumable translation on 838F5CFF.
+- [ ] Repeat owner microphone and speaker checks on the corrected APK. Verify automatic mixed-language switching separately.
+
+### SA-20 Indian English and answer quality
+
+- [x] Build Preview BEBBE123 and check per-request sampling and Indian English correction rules with unit tests.
+- [x] Verify BEBBE123 and the currency correction in A005D47A on I2220. See [phone checks](SA-20.md).
+- [ ] Verify the owner's live microphone and speaker, and investigate background translation timeouts.
+- [ ] Evaluate trained weights separately on held-out Indian English speakers and assistant questions.
+
+### SA-19 Spoken cricket questions across turns
+
+- [x] Repair common cricket transcription errors, guard team and award context, and exercise synthetic audio on the phone. See [SA-19](SA-19.md).
+- [ ] Check the owner's microphone, accent and speaker playback, and compare facts with a dated scorecard.
+
+### SA-18 Cricket speech and search relevance
+
+- [x] Check ODI transcript repair, fixture filtering and natural speech text without ordinal labels. See [SA-18](SA-18.md).
+- [ ] Verify microphone capture and audible playback of the owner's cricket questions.
+
+### SA-17 Live answers and long turns
+
+- [x] Verify match updates, context separation, and spoken web points in automated checks.
+- [x] Verify multi-part Telugu to Odia, number preservation and recovery after a failed part.
+- [ ] Listen to live playback and review meaning with native speakers. See [SA-17](SA-17.md).
+
+### SA-16 Shortcut and translator follow-up
+
+- [x] Select Preview as default with owner approval. Check Talk, Power, simulated headset events and interpreter. Support Preview in both Indic pack installers.
+- [ ] Verify the physical headset and resolve the separate hands-free long-press route on iQOO. See SA-15-PHONE.md.
+
+### SA-15 Candidate 72C113CA
+
+- [x] Install in place, verify hashes and run isolated phone regression tests. Record the evidence in SA-15-PHONE.md and the release workbook.
+- [ ] Recheck quiet voice, contact names, news playback, physical devices, live approvals, locked delivery, accessibility and endurance. Complete outstanding workbook rows before release.
+
+### SA-14 Architecture review and phone verification
+
+- [x] Trace cross-package behavior and document the release risks in SA-14-ARCHITECTURE.md. Preserve historical phone results and add a separate AA031567 run with 223 checks.
+- [x] Resolve ambiguous direct IR targeting and prevent silent macro loss. Test R001–R005 with disposable fixtures.
+- [x] Review transient clipboard handling, failed model release, parent tool permissions and compound list parsing under R006–R009.
+
+### SA-12 / SA-13 Review and IR
+
+- [x] Review all ten packages twice by risk area, run the full JVM suite and lint, and record the follow-up reruns in SA-12-REVIEW.md.
+- [x] Add Flipper capture preview, individual test selection, safe import, shared macro targeting, provider size limits, reference model verification and isolated reminder recovery.
+- [ ] Install AA031567 in place and complete SA-12-REVIEW.md device checks including appliance confirmation and the selected Gemma file checksum.
+
+### SA-11 Phone regressions from Preview 2DC92286
+
+- [x] Implement fixes for J008, J164, J106, J133 and the J084 label. Assemble Preview and pass the focused JVM checks.
+- [ ] J008, J164, J084. Verify Back from Memory and Tools, offline help, and the IR emitter label on the updated I2220 build.
+- [ ] J106. With an empty test shopping list, add milk and rice together, remove milk and read back rice alone.
+- [ ] J133. With a known empty clipboard, ask to summarize it while focused. Repeat with synthetic text and check background refusal.
+
+- [x] DEV-01 Install project-local Astra completion checks and verify the pinned source.
+
 Legend: [ ] todo · [~] doing · [x] done · [HUMAN] owner-only · ⚠ verify first
 Rule: do tasks in ID order within a phase. A task needs its `Deps` done.
 
@@ -9,6 +70,32 @@ Rule: do tasks in ID order within a phase. A task needs its `Deps` done.
 > and the one-line manual phone test before treating a task as fully Done.
 
 ## Reliability overhaul
+
+### SA-10 Voice routing, readout and motion
+
+- [x] Anchor hands, route isolated mic HRV locally, allow longer pauses and speak search excerpts.
+- [ ] Confirm real recognition and audible news playback in both modes on the iQOO.
+
+### SA-09 Voice mascot redesign
+
+- [x] Redraw the full and compact mascot. Check motion on the iQOO and all five overlay states at three sizes.
+
+### SA-08 Ordered assistant upgrades
+
+- [x] 1. Private email review, priority, local summaries and approved drafts.
+- [x] 2. Resource-aware model settings.
+- [x] 3. CPU and GPU comparison and recovery.
+- [x] 4. Compact older conversation details.
+- [x] 5. Optional upcoming meeting and reminder briefing.
+- [x] 6. Five additional mascot reactions.
+- [x] 7. Separate presentation and coordination responsibilities.
+- [ ] Verify on hardware before release.
+
+### SA-07 Chat email alerts and mascot cues
+
+- [x] Add a count-only email command and an opt-in Chat watch using Android notification events.
+- [x] Add lightweight mail, search, music, clock and retry cues in the existing mascot.
+- [ ] Verify real app notification categories, pause/lock, visual clarity, frame timing and RAM on the iQOO.
 
 ### SA-05 Development and local text skills
 
@@ -399,11 +486,11 @@ verify the saved values and a weather approval for the saved city.
 ### [ ] T-061 [HUMAN] Benchmarks + 1-hour battery/RAM session · Accept: docs/benchmarks.md complete.
 
 - [ ] Run the [iQOO baseline](tensorfold-architecture-notes.md#first-experiment-on-the-iqoo) for cold and warm Gemma turns, long-chat recall, cancellation and background recovery before changing the runtime.
-### [~] T-062 README + NOTICE · Accept: README setup (keys, models, build); NOTICE lists every third-party library and license.
+### [x] T-062 README + NOTICE · Accept: README setup (keys, models, build); NOTICE lists every third-party library and license.
 
 Agent G: README refreshed (Waves 1-3 features, keys, adb-push model, build/test/lint, privacy); NOTICE
 now maps 100% of libs.versions.toml (added test-only androidx.test + org.json + coroutines-test, build-time
-AGP/Kotlin/Room-compiler, side-loaded Gemma model note) with a coverage checklist. Gradle 0-error verification owner-deferred.
+AGP/Kotlin/Room-compiler, side-loaded Gemma model note) with a coverage checklist. SA-06 checked all 25 current library aliases, added direct Media3 attribution, and completed the first Preview build and lint with zero errors.
 
 ## Personal assistant roadmap
 
@@ -721,3 +808,11 @@ Owner questions (2026-11-29), answered in PROGRESS Session 10 — v2 candidates,
 - **Music search + play** is tracked in T-070 and T-071. Provider, account, Bluetooth and lock-screen behavior need phone tests.
 - **Two-speaker conversation translation** is tracked in T-079. The selected pair needs separate target
   phone checks for offline recognition, translation quality, and spoken output.
+
+## SA-06 Submission review
+
+- [x] Store the seven steps, review findings, source references and original open-marker inventory in SUBMISSION.md, SUBMISSION-REPORT.md and SUBMISSION-CHECKLIST.md.
+- [x] Build the adaptive Live Voice overlay and compile an Android test for compact, phone and large windows. Run the physical workflow under T-082.
+- [x] Restrict the rolling chat prompt to related turns and support an explicit reset across saved chat restoration. On-device Gemma acceptance remains under T-076.
+- [x] Add a seven-day local reminder agenda and check source permissions for briefings. Actual delivery and voice checks remain under T-073.
+- [x] Verify scoped index loading, policy exclusions, calendar overlap, duplicate add, isolated tool prompts and review-only task extraction in the final JVM batch. Android acceptance remains on the original cards.

@@ -73,6 +73,7 @@ internal class ChatTimeline(
                             lookupSuggestion = reply.lookupSuggestion,
                             origin = reply.origin,
                             panel = reply.panel,
+                            sessionOnly = reply.sessionOnly,
                         ))
                     }
                     is AssistantEvent.PermissionNeeded -> Unit
@@ -133,7 +134,7 @@ internal class ChatTimeline(
         val updated = (_transcript.value + entry).takeLast(2_000)
         _transcript.value = updated
         write("Couldn't save this chat to local storage.") {
-            val saved = store.saveWithRetention(id, updated.map { it.toSavedMessage() })
+            val saved = store.saveWithRetention(id, updated.filterNot { it.sessionOnly }.map { it.toSavedMessage() })
             _sessions.value = saved.sessions
             if (saved.replacedOldest) {
                 _problem.value = "100-chat limit reached. The oldest chat that wasn't pinned or archived was replaced."

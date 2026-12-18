@@ -50,6 +50,12 @@ class ClipboardSummarizeSkillTest {
         assertEquals("Your clipboard is empty.", response.spoken)
     }
 
+    @Test fun blocked_clipboard_is_not_reported_as_empty() = runTest {
+        val skill = skill(readClipboard = { throw SecurityException() })
+        val response = skill.run(ctx, Utterance("summarize clipboard"), Match(1f))
+        assertTrue(response.spoken.contains("blocked clipboard access"))
+    }
+
     @Test fun url_clipboard_requires_approval_before_summarizeUrl() = runTest {
         val fetched = mutableListOf<String>()
         val skill = skill(

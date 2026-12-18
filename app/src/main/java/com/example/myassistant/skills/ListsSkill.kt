@@ -29,8 +29,9 @@ class ListsSkill(private val listItemDao: ListItemDao) : Skill {
         return when (match.slots["op"]) {
             "add" -> {
                 val item = match.slots.getValue("item")
-                listItemDao.insert(ListItemEntity(listName = listName, text = item))
-                AssistantResponse("Added $item.")
+                val items = ListParser.additions(listName, item)
+                listItemDao.addItems(items.map { ListItemEntity(listName = listName, text = it) })
+                AssistantResponse("Added ${items.joinToString(", ")}.")
             }
             "remaining" -> {
                 val pending = listItemDao.items(listName).filterNot { it.done }.map { it.text }

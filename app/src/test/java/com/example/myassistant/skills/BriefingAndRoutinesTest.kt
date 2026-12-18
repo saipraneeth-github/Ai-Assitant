@@ -26,14 +26,45 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BriefingAndRoutinesTest {
+    @Test fun briefing_respects_lock_changes_and_disabled_sources() = runTest {
+        val rows = TestReminderDao()
+        rows.insert(ReminderEntity(text = "Hidden", triggerAt = 2000L))
+        var locked = true
+        var restricted = false
+        var reads = 0
+        val brief = BriefingSkill(rows, notes, lists, weatherFixture(mutableListOf()),
+            countNotifications = { reads++; locked = true; 7 }, nowMillis = { 1000L },
+            locked = { locked }, policy = { if (restricted) ToolPermission.DISABLED else ToolPermission.AUTO_RUN },
+        ) { "Fixture" }
+        val router = SkillRouter(listOf(brief))
+        suspend fun ask(text: String) = router.handle(stubContext, Utterance(text))
+        assertTrue(ask("Daily briefing").spoken.startsWith("Unlock"))
+        assertEquals(0, reads)
+        locked = false
+        assertTrue(ask("Daily briefing").spoken.startsWith("Unlock"))
+        assertEquals(1, reads)
+        locked = false
+        restricted = true
+        val result = ask("Daily briefing with weather")
+        assertNull(result.pending)
+        assertTrue(result.keyPoints.isEmpty())
+        assertTrue(!result.spoken.contains("Hidden"))
+        assertTrue(ask("Plan my day").keyPoints.isEmpty())
+        assertEquals(1, reads)
+    }
+
     @Test fun greeting_is_not_a_brief_and_overdue_is_not_upcoming() = runTest {
         val rows = TestReminderDao()
         rows.insert(ReminderEntity(text = "Past", triggerAt = 500L))
         rows.insert(ReminderEntity(text = "Due now", triggerAt = 1_000L))
         rows.insert(ReminderEntity(text = "Future", triggerAt = 2_000L))
         val brief = BriefingSkill(rows, notes, lists, weatherFixture(mutableListOf()),
-            countNotifications = { 0 }, nowMillis = { 1_000L }) { "" }
-        val router = SkillRouter(listOf(GreetingSkill(), brief))
+            locked = { false }, countNotifications = { 0 }, nowMillis = { 1_000L }) { "" }
+        val router = SkillRouter(listOf(GreetingSkill(enabled = { it != "timer" }), brief))
+        val help = router.handle(stubContext, Utterance("What can you do?"))
+        assertTrue(help.spoken.contains("shopping list"))
+        assertTrue(!help.spoken.contains("timer"))
+        assertTrue(GreetingSkill().match(Utterance("What can you do about rain?")) == null)
         val hello = router.handle(stubContext, Utterance("Good morning!"))
         assertTrue(hello.spoken.startsWith("Good morning"))
         assertTrue(hello.keyPoints.isEmpty())
@@ -89,7 +120,7 @@ class BriefingAndRoutinesTest {
                 .message("OK").body("""{"results":[]}""".toResponseBody()).build()
         }.build()
         val weather = WeatherSkill(OpenMeteoClient(client), { enabled }, { "Pune" })
-        val briefing = BriefingSkill(reminders, notes, lists, weather, countNotifications = { 2 }) { "Pune" }
+        val briefing = BriefingSkill(reminders, notes, lists, weather, locked = { false }, countNotifications = { 2 }) { "Pune" }
         val router = SkillRouter(listOf(briefing, weather))
         val local = router.handle(stubContext, Utterance("Daily briefing"))
         assertNull(local.pending)
@@ -124,7 +155,7 @@ class BriefingAndRoutinesTest {
         var toolEnabled = false
         val calls = mutableListOf<String>()
         val weather = weatherFixture(calls, toolEnabled = { toolEnabled })
-        val briefing = BriefingSkill(reminders, notes, lists, weather, countNotifications = { 0 }) { "Fixture City" }
+        val briefing = BriefingSkill(reminders, notes, lists, weather, locked = { false }, countNotifications = { 0 }) { "Fixture City" }
         val router = SkillRouter(listOf(briefing))
         val request = Utterance("Daily briefing with weather")
 

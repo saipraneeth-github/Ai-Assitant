@@ -12,6 +12,10 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.myassistant.MyAssistantApp
+import com.example.myassistant.ui.InterpreterSession
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Locale
@@ -29,6 +33,61 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class InterpreterLanguagePhoneTest {
     private val app = ApplicationProvider.getApplicationContext<MyAssistantApp>()
+
+    @Test fun interruptedTranslationResumesWithoutSpeaking() = runBlocking<Unit> {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("testInterpreterResume") == "true")
+        val models = app.container.modelManager
+        val scope = this
+        var playback = false
+        val session = InterpreterSession(
+            listen = { _, _, _ -> error("Unexpected microphone") },
+            speak = { _, _ -> playback = true; true },
+            translator = LocalTranslator(models.llm, { models.isInstalled(models.active) }),
+            scope = scope,
+            initialPair = LanguagePair(InterpreterLanguage.TELUGU, InterpreterLanguage.ODIA),
+        )
+        val text = "మేము రేపు పూరీకి వెళ్తున్నాము. రైల్వే స్టేషన్ ఎక్కడ ఉంది? టికెట్ ధర 250 రూపాయలు."
+        try {
+            models.llm.load()
+            assertTrue(session.typeInstead(InterpreterLanguage.TELUGU, text))
+            withTimeout(45_000) { session.translationProgress.first { it == "2/3" } }
+            session.background()
+            delay(2500)
+            assertTrue(session.turns.value.isEmpty() && session.draft.value?.text == text)
+            session.foreground()
+            withTimeout(120_000) { session.phase.first { it == InterpreterSession.Phase.IDLE } }
+            assertTrue("Expected one completed turn", session.turns.value.size == 1)
+            assertTrue("Unexpected playback", !playback)
+        } finally {
+            session.dispose()
+            models.llm.unload()
+        }
+    }
+
+    @Test fun gemma_translates_multiple_telugu_sentences_to_odia() = runBlocking {
+        val models = app.container.modelManager
+        assumeTrue(models.isInstalled(models.active))
+        val translator = LocalTranslator(models.llm, { models.isInstalled(models.active) })
+        try {
+            val progress = mutableListOf<Int>()
+            val result = translator.translate(
+                "మేము రేపు పూరీకి వెళ్తున్నాము. రైల్వే స్టేషన్ ఎక్కడ ఉంది? టికెట్ ధర 250 రూపాయలు.",
+                InterpreterLanguage.TELUGU, InterpreterLanguage.ODIA,
+            ) { i, _ -> progress += i }
+            assertTrue("Translation status ${result.javaClass.simpleName}, part ${progress.size}", result is Translation.Ok)
+            val text = (result as Translation.Ok).text
+            assertTrue(progress == listOf(1, 2, 3))
+            assertTrue(text.any { it in '\u0b00'..'\u0b7f' && it.isLetter() })
+            assertTrue(text.none { it in '\u0c00'..'\u0c7f' })
+            assertTrue("Missing destination", "ପୁରୀ" in text || "ପୁରି" in text || "Puri" in text)
+            assertTrue("Missing tomorrow", "କାଲି" in text || "କାଲୀ" in text || "ଆସନ୍ତା ଦିନ" in text)
+            assertTrue("Missing station", Regex("[ଷସ]୍ଟେ[ସଶ]").containsMatchIn(text) || "station" in text.lowercase())
+            assertTrue("Missing ticket", "ଟିକ" in text || "ticket" in text.lowercase())
+            assertTrue("250" in text || "୨୫୦" in text)
+        } finally {
+            models.llm.unload()
+        }
+    }
 
     @Test
     fun gemma_translates_travel_text() = runBlocking {

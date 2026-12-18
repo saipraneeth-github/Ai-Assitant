@@ -9,7 +9,6 @@ import com.example.myassistant.core.Skill
 import com.example.myassistant.core.SkillContext
 import com.example.myassistant.core.SkillRouter
 import com.example.myassistant.ui.ChatTimeline
-import com.example.myassistant.core.Source
 import com.example.myassistant.voice.LocalVoiceChatPolicy
 import com.example.myassistant.core.TtsEngine
 import com.example.myassistant.core.VoiceState
@@ -96,7 +95,8 @@ import com.example.myassistant.web.PrivateSearchProvider
 import com.example.myassistant.web.ProgrammableSearch
 import com.example.myassistant.web.PublicPageReader
 import com.example.myassistant.web.SearchCache
-import com.example.myassistant.web.SearchResult
+import com.example.myassistant.web.SearchReadout
+import com.example.myassistant.web.LookupEvidence
 import com.example.myassistant.web.WebHit
 import com.example.myassistant.web.WikipediaSearch
 import java.io.File
@@ -316,6 +316,11 @@ class AppContainer(application: Context) {
                     debugLoadErrors = BuildConfig.DEBUG,
                     cleanupScope = scope,
                     backendPreferences = previewBackend,
+                    thermalStatus = {
+                        appContext.getSystemService(android.os.PowerManager::class.java)?.currentThermalStatus
+                            ?: android.os.PowerManager.THERMAL_STATUS_MODERATE
+                    },
+                    lowRamDevice = { appContext.getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice == true },
                     gpuForeground = { previewForeground.resumed },
                     memoryInfo = {
                         appContext.getSystemService(android.app.ActivityManager::class.java)?.let { manager ->
@@ -389,12 +394,11 @@ class AppContainer(application: Context) {
         )
     }
 
-    @Volatile
-    private var clipboardFocused = false
+    // Only the resumed activity registers a probe. Read actual window focus on the UI thread.
+    internal var clipboardFocusProbe: (() -> Boolean)? = null
 
-    /** MainActivity updates this so clipboard reads only happen while the UI has window focus. */
-    fun setClipboardFocused(focused: Boolean) {
-        clipboardFocused = focused
+    private suspend fun clipboardFocused() = kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
+        clipboardFocusProbe?.invoke() == true
     }
 
     private val webSkill: WebSkill by lazy {
@@ -414,10 +418,11 @@ class AppContainer(application: Context) {
                 }
             },
             cache = searchCache,
+            matchAward = { query, result -> privatePipeline.matchAward(query, result) },
             wikipedia = LookupProvider("Wikipedia", search = WikipediaSearch(httpClient)::search),
             readPage = PublicPageReader(httpClient)::read,
             privateSynthesis = { query, result ->
-                if (searchLookups.isNotEmpty() && modelManager.isInstalled(modelManager.active)) {
+                if (result.snippetCards && modelManager.isInstalled(modelManager.active)) {
                     val hits = result.sources.mapIndexed { index, source ->
                         WebHit(source.title, source.url, result.keyPoints.getOrNull(index)?.substringAfter('\n', "").orEmpty())
                     }
@@ -459,12 +464,8 @@ class AppContainer(application: Context) {
     }
 
     private fun searchLookup(name: String, provider: PrivateSearchProvider) = LookupProvider(name) { query ->
-        val hits = provider.search(query).take(3)
-        if (hits.isEmpty()) null else SearchResult(
-            "I found ${hits.size} sources for that search.",
-            hits.map { "${it.title}\n${it.snippet}".trimEnd() },
-            hits.map { Source(it.title, it.url) },
-        )
+        val hits = LookupEvidence.select(query, provider.search(query))
+        if (hits.isEmpty()) null else SearchReadout.cards(hits, query)
     }
 
     val personalMemoryStore: PersonalMemoryStore by lazy { PersonalMemoryStore(appContext.filesDir) }
@@ -496,6 +497,10 @@ class AppContainer(application: Context) {
             modelInstalled,
             loadChats = { chatHistoryStore.loadSessions() },
             sharedIndex = personalKnowledgeIndex,
+            permittedSources = {
+                if (NotificationSkill.isLocked(appContext)) emptySet()
+                else toolPolicyStore.searchableSources(implicit = false)
+            },
         )
     }
     private val writeAssistSkill by lazy {
@@ -564,10 +569,13 @@ class AppContainer(application: Context) {
 
     val skills: List<Skill> by lazy {
         listOf(
-            guarded(com.example.myassistant.skills.GreetingSkill({ settings.userDisplayName.first() }, { settings.assistantName.first() })),
+            guarded(com.example.myassistant.skills.GreetingSkill(
+                { settings.userDisplayName.first() }, { settings.assistantName.first() },
+                enabled = { toolPolicyStore.effective(it, ToolPolicyCatalog.defaultFor(it)) != ToolPermission.DISABLED },
+            )),
             irSkill,
             guarded(com.example.myassistant.skills.TimeDateSkill()),
-            guarded(com.example.myassistant.skills.QuickUtilitySkill(isFocused = { clipboardFocused })),
+            guarded(com.example.myassistant.skills.QuickUtilitySkill(isFocused = ::clipboardFocused)),
             guarded(reminderStatus),
             guarded(CapabilitySkill(contactResolver)),
             guarded(com.example.myassistant.skills.ActivityPatternsSkill({ database.actionLogDao().latest(256) })),
@@ -588,13 +596,17 @@ class AppContainer(application: Context) {
             guarded(NotificationSkill()),
             guarded(mediaSkill),
             guardedDevice,
-            guarded(BriefingSkill(database.reminderDao(), database.noteDao(), database.listItemDao(), weatherSkill) { settings.homeCity.first() }),
+            guarded(BriefingSkill(
+                database.reminderDao(), database.noteDao(), database.listItemDao(), weatherSkill,
+                locked = { NotificationSkill.isLocked(it.appContext) },
+                policy = { toolPolicyStore.effective(it, ToolPermission.AUTO_RUN) },
+            ) { settings.homeCity.first() }),
             guarded(routineSkill),
             guarded(UnitConvertSkill()),
             guarded(CallSkill(contactResolver, modelManager.llm)),
             guardedSms,
             guarded(CalculatorSkill(modelManager.llm, toolPolicyStore)),
-            guarded(ClipboardSummarizeSkill(privatePipeline, isFocused = { clipboardFocused }, offerUrlSummary = ::offerSharedPage)),
+            guarded(ClipboardSummarizeSkill(privatePipeline, isFocused = ::clipboardFocused, offerUrlSummary = ::offerSharedPage)),
             guarded(writeAssistSkill),
             researchSkill,
         ) + if (BuildConfig.DEBUG) listOf(guarded(EchoSkill())) else emptyList()
@@ -611,12 +623,23 @@ class AppContainer(application: Context) {
             lookupsEnabled = ::lookupsEnabled,
             lookup = { ctx, q -> webSkill.offerLookup(ctx, q) },
             confirmLookup = { ctx, q -> webSkill.offerLookup(ctx, q, forceConfirmation = true) },
-            personalMemories = personalMemoryStore::all,
-            upcomingReminders = { database.reminderDao().pending().take(6).map { it.text } },
+            personalMemories = {
+                if (!NotificationSkill.isLocked(appContext) && toolPolicyStore.allowsPassiveMemory()) {
+                    personalMemoryStore.all()
+                } else emptyList()
+            },
+            upcomingReminders = {
+                if (!NotificationSkill.isLocked(appContext) &&
+                    toolPolicyStore.effective("reminder", ToolPermission.AUTO_RUN) == ToolPermission.AUTO_RUN
+                ) database.reminderDao().pending().take(6).map { it.text } else emptyList()
+            },
             homeCity = { settings.homeCity.first() },
             assistantName = { settings.assistantName.first() },
             onStreamUpdate = { streamSink(it) },
-            retrievePersonalContext = { query -> personalKnowledgeIndex.formatForGemma(query) },
+            retrievePersonalContext = { query ->
+                if (NotificationSkill.isLocked(appContext)) emptyList()
+                else personalKnowledgeIndex.formatForGemma(query, allowedSources = toolPolicyStore.searchableSources(implicit = true))
+            },
         )
     }
     private val localIntentFallback by lazy {
@@ -663,8 +686,8 @@ class AppContainer(application: Context) {
                 reminderStatus.beginTurn(question, pending)
             },
             onTurnCompleted = { userText, response ->
-                if (response.origin != com.example.myassistant.core.AnswerOrigin.GEMMA &&
-                    response.display != "Conversation context cleared."
+                if (!response.sessionOnly && response.origin != com.example.myassistant.core.AnswerOrigin.GEMMA &&
+                    response.display != com.example.myassistant.core.TopicReset.reply
                 ) {
                     val summary = buildString {
                         append(response.display)
@@ -710,6 +733,7 @@ class AppContainer(application: Context) {
             allowOverlappingLiveCapture = { !settings.speechPreferences.first().localVoicePreview },
         ).also { orch ->
             chatTimeline.bind(orch.events)
+            orch.useIndianEnglish = { settings.speechPreferences.first().locale().toLanguageTag() == "en-IN" }
             orch.onVoicePhase = VoiceForegroundService::transitionTo
             streamSink = orch::updateStreamingResponse
         }
@@ -717,12 +741,14 @@ class AppContainer(application: Context) {
 
     /** Clears in-memory conversational context when starting a fresh chat thread. */
     fun resetConversationContext() {
+        orchestrator.indianEnglish.clear()
         localIntentFallback.clearContext()
         semanticIntentBridge.clearWorkingMemory()
     }
 
     /** Restores recent user/assistant turns into Gemma's context when resuming a saved chat. */
     fun hydrateConversationContext(turns: List<Pair<String, String>>) {
+        orchestrator.indianEnglish.clear()
         localIntentFallback.clearContext()
         offlineAnswer.hydrateContext(turns)
     }

@@ -14,6 +14,13 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.content.ContextCompat
 import com.example.myassistant.R
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+internal fun eligibleAlert(
+    ownApp: Boolean, visibility: Int, flags: Int, category: String?, emailOnly: Boolean,
+): Boolean = !ownApp && visibility != Notification.VISIBILITY_SECRET &&
+    flags and Notification.FLAG_GROUP_SUMMARY == 0 && (!emailOnly || category == Notification.CATEGORY_EMAIL)
 
 /**
  * The single opt-in notification listener for the whole app (T-082 hygiene). Granting Notification
@@ -28,14 +35,19 @@ class NotificationAccessService : NotificationListenerService() {
 
     override fun onListenerConnected() {
         connected = this
+        invalidateMail()
     }
 
     override fun onListenerDisconnected() {
-        if (connected === this) connected = null
+        if (connected === this) {
+            connected = null
+            invalidateMail()
+        }
         clearTrafficAlert()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        invalidateMail()
         val entry = sbn ?: return
         if (entry.packageName != MAPS_PACKAGE) return
         val status = entry.mapsTrafficText()
@@ -53,6 +65,7 @@ class NotificationAccessService : NotificationListenerService() {
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        invalidateMail()
         if (sbn != null && sbn.key == lastAlertKey) clearTrafficAlert()
     }
 
@@ -106,6 +119,20 @@ class NotificationAccessService : NotificationListenerService() {
             """\b(?:heavy traffic|traffic ahead|delay|delayed|slowdown|congestion|accident|min slower|standstill)\b""",
             RegexOption.IGNORE_CASE,
         )
+
+        // Invalidate even when an update drops the email category. Never retain notification data.
+        private val revision = MutableStateFlow(0)
+        internal val mailChanges = revision.asStateFlow()
+        private fun invalidateMail() {
+            if (revision.subscriptionCount.value > 0) revision.value++
+        }
+
+        internal fun StatusBarNotification.readableBy(owner: String, emailOnly: Boolean = false) =
+            eligibleAlert(packageName == owner, notification.visibility, notification.flags, notification.category, emailOnly)
+
+        internal fun activeMailCount(context: Context): Int? = snapshot()?.count {
+            it.readableBy(context.packageName, emailOnly = true)
+        }
 
         @Volatile private var connected: NotificationAccessService? = null
         internal fun isGranted(context: Context): Boolean = context.getSystemService(NotificationManager::class.java)

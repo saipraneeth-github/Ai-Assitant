@@ -22,7 +22,10 @@ internal data class LoadAttempt(val backend: TextBackend, val contextTokens: Int
  * Android's threshold is device-specific. Available RAM includes reclaimable pages, so
  * model length is a sizing hint, not proof that the native allocator can fit the model.
  */
-internal data class LoadBudget(val available: Long, val threshold: Long, val low: Boolean) {
+internal data class LoadBudget(val available: Long, val threshold: Long, val low: Boolean,
+    val thermalStatus: Int = 0, val lowRamDevice: Boolean = false,
+) {
+    val compact: Boolean get() = lowRamDevice || thermalStatus >= android.os.PowerManager.THERMAL_STATUS_MODERATE
     val headroom: Long get() = (available - threshold).coerceAtLeast(0L)
 }
 
@@ -34,7 +37,10 @@ internal fun textLoadPlan(
     if (budget != null && (budget.low || budget.headroom == 0L)) {
         throw LlmException("Memory is low. Close other apps or select a smaller model, then try again.")
     }
-    val constrained = budget != null && budget.headroom < modelBytes
+    if (budget != null && budget.thermalStatus >= android.os.PowerManager.THERMAL_STATUS_SEVERE) {
+        throw LlmException("Phone is too warm. Let it cool before loading the model.")
+    }
+    val constrained = budget != null && (budget.compact || budget.headroom < modelBytes)
     return buildList {
         // Only opt-in GPU and Auto use the measured 4K GPU path. Auto needs a known budget.
         if (!constrained && (requested == TextBackend.GPU ||

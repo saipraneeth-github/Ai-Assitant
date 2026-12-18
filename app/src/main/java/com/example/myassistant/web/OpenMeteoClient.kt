@@ -137,7 +137,7 @@ class OpenMeteoClient(private val client: OkHttpClient, private val clock: Clock
         val request = Request.Builder().url(url).build()
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("Weather HTTP ${response.code}")
-            val body = response.body?.string() ?: throw IOException("Empty weather response")
+            val body = response.providerText()
             return try { JSONObject(body) } catch (e: JSONException) { throw IOException("Malformed weather JSON", e) }
         }
     }

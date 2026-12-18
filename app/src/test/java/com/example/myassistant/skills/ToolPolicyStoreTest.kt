@@ -20,6 +20,21 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ToolPolicyStoreTest {
+    @Test fun disabling_parent_blocks_clear_even_after_prompt() = runTest {
+        for (id in listOf("memory", "list")) {
+            val store = ToolPolicyStore(FakePolicyDao())
+            var writes = 0
+            val skill = guarded(id, store) {
+                AssistantResponse("Confirm?", pending = Confirm(onYes = { writes++; AssistantResponse("Done") }))
+            }
+            suspend fun start() = skill.run(stubContext, Utterance("clear"), Match(1f, mapOf("op" to "clear")))
+            val approval = checkNotNull(start().pending)
+            store.set(id, ToolPermission.DISABLED)
+            assertTrue(approval.onReply(Utterance("yes")).spoken.contains("turned off"))
+            assertTrue(start().spoken.contains("turned off"))
+            assertEquals(0, writes)
+        }
+    }
     @Test fun reminder_changes_recheck_policy_when_confirmed() = runTest {
         val store = ToolPolicyStore(FakePolicyDao())
         val dao = TestReminderDao()
@@ -44,6 +59,18 @@ class ToolPolicyStoreTest {
             assertEquals(ToolPermission.DISABLED, ToolPolicyStore.clamp(tool, ToolPermission.DISABLED))
         }
         assertEquals(ToolPermission.AUTO_RUN, ToolPolicyStore.clamp("note", ToolPermission.AUTO_RUN))
+    }
+
+    @Test fun search_must_not_bypass_individual_tool_approvals() = runTest {
+        val store = ToolPolicyStore(FakePolicyDao())
+        store.set("note", ToolPermission.DISABLED)
+        store.set("list", ToolPermission.ASK_FIRST)
+        assertEquals(setOf("Document", "Place"), store.searchableSources(implicit = true))
+        assertTrue("memory" !in store.searchableSources(implicit = false))
+        store.set("memory", ToolPermission.AUTO_RUN)
+        assertTrue("memory" in store.searchableSources(implicit = false))
+        store.set("personal_search", ToolPermission.ASK_FIRST)
+        assertTrue(store.searchableSources(implicit = true).isEmpty())
     }
 
     @Test fun persisted_call_override_cannot_become_auto_run() = runTest {

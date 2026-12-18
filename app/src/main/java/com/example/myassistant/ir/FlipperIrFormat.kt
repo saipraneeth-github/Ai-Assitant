@@ -70,13 +70,14 @@ object FlipperIrFormat {
                 IrSignal(name = name, protocol = proto, address = addr, command = cmd)
             }
             "raw" -> {
-                val freq = fields["frequency"]?.toIntOrNull()?.takeIf { it in 15_000..60_000 } ?: 38_000
-                val duty = fields["duty_cycle"]?.toFloatOrNull()?.coerceIn(0.1f, 0.9f) ?: 0.33f
-                val rawTokens = fields["data"]?.trim()?.split(Regex("\\s+"))?.filter { it.isNotEmpty() } ?: return null
-                if (rawTokens.isEmpty()) return null
+                val freq = (fields["frequency"] ?: "38000").toIntOrNull()?.takeIf { it in 15_000..60_000 } ?: return null
+                val duty = (fields["duty_cycle"] ?: "0.33").toFloatOrNull()?.takeIf { it > 0f && it < 1f } ?: return null
+                val rawTokens = fields["data"]?.trim()?.split(Regex("\\s+"), limit = IrEncoders.MAX_RAW_PULSES + 1) ?: return null
+                if (rawTokens.size > IrEncoders.MAX_RAW_PULSES) return null
                 val timings = IntArray(rawTokens.size) { i ->
                     rawTokens[i].toIntOrNull()?.takeIf { v -> v > 0 } ?: return null
                 }
+                if (timings.sumOf { it.toLong() } + timings.size % 2 >= IrEncoders.MAX_TOTAL_US) return null
                 IrSignal(
                     name = name,
                     protocol = IrProtocol.RAW,
@@ -93,15 +94,14 @@ object FlipperIrFormat {
     internal fun parseFlipperHex(raw: String): Long? {
         val clean = raw.trim()
         if (clean.isEmpty()) return null
-        if (clean.startsWith("0x", ignoreCase = true)) {
-            return clean.substring(2).toLongOrNull(16)
-        }
+        if (clean.startsWith("0x", ignoreCase = true)) return clean.substring(2).toLongOrNull(16)?.takeIf { it in 0L..0xffffffffL }
         val bytes = clean.split(Regex("\\s+"))
-        if (bytes.size == 1) return bytes[0].toLongOrNull(16)
+        if (bytes.size == 1) return bytes[0].toLongOrNull(16)?.takeIf { it in 0L..0xffffffffL }
+        if (bytes.size > 4) return null
         var result = 0L
-        for (i in bytes.indices.take(8)) {
-            val b = bytes[i].toLongOrNull(16) ?: return null
-            result = result or ((b and 0xFFL) shl (i * 8))
+        for (i in bytes.indices) {
+            val b = bytes[i].toLongOrNull(16)?.takeIf { it in 0..255L } ?: return null
+            result = result or (b shl (i * 8))
         }
         return result
     }

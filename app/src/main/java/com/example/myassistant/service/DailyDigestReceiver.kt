@@ -40,12 +40,29 @@ class DailyDigestReceiver : BroadcastReceiver() {
                     val enabled = try { app.container.settings.dailyDigestEnabled.first() } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
                     if (!enabled) return@withTimeoutOrNull
                     DailyDigestScheduler.schedule(app)
-                    val reminders = app.container.database.reminderDao().pending()
-                    val noteCount = app.container.database.noteDao().count()
-                    val userName = try { app.container.settings.userDisplayName.first() } catch (e: CancellationException) { throw e } catch (_: Exception) { "" }
-                    val body = formatDigest(reminders, noteCount, userName) ?: return@withTimeoutOrNull
+                    val policies = app.container.toolPolicyStore
+                    suspend fun allowed(key: String) = policies.effective(key,
+                        com.example.myassistant.skills.ToolPolicyCatalog.defaultFor(key)) ==
+                        com.example.myassistant.skills.ToolPermission.AUTO_RUN
+                    if (!allowed("briefing") || !canNotify(app)) return@withTimeoutOrNull
+                    val reminders = if (allowed("reminder")) app.container.database.reminderDao().pending() else emptyList()
+                    val notes = if (allowed("note")) app.container.database.noteDao().count() else 0
+                    val now = System.currentTimeMillis()
+                    val zone = java.time.ZoneId.systemDefault()
+                    val end = java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+                        .plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+                    val meeting = if (app.container.settings.digestCalendar.first() &&
+                        policies.effective("create_calendar_event", com.example.myassistant.skills.ToolPermission.ASK_FIRST) !=
+                            com.example.myassistant.skills.ToolPermission.DISABLED
+                    ) MorningAgenda.nextMeeting(app, now, end) else null
+                    val body = MorningAgenda.compose(reminders, notes, meeting, now, end, zone) ?: return@withTimeoutOrNull
+                    if (!app.container.settings.dailyDigestEnabled.first()) return@withTimeoutOrNull
                     postNotification(app, body)
                 }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (_: Exception) {
+                // Unavailable storage or permissions must not crash a scheduled receiver.
             } finally {
                 scope.cancel()
                 pending.finish()

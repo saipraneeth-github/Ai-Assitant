@@ -23,11 +23,23 @@ class LiveVoiceBargeInTest {
         assertEquals(BargeInCaptureBuffer.Event.Interrupted, capture.feed(shortArrayOf(30), 0.95f, 0.4f))
         assertEquals(BargeInCaptureBuffer.Event.Continue, capture.feed(shortArrayOf(40), 0.95f, 0.4f))
         var final: BargeInCaptureBuffer.Event = BargeInCaptureBuffer.Event.Continue
-        repeat(32) { final = capture.feed(shortArrayOf(0), 0.1f, 0.02f) }
+        repeat(32) { assertEquals(BargeInCaptureBuffer.Event.Continue, capture.feed(shortArrayOf(0), 0.1f, 0.02f)) }
+        repeat(33) { final = capture.feed(shortArrayOf(0), 0.1f, 0.02f) }
         assertArrayEquals(
             shortArrayOf(10, 20, 30, 40, 0, 0, 0, 0, 0, 0, 0),
             (final as BargeInCaptureBuffer.Event.Complete).pcm,
         )
+    }
+
+    @Test fun pause_then_location_is_one_interruption() {
+        val capture = BargeInCaptureBuffer(BargeInDetector(warmupFrames = 0, consecutiveFramesRequired = 1))
+        capture.feed(shortArrayOf(10), .98f, .4f)
+        repeat(36) { assertEquals(BargeInCaptureBuffer.Event.Continue, capture.feed(shortArrayOf(0), .1f, .01f)) }
+        assertEquals(BargeInCaptureBuffer.Event.Continue, capture.feed(shortArrayOf(20), .98f, .4f))
+        repeat(64) { assertEquals(BargeInCaptureBuffer.Event.Continue, capture.feed(shortArrayOf(0), .1f, .01f)) }
+        val done = capture.feed(shortArrayOf(0), .1f, .01f) as BargeInCaptureBuffer.Event.Complete
+        assertEquals(10, done.pcm.first().toInt())
+        assertEquals(20, done.pcm[37].toInt())
     }
 
     @Test

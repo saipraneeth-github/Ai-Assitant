@@ -112,6 +112,8 @@ class SettingsStore(private val context: Context) {
     /** Keeps Voice Chat listening for follow-up turns after each spoken reply. Default true. */
     val continuousVoiceChat: Flow<Boolean> = safeData.map { it[CONTINUOUS_VOICE_CHAT] ?: true }
     val showQuickActions: Flow<Boolean> = safeData.map { it[SHOW_QUICK_ACTIONS] ?: true }
+    val digestCalendar: Flow<Boolean> = safeData.map { it[DIGEST_CALENDAR] ?: false }
+    suspend fun setDigestCalendar(enabled: Boolean) = edit { it[DIGEST_CALENDAR] = enabled }
     val dailyDigestEnabled: Flow<Boolean> = safeData.map { it[DAILY_DIGEST_ENABLED] ?: false }
 
     /** Preferred music app for playback/search when no player is named (T-071). Empty = chooser. */
@@ -189,6 +191,7 @@ class SettingsStore(private val context: Context) {
         private val UNLOCK_MODEL_RAM = booleanPreferencesKey("unlock_model_ram")
         private val CONTINUOUS_VOICE_CHAT = booleanPreferencesKey("continuous_voice_chat")
         private val SHOW_QUICK_ACTIONS = booleanPreferencesKey("show_quick_actions")
+        private val DIGEST_CALENDAR = booleanPreferencesKey("digest_calendar")
         private val DAILY_DIGEST_ENABLED = booleanPreferencesKey("daily_digest_enabled")
     }
 }

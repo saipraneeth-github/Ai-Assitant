@@ -27,6 +27,7 @@ import com.example.myassistant.ir.IrProbeButton
 import com.example.myassistant.service.ReminderReceiver
 import com.example.myassistant.service.ReminderScheduler
 import com.example.myassistant.llm.GateL
+import com.example.myassistant.llm.BackendTrial
 import com.example.myassistant.llm.GateLVerdict
 import com.example.myassistant.llm.ModelCatalog
 import com.example.myassistant.llm.ModelInfo
@@ -79,6 +80,7 @@ data class TranscriptEntry(
     val origin: AnswerOrigin = AnswerOrigin.LOCAL,
     val timestampMs: Long = System.currentTimeMillis(),
     val panel: com.example.myassistant.core.ResponsePanel? = null,
+    val sessionOnly: Boolean = false,
 ) {
     enum class Kind { HEARD, RESPONDED }
 }
@@ -112,6 +114,7 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
     val approval = container.orchestrator.approval
     val liveTranscript = container.orchestrator.liveTranscript
     val transcriptCorrection = container.orchestrator.transcriptCorrection
+    internal val captureError = container.orchestrator.captureError
     internal val captureStage = container.orchestrator.captureStage
     val voiceLevel: StateFlow<Float> = container.orchestrator.voiceLevel
     val streamingResponse: StateFlow<String> = container.orchestrator.streamingResponse
@@ -145,6 +148,11 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
     val showQuickActions: StateFlow<Boolean> = container.settings.showQuickActions
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+    val digestCalendar = container.settings.digestCalendar
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+    fun setDigestCalendar(enabled: Boolean) {
+        viewModelScope.launch { container.settings.setDigestCalendar(enabled) }
+    }
     val dailyDigestEnabled: StateFlow<Boolean> = container.settings.dailyDigestEnabled
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
     val preferredMusicApp: StateFlow<String> = container.settings.preferredMusicApp
@@ -186,8 +194,9 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         if (clean.isEmpty()) return
         viewModelScope.launch {
             try {
-                container.personalMemoryStore.remember(clean)
-                container.personalKnowledgeIndex.invalidate()
+                val result = container.personalMemoryStore.addResult(clean)
+                if (result == MemoryEditResult.SAVED) container.personalKnowledgeIndex.invalidate()
+                _memoryMessage.value = result.editMessage()
                 refreshMemory()
             } catch (e: CancellationException) {
                 throw e
@@ -637,10 +646,9 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
         }
         .stateIn(
             viewModelScope,
-            SharingStarted.WhileSubscribed(5000),
-            ToolPolicyCatalog.all.map {
-                ToolPolicySetting(it.name, it.label, it.default, it.name in ToolPolicyStore.SAFETY_FLOOR)
-            },
+            SharingStarted.WhileSubscribed(5000, replayExpirationMillis = 0),
+            // Until Room supplies the actual policy, never offer automatic monitoring.
+            emptyList(),
         )
 
     /** Non-null while the UI should request this permission (T-013). */
@@ -691,6 +699,18 @@ class AssistantViewModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 _modelRun.value = _modelRun.value.copy(running = false)
             }
+        }
+    }
+
+    private val benchmark = BenchmarkCoordinator()
+    internal val trials: StateFlow<List<BackendTrial>> = benchmark.trials
+
+    internal fun runBackendTrial() {
+        if (modelJob?.isActive == true || _gateLRunning.value) return
+        val manager = container.modelManager
+        _modelRun.value = ModelRun(running = true, message = "Measuring selected backend...")
+        modelJob = viewModelScope.launch {
+            benchmark.measure(manager, _modelRun)
         }
     }
 

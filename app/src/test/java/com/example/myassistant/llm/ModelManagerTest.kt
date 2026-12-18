@@ -376,9 +376,22 @@ class ModelManagerTest {
     @Test
     fun verify_passes_without_checksum_when_nonempty() = runTest {
         val manager = manager(FakeLlmEngine(listOf("ok")))
-        File(dir, ModelCatalog.E2B.fileName).writeBytes(ByteArray(16) { 1 })
-        assertTrue(manager.verify(ModelCatalog.E2B))
+        val unknown = ModelCatalog.GEMMA3_1B
+        File(dir, unknown.fileName).writeBytes(ByteArray(16) { 1 })
+        assertTrue(manager.verify(unknown))
+        assertTrue(manager.isInstalled(unknown))
+        assertEquals(ModelManager.Integrity.NO_REFERENCE, manager.integrity(unknown))
+    }
+
+    @Test fun installed_is_distinct_from_verified_and_does_not_load_engine() = runTest {
+        val engine = FakeLlmEngine(listOf("ok"))
+        val manager = manager(engine)
+        assertEquals(ModelManager.Integrity.MISSING, manager.integrity(ModelCatalog.E2B))
+        File(dir, ModelCatalog.E2B.fileName).writeText("incomplete")
         assertTrue(manager.isInstalled(ModelCatalog.E2B))
+        assertFalse(manager.verify(ModelCatalog.E2B))
+        assertEquals(ModelManager.Integrity.DIFFERENT, manager.integrity(ModelCatalog.E2B))
+        assertFalse(engine.isLoaded)
     }
 
     // With a checksum: matching SHA-256 passes, a wrong one fails.

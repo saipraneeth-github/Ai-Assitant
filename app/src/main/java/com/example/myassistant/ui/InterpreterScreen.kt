@@ -57,6 +57,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.myassistant.llm.InterpreterLanguage
+import com.example.myassistant.llm.TranslationSegments
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 
 /**
  * 50/50 split-screen face-to-face AI interpreter:
@@ -70,6 +74,7 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
     val session = viewModel.session
     val pair by session.pairFlow.collectAsState()
     val phase by session.phase.collectAsState()
+    val translationProgress by session.translationProgress.collectAsState()
     val turns by session.turns.collectAsState()
     val partial by session.partial.collectAsState()
     val draft by session.draft.collectAsState()
@@ -88,6 +93,18 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
 
     BackHandler { onBack() }
     LaunchedEffect(Unit) { viewModel.preloadIfInstalled() }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(session, lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> session.background()
+                Lifecycle.Event.ON_RESUME -> session.foreground()
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
     DisposableEffect(session) {
         // Both Back routes and replacement of this screen terminate the private session.
         onDispose { session.dispose() }
@@ -168,31 +185,28 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
                 }
                 val bannerText = message ?: saveFeedback
                 bannerText?.let { msg ->
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(if (message != null) colors.errorContainer else colors.secondaryContainer)
                             .padding(horizontal = 12.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalAlignment = Alignment.End,
                     ) {
                         Text(
                             msg,
                             style = MaterialTheme.typography.bodySmall,
                             color = if (message != null) colors.onErrorContainer else colors.onSecondaryContainer,
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.fillMaxWidth(),
                         )
-                        if (idle) draft?.let { failed ->
-                            TextButton(onClick = { typingFor = failed.speaker }) { Text("Edit") }
-                        }
-                        TextButton(onClick = {
-                            session.dismissMessage()
-                            saveFeedback = null
-                        }) {
-                            Text(
-                                "OK",
-                                fontSize = 11.sp,
-                                color = if (message != null) colors.onErrorContainer else colors.onSecondaryContainer,
-                            )
+                        Row {
+                            if (idle) draft?.let { failed ->
+                                TextButton(onClick = { typingFor = failed.speaker }) { Text("Edit") }
+                                TextButton(onClick = { session.typeInstead(failed.speaker, failed.text) }) { Text("Retry") }
+                            }
+                            TextButton(onClick = {
+                                session.dismissMessage()
+                                saveFeedback = null
+                            }) { Text("OK") }
                         }
                     }
                 }
@@ -245,7 +259,8 @@ fun InterpreterScreen(viewModel: InterpreterViewModel = viewModel(), onBack: () 
                             text = when (phase) {
                                 InterpreterSession.Phase.IDLE -> viewModel.modelWarmLabel?.let { "Ready · $it" } ?: "Ready"
                                 InterpreterSession.Phase.LISTENING -> "Listening…"
-                                InterpreterSession.Phase.TRANSLATING -> "Translating…"
+                                InterpreterSession.Phase.TRANSLATING -> if (translationProgress.isEmpty()) "Translating…"
+                                    else "Translating $translationProgress"
                                 InterpreterSession.Phase.SPEAKING -> "Speaking…"
                             },
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
@@ -720,15 +735,16 @@ private fun TypeTranslateDialog(
             OutlinedTextField(
                 value = text,
                 onValueChange = { text = it },
-                isError = text.length > 500,
-                supportingText = { if (text.length > 500) Text("Shorten to 500 characters before translating.") },
+                isError = text.length > TranslationSegments.EDIT_LIMIT,
+                supportingText = { Text("${text.length} / ${TranslationSegments.EDIT_LIMIT}") },
                 label = { Text("${language.nativeLabel} (${language.label}) message") },
                 modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
                 shape = RoundedCornerShape(12.dp),
             )
         },
         confirmButton = {
-            TextButton(onClick = { onSubmit(text) }, enabled = text.isNotBlank() && text.length <= 500) { Text("Translate") }
+            TextButton(onClick = { onSubmit(text) }, enabled = text.isNotBlank() &&
+                text.length <= TranslationSegments.EDIT_LIMIT) { Text("Translate") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )

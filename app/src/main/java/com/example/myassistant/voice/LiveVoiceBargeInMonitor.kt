@@ -117,7 +117,7 @@ class LiveVoiceBargeInMonitor(
             Log.w(TAG, "barge_in_monitor skipped: missing RECORD_AUDIO permission")
             return null
         } catch (e: Exception) {
-            Log.w(TAG, "barge_in_monitor stopped (${e.javaClass.simpleName}): ${e.message}")
+            Log.w(TAG, "barge_in_monitor stopped (${e.javaClass.simpleName})")
             return null
         } finally {
             runCatching { vad?.close() }
@@ -165,7 +165,7 @@ internal class BargeInCaptureBuffer(private val detector: BargeInDetector) {
 
     private companion object {
         const val PRE_ROLL_FRAMES = 12
-        const val END_SILENCE_FRAMES = 32
+        const val END_SILENCE_FRAMES = LocalVoiceChatPolicy.PAUSE_MS / 32
         const val RETAIN_SILENCE_FRAMES = 7
         const val MAX_FRAMES = 750
     }

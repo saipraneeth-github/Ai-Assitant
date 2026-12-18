@@ -111,7 +111,8 @@ class PrivatePipelineTest {
             searchHits = listOf(WebHit("Story", "https://example.org/story", "Snippet")),
         )
         val result = pipeline.answer("railway station")
-        assertTrue(result.spoken.contains("1 sources"))
+        assertTrue(result.spoken.contains("Story"))
+        assertTrue(result.spoken.contains("Snippet"))
         assertEquals("https://example.org/story", result.sources.single().url)
     }
 

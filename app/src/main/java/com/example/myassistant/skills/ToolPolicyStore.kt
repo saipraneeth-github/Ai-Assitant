@@ -18,6 +18,30 @@ internal class ToolPolicyStore(private val dao: ToolPolicyDao) {
     suspend fun allowsPassiveMemory(): Boolean =
         effective("memory", ToolPermission.DISABLED) == ToolPermission.AUTO_RUN
 
+    // Skip sources that require their own approval. A search approval is not a
+    // substitute for an individual tool's consent. Read preferences in one snapshot.
+    suspend fun searchableSources(implicit: Boolean): Set<String> {
+        val saved = dao.all().associate { it.toolName to it.policy }
+        fun automatic(key: String): Boolean {
+            val value = saved[key]
+            val policy = if (value == null) ToolPolicyCatalog.defaultFor(key) else parse(value)
+            return policy == ToolPermission.AUTO_RUN
+        }
+        if (implicit && !automatic("personal_search")) return emptySet()
+        return buildSet {
+            add("Document")
+            if (automatic("note")) add("note")
+            if (automatic("list")) add("List")
+            if (automatic("navigate")) add("Place")
+            if (!implicit) {
+                if (automatic("reminder")) add("reminder")
+                if (automatic("memory")) add("memory")
+                add("Past chat (you)")
+                add("Past chat (assistant)")
+            }
+        }
+    }
+
     suspend fun set(toolName: String, policy: ToolPermission) {
         dao.upsert(ToolPolicyEntity(toolName, clamp(toolName, policy).name))
     }

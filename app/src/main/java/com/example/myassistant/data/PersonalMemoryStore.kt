@@ -28,14 +28,19 @@ class PersonalMemoryStore internal constructor(
     private val temporary = File(directory, "memory.md.tmp").toPath()
     private val mutex = Mutex()
 
-    suspend fun remember(text: String) = withContext(Dispatchers.IO) {
+    suspend fun remember(text: String) {
+        require(addResult(text) != MemoryEditResult.INVALID)
+    }
+
+    internal suspend fun addResult(text: String): MemoryEditResult = withContext(Dispatchers.IO) {
         val entry = sanitize(text)
-        require(entry.isNotBlank())
+        if (entry.isBlank()) return@withContext MemoryEditResult.INVALID
         mutex.withLock {
             val current = readEntries()
             val key = LocalRecall.identity(entry)
-            if (current.any { LocalRecall.identity(it) == key }) return@withLock
+            if (current.any { LocalRecall.identity(it) == key }) return@withLock MemoryEditResult.DUPLICATE
             writeEntries((current + entry).takeLast(MAX_ENTRIES))
+            MemoryEditResult.SAVED
         }
     }
 

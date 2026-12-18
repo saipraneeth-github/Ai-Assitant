@@ -234,6 +234,8 @@ internal fun ModelTabContent(
                             Text("Loading model...", style = MaterialTheme.typography.bodyMedium)
                         }
                         PerformanceDashboard(performance, viewModel)
+                        BackendComparison(viewModel, container.modelManager.active.fileName,
+                            enabled = !running && state == AssistantState.IDLE && !permissionActive)
                         HorizontalDivider(color = colors.outlineVariant)
                         performance?.let { snapshot ->
                             val idle = !running && state == AssistantState.IDLE && !permissionActive
@@ -384,6 +386,11 @@ internal fun ModelTabContent(
                             }
                         }
                     }
+                    if (modelStatus.selectedInstalled(selected.id) && selected.sha256 != null) {
+                        androidx.compose.runtime.key(selected, refreshTick) {
+                            ModelIntegrityCheck(container.modelManager, selected, !running && state == AssistantState.IDLE)
+                        }
+                    }
                     ModelRunMessage(viewModel)
                 }
                 "Speech" -> {
@@ -440,12 +447,17 @@ internal fun ModelTabContent(
                             if (btDevices.isEmpty()) "NONE" else btDevices.first(),
                             btDevices.isNotEmpty(),
                         )
-                        val irRanges = viewModel.irCarrierRanges.joinToString(", ") { "${it.first / 1000}-${it.last / 1000}kHz" }
+                        val irRanges = viewModel.irCarrierRanges.joinToString(", ") {
+                            if (it.first == it.last) "${it.first / 1000}" else "${it.first / 1000}–${it.last / 1000}"
+                        }
                         EngineCheckRow(
-                            "Consumer IR Blaster",
-                            if (viewModel.irSupported) "READY ($irRanges)" else "UNAVAILABLE",
+                            "IR emitter",
+                            if (viewModel.irSupported) "READY" else "UNAVAILABLE",
                             viewModel.irSupported,
                         )
+                        if (viewModel.irSupported && irRanges.isNotEmpty()) {
+                            Text("Carrier frequencies: $irRanges kHz", style = MaterialTheme.typography.bodySmall)
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),

@@ -6,8 +6,8 @@ package com.example.myassistant.ir
  */
 object IrEncoders {
 
-    private const val MAX_RAW_PULSES = 1024
-    private const val MAX_TOTAL_US = 2_000_000L
+    internal const val MAX_RAW_PULSES = 1024
+    internal const val MAX_TOTAL_US = 2_000_000L
 
     fun encode(signal: IrSignal): IrWaveform = when (signal.protocol) {
         IrProtocol.NEC -> encodeNec(signal.address, signal.command, extended = false, nec42 = false, freq = signal.frequency)
@@ -135,9 +135,9 @@ object IrEncoders {
             total += v
             v
         }
-        require(total <= MAX_TOTAL_US) { "IR waveform duration exceeds 2s safety cap" }
-        val freq = signal.frequency.takeIf { it in 15_000..60_000 } ?: 38_000
-        return IrWaveform(freq, sanitized)
+        require(total + sanitized.size % 2 < MAX_TOTAL_US) { "IR waveform must be shorter than 2 seconds" }
+        require(signal.frequency in 15_000..60_000) { "Unsupported IR carrier frequency" }
+        return IrWaveform(signal.frequency, sanitized)
     }
 
     private fun appendLsbBits(

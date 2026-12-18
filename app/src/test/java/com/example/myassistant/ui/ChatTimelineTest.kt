@@ -27,6 +27,15 @@ import org.junit.rules.TemporaryFolder
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatTimelineTest {
+    @Test fun later_messages_do_not_persist_a_session_only_reply() = runTest {
+        val store = ChatHistoryStore(folder.root, testLocalFileCipher)
+        val timeline = ChatTimeline(store, backgroundScope, {}, {}, {})
+        timeline.append(TranscriptEntry(TranscriptEntry.Kind.HEARD, "read clipboard"))
+        timeline.append(TranscriptEntry(TranscriptEntry.Kind.RESPONDED, "private fixture", sessionOnly = true))
+        timeline.append(TranscriptEntry(TranscriptEntry.Kind.HEARD, "next"))
+        realWait { timeline.sessions.first { it.singleOrNull()?.messages?.lastOrNull()?.text == "next" } }
+        assertEquals(listOf("read clipboard", "next"), store.loadSessions().single().messages.map { it.text })
+    }
     @Test fun switching_to_an_existing_chat_drops_the_previous_repeat_command() = runTest {
         val store = ChatHistoryStore(folder.root, testLocalFileCipher)
         val memory = com.example.myassistant.nlu.WorkingMemory({ 1_000L })

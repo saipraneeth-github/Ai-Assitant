@@ -71,6 +71,21 @@ class PersonalSearchSkillTest {
         assertTrue(!response.display.contains("delete my last note"))
     }
 
+    @Test fun memory_scope_never_returns_a_note_or_reminder() = runTest {
+        seed()
+        val search = skill()
+        for (text in listOf("Search my memory for bike", "Ask my memory about bike")) {
+            val u = Utterance(text)
+            val response = search.run(stubContext, u, checkNotNull(search.match(u)))
+            assertTrue(response.keyPoints.single().startsWith("[memory"))
+        }
+        val restricted = PersonalSearchSkill(notes, reminders, memory, permittedSources = { setOf("note") })
+        val u = Utterance("Search my memory for bike")
+        val response = restricted.run(stubContext, u, checkNotNull(restricted.match(u)))
+        assertTrue(response.keyPoints.isEmpty())
+        assertTrue(response.spoken.contains("settings"))
+    }
+
     @Test fun search_my_notes_for_warranty_matches() = runTest {
         seed()
         val search = skill()

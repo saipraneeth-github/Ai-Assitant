@@ -686,6 +686,18 @@ class OrchestratorTest {
     }
 
     @Test
+    fun live_busy_mic_reports_failure_once_without_retry() = runTest {
+        val tts = FakeTts()
+        val replies = ArrayDeque<SttResult>(listOf(SttResult.Failure(SttFailure.BUSY), SttResult.Text("unused")))
+        val assistant = Orchestrator(FakeStt(replies), tts, SkillRouter(emptyList()), stubContext, this)
+        assistant.startLiveVoice()
+        advanceUntilIdle()
+        assertEquals(listOf(Spoken.BUSY), tts.spoken)
+        assertEquals(1, replies.size)
+        assertEquals(AssistantState.IDLE, assistant.state.value)
+    }
+
+    @Test
     fun each_live_approval_gets_one_retry_and_a_cancel_does_not_approve_the_next_card() = runTest {
         val tts = FakeTts()
         val results = ArrayDeque(listOf(

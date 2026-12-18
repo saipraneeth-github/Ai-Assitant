@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$OutputDirectory,
-    [string]$VoiceName
+    [string]$VoiceName,
+    [switch]$Cricket
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Speech
@@ -15,6 +16,13 @@ $fixtures = [ordered]@{
     timer_five = 'Set a timer for five minutes.'
     weather_hyderabad = 'What is the weather in Hyderabad tomorrow?'
     science_blue_sky = 'Why does the sky look blue on a clear day?'
+}
+if ($Cricket) {
+    $fixtures = [ordered]@{
+        sa19_score = 'What is the score between India versus Sri Lanka?'
+        sa19_winner = 'Who won the second O D I in the India versus Sri Lanka series?'
+        sa19_award = 'Who won the player of the match in the second O D I?'
+    }
 }
 
 function Get-PcmBytes([byte[]]$Wave) {

@@ -7,6 +7,33 @@ data class ListCommand(val op: Op, val listName: String = "shopping", val item: 
 
 /** Pure parser for shopping/to-do list phrases (no Android types). See docs/SPEC_INTENTS.md. */
 object ListParser {
+    private val token = Regex("""(?i)"|(?<!\d),|,(?!\d)|(?<=[\s,])and(?=\s)""")
+
+    private fun unquote(value: String) =
+        if (value.count { it == '"' } == 2) value.removeSurrounding("\"").trim().ifBlank { value } else value
+
+    // Keep tasks and quoted product names intact, including "mac and cheese".
+    fun additions(listName: String, item: String): List<String> {
+        if (listName !in setOf("shopping", "grocery", "groceries")) return listOf(unquote(item))
+        var quoted = false
+        var start = 0
+        val items = mutableListOf<String>()
+        fun addUntil(end: Int) {
+            val value = item.substring(start, end).trim()
+            if (value.isNotEmpty()) items += unquote(value)
+        }
+        for (match in token.findAll(item)) {
+            if (match.value == "\"") quoted = !quoted
+            else if (!quoted) {
+                addUntil(match.range.first)
+                start = match.range.last + 1
+            }
+        }
+        if (quoted) return listOf(item)
+        addUntil(item.length)
+        return items.ifEmpty { listOf(item) }
+    }
+
     private val addPattern = Regex("""(?i)^(?:add|put)\s+(.+?)\s+(?:to|on)\s+(?:my\s+)?(.*?)\s*(?:list|groceries)$""")
     private val removePattern = Regex("""(?i)^(?:remove|delete)\s+(.+?)\s+from\s+(?:my\s+)?(.*?)\s*list$""")
     private val readPattern = Regex("""^(?:what'?s\s+on|what\s+is\s+on|read|show)\s+(?:my\s+)?(.*?)\s*list$""")
@@ -36,7 +63,8 @@ object ListParser {
         )) {
             val match = pattern.matchEntire(t) ?: continue
             val item = match.groupValues[1].ifBlank { match.groupValues.getOrNull(3).orEmpty() }.trim()
-            if (item.isNotEmpty()) return ListCommand(op, listName(match.groupValues[2].lowercase()), item)
+            if (item.isNotEmpty()) return ListCommand(op, listName(match.groupValues[2].lowercase()),
+                if (op == ListCommand.Op.ADD) item else unquote(item))
         }
         return null
     }

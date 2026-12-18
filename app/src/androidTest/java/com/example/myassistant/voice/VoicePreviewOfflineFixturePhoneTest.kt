@@ -5,6 +5,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.example.myassistant.MyAssistantApp
 import com.example.myassistant.core.SpeechRequest
+import com.example.myassistant.core.CricketQuery
+import com.example.myassistant.core.Orchestrator
 import com.example.myassistant.core.SttResult
 import com.example.myassistant.core.Utterance
 import com.example.myassistant.skills.DeviceSkill
@@ -26,6 +28,48 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class VoicePreviewOfflineFixturePhoneTest {
+    @Test fun cricketFixtures() = runBlocking<Unit> {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("testCricketAudio") == "true")
+        val app = ApplicationProvider.getApplicationContext<MyAssistantApp>()
+        val offline = OfflineAsrEngine(app.filesDir)
+        val request = SpeechRequest(languageCode = "en-IN", preferOffline = true)
+        val failed = mutableListOf<String>()
+        for (kind in listOf("score", "winner", "award")) {
+            val file = app.cacheDir.resolve("sa19_$kind.pcm")
+            require(file.length() in 3200L..256000L)
+            val data = ByteBuffer.wrap(file.readBytes()).order(ByteOrder.LITTLE_ENDIAN)
+            val size = VoiceTurnController.FRAME_SAMPLES
+            val sampleCount = data.remaining() / 2
+            val audio = ShortArray(((sampleCount + size - 1) / size + 84) * size)
+            repeat(sampleCount) { audio[6 * size + it] = data.short }
+            val controller = VoiceTurnController(
+                source = VoicePcmSource { _, onFrame ->
+                    for (offset in audio.indices step size) {
+                        val frame = audio.copyOfRange(offset, offset + size)
+                        if (!onFrame(VoicePcmFrame(frame, rms = EnergyVadScorer.computeRawRms(frame)))) break
+                    }
+                },
+                vadFactory = { OnnxSileroVadScorer.openOrFallback(app.filesDir, app.assets) },
+                decoder = LocalVoiceTurnDecoder { turn, captured, _ ->
+                    offline.transcribeLocalVoiceChat(captured, turn.speech)
+                },
+                conditionQuietTaps = true,
+            )
+            val mode = if (kind == "winner") VoiceCaptureMode.LIVE else VoiceCaptureMode.TAP
+            val result = controller.listen(mode, request)
+            val text = Utterance(Orchestrator.voiceCommand((result as? SttResult.Text)?.text.orEmpty())).text
+            val pair = CricketQuery.teams(text).size == 2
+            val second = CricketQuery.number(text) == 2 && CricketQuery.odi.containsMatchIn(text)
+            val passed = when (kind) {
+                "score" -> pair && "score" in text
+                "winner" -> pair && second && "who won" in text
+                else -> second && CricketQuery.matchAward.containsMatchIn(text)
+            }
+            if (!passed) failed += "$kind pair=$pair second=$second winner=${"who won" in text} award=${CricketQuery.matchAward.containsMatchIn(text)}"
+        }
+        assertTrue(failed.joinToString(), failed.isEmpty())
+    }
+
     @Test
     fun nativeLocalPreviewRecognizesSyntheticOpenSettingsWithoutLaunchingIt() = runBlocking {
         assumeTrue(InstrumentationRegistry.getArguments().getString("runVoicePreviewOfflineFixture") == "true")

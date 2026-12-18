@@ -31,6 +31,7 @@ class MainActivity : ComponentActivity() {
     private var pendingTrigger: String? = null
     private var resumed = false
     private val foregroundToken = Any()
+    private val clipboardFocusProbe = { resumed && hasWindowFocus() }
 
     // Debug Preview only: identify loss of focus, activity teardown or a fresh process.
     // Never record intents, user input, audio or the platform's free-text exit description.
@@ -119,6 +120,7 @@ class MainActivity : ComponentActivity() {
         traceLifecycle("resume")
         headsetTrigger.start()
         val container = (application as MyAssistantApp).container
+        container.clipboardFocusProbe = clipboardFocusProbe
         container.openDueReminder = { reminder ->
             if (hasWindowFocus() && container.orchestrator.state.value == AssistantState.IDLE &&
                 container.orchestrator.approval.value == null
@@ -140,7 +142,6 @@ class MainActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         traceLifecycle("focus=$hasFocus")
-        (application as MyAssistantApp).container.setClipboardFocused(hasFocus)
     }
 
     override fun onPause() {
@@ -151,7 +152,7 @@ class MainActivity : ComponentActivity() {
         headsetTrigger.stop()
         val container = (application as MyAssistantApp).container
         container.openDueReminder = null
-        container.setClipboardFocused(false)
+        if (container.clipboardFocusProbe === clipboardFocusProbe) container.clipboardFocusProbe = null
     }
 
     override fun onDestroy() {

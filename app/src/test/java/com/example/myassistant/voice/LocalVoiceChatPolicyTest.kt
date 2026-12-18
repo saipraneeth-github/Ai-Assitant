@@ -39,6 +39,7 @@ class LocalVoiceChatPolicyTest {
             model == LocalVoiceChatModel.ENGLISH_GENERAL
         }
         assertEquals("en-IN", english?.languageCode)
+        assertEquals(2080, english?.silenceDurationMs)
     }
 
     @Test fun missing_dedicated_pack_does_not_submit_a_generic_transcript() = runTest {

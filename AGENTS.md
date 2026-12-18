@@ -69,3 +69,4 @@ Before using any external library, Android API added after API 31, REST endpoint
 | Gradle build files, `gradle/` including the wrapper JAR, `gradlew`, `gradlew.bat`, and `local.properties.example` | Commit | Sync |
 | `local.properties`, API keys, signing keystores, and personal app data | Keep local | Exclude |
 | `.gradle/`, `.kotlin/`, `.idea/`, `.harness/`, `.playwright-mcp/`, `build/`, `app/build/`, `artifacts/`, APKs, crash/replay logs (`hs_err_pid*.log`, `replay_pid*.log`), applied patches (`*.patch`, `*_patch*.txt`, `*-patch.txt`), and model weights such as `*.litertlm` | Ignore | Exclude |
+During submission review, read docs/SUBMISSION.md on resume and after each task. Update evidence before continuing.

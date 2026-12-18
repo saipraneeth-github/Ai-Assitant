@@ -23,6 +23,16 @@ class PersonalMemoryStoreTest {
             .startsWith("# MyAssistant memory\n- "))
     }
 
+    @Test fun explicit_save_reports_duplicates_after_reopen_and_clear_survives_restart() = runBlocking {
+        val store = PersonalMemoryStore(folder.root, testLocalFileCipher)
+        assertEquals(MemoryEditResult.SAVED, store.addResult("Project A is due Friday"))
+        val reopened = PersonalMemoryStore(folder.root, testLocalFileCipher)
+        assertEquals(MemoryEditResult.DUPLICATE, reopened.addResult("project a is due friday."))
+        assertEquals(listOf("Project A is due Friday"), reopened.recall("Project A"))
+        assertTrue(reopened.clear())
+        assertTrue(PersonalMemoryStore(folder.root, testLocalFileCipher).all().isEmpty())
+    }
+
     @Test fun clears_saved_and_partial_memory() = runBlocking {
         val store = PersonalMemoryStore(folder.root, testLocalFileCipher)
         store.remember("Only this entry")

@@ -11,6 +11,9 @@ internal enum class LocalVoiceChatModel { ENGLISH_GENERAL, INDIC_DEDICATED }
  * provider availability or guesses about what the user said. The chosen tag stays on the turn.
  */
 internal object LocalVoiceChatPolicy {
+    // Leave room for a mid-sentence breath. Confirmations use their own short timeout.
+    const val PAUSE_MS = 2_080
+
     fun modelFor(languageTag: String): LocalVoiceChatModel? =
         when (Locale.forLanguageTag(languageTag).language) {
             "en" -> LocalVoiceChatModel.ENGLISH_GENERAL
@@ -30,7 +33,7 @@ internal object LocalVoiceChatPolicy {
         return SpeechRequest(
             languageCode = tag,
             preferOffline = true,
-            silenceDurationMs = 1_400,
+            silenceDurationMs = PAUSE_MS,
             startTimeoutMs = 9_000,
             maxUtteranceMs = 25_000,
         )

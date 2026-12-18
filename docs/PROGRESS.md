@@ -1,5 +1,88 @@
 # PROGRESS (handoff log: newest entry on top)
 
+## 2026-12-18 - SA-21
+
+- [Device checks and follow-up fixes](SA-21.md) cover real microphone errors, Indian number scales, translation interruption, CPU/GPU switching and dated match follow-ups.
+- Installed 838F5CFF on I2220. 62 device checks passed. Talk and Live Voice returned correct scale conversions with speaker-generated audio. Dated match follow-up kept the fixture but could not verify the award.
+
+## 2026-12-18 - SA-20
+
+- [Answer tuning and Indian English](SA-20.md) verified on I2220. Installed A005D47A with English (India). Two synthetic runs each recovered 8/8 key terms compared with 7/8 raw. Gemma, web and foreground translation checks passed. Background translation and real voice remain open. Model weights are unchanged.
+
+## 2026-12-18 - SA-19
+
+- Preview 5EF26AD7 installed on I2220. [SA-19](SA-19.md) covers three synthetic audio inputs and a separate two-turn production lookup test. Live search took much longer when backgrounded. No voice recording or model training.
+
+## 2026-12-18 - SA-18
+
+- Installed Preview C493FEE7. The [live lookup check](SA-18.md) corrected the simulated ODA transcript, returned three sources and four distinct sentences without spoken ordinal labels. Actual microphone and playback checks remain open.
+
+## 2026-12-18 - SA-17
+
+- [Live answers and long turns](SA-17.md) installed on I2220 as Preview A1189986. Automatic web lookup returned three sources and four spoken points. Multi-part Telugu to Odia passed twice on the final build. Recorded Telugu recognition passed separately. Check acoustic playback and meaning next.
+
+## 2026-12-18 - SA-16
+
+- Jarvis Preview is now the active assistant. [Phone checks](SA-15-PHONE.md) cover Talk, Power, headset taps and live Interpreter. Long headset press remains unresolved. Added -Preview to both Indic installers. Three language tests passed.
+
+## 2026-12-18 - SA-15
+
+- APK assembly passed. The first desktop run had one obsolete assertion in 987 tests. After correcting that test, the targeted IR suite passed 18/18. Android lint had zero errors, six warnings and five hints.
+
+- [Phone verification](SA-15-PHONE.md) covers the installed candidate 72C113CA. Gemma was recovered from a checksum-matched local copy. Two 78-test runs, four model tests and CPU/GPU generation passed on I2220. The temporary Moonshine comparison and acoustic test exposed recognition limitations.
+- Addressed R001–R009 in code. Updated the [Excel checklist](outputs/sa08-release/Jarvis-Phone-Tests.xlsx) with independent candidate results. Release remains on hold for manual coverage.
+
+## 2026-12-18 - SA-14
+
+- [Architecture findings](SA-14-ARCHITECTURE.md) include direct IR targeting, macro storage, clipboard retention and native release failure handling. This review changed documentation and the test workbook only.
+- [Phone workbook](outputs/sa08-release/Jarvis-Phone-Tests.xlsx) retains historical Cases and Readings. AA031567 has 181 original cases and 42 additional checks, all Not run. Begin with covered-emitter or fake hardware tests. Use disposable data. Desktop Excel opened all four tabs read-only. In-memory tests verified results and missing evidence. Native phone verification remains open.
+
+## 2026-12-18 - SA-11 / SA-12 / SA-13
+
+- See [review and test evidence](SA-12-REVIEW.md). Fixed four reported paths and the IR row. Added per-button Flipper preview, bounded signal and web input, collision-safe imports, deterministic macros, alarm restore isolation and on-demand Gemma integrity checking.
+- Preview AA031567 and test FEFFAF6B match the previous signing identity. 40 focused tests and 976 full-suite tests passed. Lint reported 0 errors, 7 warnings, 5 hints. A follow-up run passed 183/184. Corrected the obsolete null-checksum assertion, then all 4 tests in that class passed.
+- Pending handset update and post-fix phone checks. On the original 2DC92286 build, Back exited from Memory and Tools and the IR label was absent. No user clipboard or shopping data was used. Do not assume the current Gemma file matches the tested copy based on size alone.
+
+## 2026-12-18 - DEV-01
+
+- Installed astra-verify-done for Codex in this repository. Use existing batch verification rules. Checked YAML metadata and source files against e5148a18. No Android runtime change.
+
+## 2026-12-16 - SA-10 Voice fixes
+
+- Fixed hand positioning relative to the torso. Added Android greeting hints and microphone-only handling of isolated HRV. Kept explicit acronym questions and typed input unchanged.
+- Increased local pause tolerance to 2080 ms. Platform recognizers can ignore silence hints. Commands with pauses can use Dictation when available. Shared readout speaks up to three separate web excerpts without an installed local model.
+- 157 focused JVM tests passed. Updated Preview in place on iQOO, verified APK hash 2DC92286 and launch. Real voice and web audio pending. In both modes say Hey Jarvis, then Check the latest news, pause one second and add in Hyderabad. Check one combined search and audible excerpts. Confirm hands stay still relative to the torso.
+
+## 2026-12-16 - SA-09 Voice mascot redesign
+
+- Replaced the orange figure with a floating pearl robot using cached vector artwork and one motion clock. Removed an unused banner loop and increased the live figure size.
+- Preview F91A88DA installed in place on iQOO. Installed SHA-256 matched the build. Two MascotCue tests passed. Synthetic motion comparison passed and six rendered expressions were inspected. Verified visible controls at 320x520, 412x860 and 1024x720 after switching the layout test to direct traversal of Compose accessibility nodes. Removed the instrumentation package.
+- Manual check: open Live Voice, speak softly then normally, interrupt the reply and tap End Live. Physical mic response, sustained battery and frame performance were outside this visual check.
+
+## 2026-12-16 - SA-08 Ordered upgrades
+
+- [Device acceptance checklist](SA-08-device-checks.md). Phone disconnected. Do not treat on-device behavior or speed as verified.
+- Review email from Chat > More > Watch email > Review. Read once, unlocked, on automatic notification policy only. Local extractive summaries and template drafts. The approved draft opens an external composer with a blank recipient. Mail clients vary in URI support.
+- Model load planning considers heat and low-RAM status. Compare actual backends in Models with a fixed prompt and manually release between selections. GPU startup recovery remains under the existing guard.
+- Older context excerpts rank decision sentences, names, dates and topic matches. The daily digest now shows priority reminder time and optional next busy calendar time without message text. Enable calendar times separately.
+- Voice cues cover thanks, unclear speech, navigation, documents and low battery. Extracted MailWatch, MailReviewDialog, MascotCue, BenchmarkCoordinator, BackendTrial and MorningAgenda from screen or runtime responsibilities.
+- Preview debug and Android test APKs assembled. 967 JVM tests across 126 suites passed with zero skipped. Full lint completed with zero errors, ten warnings and five hints, matching the previous counts. Preview package com.example.myassistant.englishqa, debug signature verified, archived copy Jarvis-Preview-SA08-B4384E97.apk matched SHA-256.
+
+## 2026-12-16 - SA-07 Email alerts and mascot cues
+
+- Ask "check my email" for a one-time count. With notification access and automatic notification reading enabled, open Chat > More > Watch email. The indicator counts active Android email-category alerts only. No message content, polling or new service. Stop or leave Chat to end the watch.
+- The voice banner and Live Voice draw task hints from a bounded portion of the current request. These decorations use the existing animation phase. A live capture error gets a separate retry indicator.
+- Preview debug APK built. All 43 tests across six affected suites passed, zero skipped. No new dependency or manifest change.
+- Device checks pending. Compare app memory and frame timing with the same model loaded and identical prompts before and after. Check email delivery, dismissal, group summary exclusion, denied access, phone lock and stopping the watch. Check Live Voice at compact and large sizes.
+
+## 2026-12-16 - SA-06 Submission review
+
+- Resume from [the seven-step plan](SUBMISSION.md). See [the report](SUBMISSION-REPORT.md) and [the original pending inventory](SUBMISSION-CHECKLIST.md).
+- Updated Live Voice, scoped follow-ups and project labels, introduced explicit topic resets and the seven-day reminder view. Reviewed permission boundaries, duplicate facts, scoped search, action item extraction and timed calendar conflicts.
+- First Preview build and Android test APK assembled. All 949 JVM cases passed. Full Android lint ran once with 0 errors, 10 warnings and 5 hints. The owner took the handset away before these builds were ready. No install or physical acceptance is claimed.
+- Final batch fixed calendar type inference and passed both APK builds and all 957 tests in 121 suites. No failures, errors or skips. Preview signature verified. Full lint applies to the earlier batch.
+- Keep the daily app and its data intact. Use the Preview variant for the remaining hardware checks. Do not close the Odia fidelity issue without device evidence.
+
 ## 2026-12-15 - SA-05 Development and local text skills
 
 - Installed repository-scoped LiteRT-LM and Android Material 3 design skills in `.agents/skills`. The lockfile records the upstream revisions. The skill files and their licenses remain in the development checkout.

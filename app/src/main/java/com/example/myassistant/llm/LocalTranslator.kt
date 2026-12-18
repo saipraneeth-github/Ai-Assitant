@@ -2,6 +2,8 @@ package com.example.myassistant.llm
 
 import com.example.myassistant.core.LlmEngine
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 import java.lang.Character.UnicodeScript
 import java.text.Normalizer
@@ -44,11 +46,32 @@ class LocalTranslator(
     private val isModelInstalled: () -> Boolean,
     private val timeoutMs: Long = 40_000L,
 ) {
-    suspend fun translate(text: String, from: InterpreterLanguage, to: InterpreterLanguage): Translation {
+    suspend fun translate(
+        text: String,
+        from: InterpreterLanguage,
+        to: InterpreterLanguage,
+        onProgress: (Int, Int) -> Unit = { _, _ -> },
+    ): Translation {
         val source = text.trim()
         if (source.isEmpty()) return Translation.Empty
         if (from == to) return Translation.Ok(source)
         if (!isModelInstalled()) return Translation.ModelMissing
+        val parts = TranslationSegments.split(source)
+        val output = mutableListOf<String>()
+        for ((index, part) in parts.withIndex()) {
+            currentCoroutineContext().ensureActive()
+            onProgress(index + 1, parts.size)
+            when (val result = translatePart(part, from, to)) {
+                is Translation.Ok -> output += result.text
+                else -> return result
+            }
+        }
+        val joined = output.joinToString(" ")
+        if (numericLiterals(joined) != numericLiterals(source)) return Translation.WrongLanguage
+        return Translation.Ok(joined)
+    }
+
+    private suspend fun translatePart(source: String, from: InterpreterLanguage, to: InterpreterLanguage): Translation {
         return try {
             if (!llm.isLoaded) {
                 withTimeoutOrNull(45_000L) { llm.load() } ?: return Translation.Timeout
@@ -58,7 +81,12 @@ class LocalTranslator(
                 val hints = if (from == InterpreterLanguage.ODIA && to == InterpreterLanguage.ENGLISH) {
                     odiaHints(source)
                 } else emptyList()
-                val instruction = if (hints.isEmpty()) prompt(source, from, to) else conciseOdiaPrompt(source, hints)
+                val teluguToOdia = from == InterpreterLanguage.TELUGU && to == InterpreterLanguage.ODIA
+                val terms = if (teluguToOdia) travelTerms(source) else emptyList()
+                val glossary = if (terms.isEmpty()) "" else
+                    "Use these Odia terms for the matching words in this sentence: " +
+                        terms.joinToString(", ") { it.label } + ".\n"
+                val instruction = if (hints.isEmpty()) glossary + prompt(source, from, to) else conciseOdiaPrompt(source, hints)
                 val maxTokens = if (hints.isEmpty()) 320 else 96
                 val first = sanitize(llm.generate(instruction, maxTokens = maxTokens))
                 if (first.isEmpty()) return@withTimeoutOrNull Translation.Empty
@@ -66,7 +94,9 @@ class LocalTranslator(
                 val numbers = numericLiterals(source)
                 val words = wordTokens(source)
                 fun invalid(candidate: String): Boolean {
-                    if (numericLiterals(candidate) != numbers || hints.any { !it.pattern.containsMatchIn(candidate) }) return true
+                    if (numericLiterals(candidate) != numbers || hints.any { !it.pattern.containsMatchIn(candidate) } ||
+                        terms.any { !it.pattern.containsMatchIn(candidate) }
+                    ) return true
                     val outputWords = wordTokens(candidate)
                     if (outputWords.isEmpty()) return words.isNotEmpty() || numbers.isEmpty()
                     if (needsScriptRetry(candidate, from, to)) return true
@@ -76,13 +106,28 @@ class LocalTranslator(
                         !properName.matches(source)
                 }
                 if (!invalid(first)) return@withTimeoutOrNull Translation.Ok(first)
-                val corrective = if (hints.isEmpty()) instruction +
+                val digits = if (numbers.isEmpty()) "" else " Keep these exact numbers: " + numbers.joinToString(", ") + "."
+                val corrective = if (teluguToOdia) {
+                    "Translate this Telugu passage into natural Odia (ଓଡ଼ିଆ). Output only Odia script. " +
+                        "Preserve all details, names, negations and numbers in order.$digits No explanation.\n" +
+                        glossary + "Telugu: $source\nOdia:"
+                } else if (hints.isEmpty()) instruction +
                     "\nCorrect the translation. Use only " + to.label + " script except for names and digits. " +
                     "Do not copy the sentence. Keep all numeric literals exactly as written, in order."
                 else conciseOdiaPrompt(source, hints, retry = true)
                 val retried = sanitize(llm.generate(corrective, maxTokens = maxTokens))
-                if (retried.isEmpty() || invalid(retried)) Translation.WrongLanguage
-                else Translation.Ok(retried)
+                if (retried.isNotEmpty() && !invalid(retried)) return@withTimeoutOrNull Translation.Ok(retried)
+                // Recover only native Telugu clauses that failed both direct attempts.
+                // Keep both local steps inside the original deadline. Never speak the intermediate.
+                if (!teluguToOdia || words.count { w -> w.any { it in '\u0c00'..'\u0c7f' } } < 2) {
+                    return@withTimeoutOrNull Translation.WrongLanguage
+                }
+                val english = sanitize(llm.generate(prompt(source, from, InterpreterLanguage.ENGLISH), maxTokens))
+                if (wordTokens(english).isEmpty() || numericLiterals(english) != numbers ||
+                    needsScriptRetry(english, from, InterpreterLanguage.ENGLISH)
+                ) return@withTimeoutOrNull Translation.WrongLanguage
+                val recovered = sanitize(llm.generate(glossary + prompt(english, InterpreterLanguage.ENGLISH, to), maxTokens))
+                if (recovered.isEmpty() || invalid(recovered)) Translation.WrongLanguage else Translation.Ok(recovered)
             } ?: Translation.Timeout
         } catch (e: CancellationException) {
             throw e
@@ -106,6 +151,22 @@ class LocalTranslator(
     }
 
     private data class OdiaHint(val label: String, val pattern: Regex)
+
+    // Per-clause glossary. Never bring places or other terms forward from previous turns.
+    private fun travelTerms(source: String): List<OdiaHint> {
+        val words = wordTokens(source).toSet()
+        return buildList {
+            fun term(label: String, pattern: String, vararg forms: String) {
+                if (forms.any(words::contains)) add(OdiaHint(label, Regex(pattern, RegexOption.IGNORE_CASE)))
+            }
+            term("Puri = ପୁରୀ", "ପୁର[ୀି]|\\bPuri\\b", "పూరీ", "పూరీకి", "పూరీలో", "పూరీకు")
+            term("Cuttack = କଟକ", "କଟକ|\\bCuttack\\b", "కటక్", "కటక్‌కు", "కటక్లో")
+            term("Bhubaneswar = ଭୁବନେଶ୍ୱର", "ଭୁବନେଶ୍[ୱବ]ର|\\bBhubaneswar\\b", "భువనేశ్వర్", "భువనేశ్వరానికి")
+            term("station = ଷ୍ଟେସନ", "[ଷସ]୍ଟେ[ସଶ]|\\bstation\\b", "స్టేషన్", "స్టేషన్లో", "స్టేషనుకు")
+            term("ticket = ଟିକେଟ", "ଟିକ[େି]ଟ|\\btickets?\\b", "టికెట్", "టికెట్టు", "టికెట్లు", "టిక్కెట్")
+            term("tomorrow = ଆସନ୍ତାକାଲି", "କାଲି|କାଲୀ|ଆସନ୍ତା ଦିନ", "రేపు")
+        }
+    }
 
     private fun odiaHints(source: String): List<OdiaHint> {
         // Narrow local route for short native-script clauses with recognized, explicit details.
@@ -219,7 +280,7 @@ class LocalTranslator(
             text = text.removePrefix("```").removeSuffix("```").trim()
             text = text.replace(Regex("""</?text>""", RegexOption.IGNORE_CASE), "").trim()
             text = text.replace(
-                Regex("""^(?:translation(?:\s*\([^)]*\))?|translated text|తెలుగు|ఇంగ్లీష్|हिन्दी)\s*[:：]\s*""", RegexOption.IGNORE_CASE),
+                Regex("""^(?:translation(?:\s*\([^)]*\))?|translated text|Odia|ଓଡ଼ିଆ|తెలుగు|ఇంగ్లీష్|हिन्दी)\s*[:：]\s*""", RegexOption.IGNORE_CASE),
                 "",
             )
             if (text.length >= 2 && text.first() == '"' && text.last() == '"') {

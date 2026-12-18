@@ -14,6 +14,51 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LocalTranslatorTest {
+    @Test fun place_omission_retries_and_a_new_clause_does_not_inherit_the_destination() = runTest {
+        val llm = ScriptedModel("ଆମେ ଯିବୁ।", "ଆମେ କଟକ ଯିବୁ।", "ନମସ୍କାର।")
+        val result = translator(llm).translate("మేము కటక్ వెళ్తాము. నమస్కారం.", InterpreterLanguage.TELUGU, InterpreterLanguage.ODIA)
+        assertEquals(Translation.Ok("ଆମେ କଟକ ଯିବୁ। ନମସ୍କାର।"), result)
+        assertTrue("କଟକ" in llm.prompts.first())
+        assertTrue("କଟକ" !in llm.prompts.last())
+    }
+
+    @Test fun multiple_telugu_sentences_retry_only_the_bad_part_and_keep_order() = runTest {
+        val model = ScriptedModel("ଆମେ କାଲି ଆସିବୁ।", "టికెట్ ధర", "ଟିକେଟ ଦାମ ୨୫୦ ଟଙ୍କା।", "ବସ୍ କେବେ ଆସିବ?")
+        val progress = mutableListOf<Pair<Int, Int>>()
+        val result = translator(model).translate(
+            "మేము రేపు వస్తాము. టికెట్ ధర 250 రూపాయలు. బస్సు ఎప్పుడు వస్తుంది?",
+            InterpreterLanguage.TELUGU, InterpreterLanguage.ODIA,
+        ) { i, n -> progress += i to n }
+        assertEquals(Translation.Ok("ଆମେ କାଲି ଆସିବୁ। ଟିକେଟ ଦାମ ୨୫୦ ଟଙ୍କା। ବସ୍ କେବେ ଆସିବ?"), result)
+        assertEquals(listOf(1 to 3, 2 to 3, 3 to 3), progress)
+        assertEquals(4, model.prompts.size)
+    }
+
+    @Test fun changed_amount_in_later_part_blocks_the_whole_result() = runTest {
+        val model = ScriptedModel("ନମସ୍କାର।", "ଦାମ 25 ଟଙ୍କା।", "ଦାମ 20 ଟଙ୍କା।", "Price 25 rupees.")
+        assertEquals(Translation.WrongLanguage, translator(model).translate(
+            "నమస్కారం।ధర 250 రూపాయలు.", InterpreterLanguage.TELUGU, InterpreterLanguage.ODIA,
+        ))
+    }
+
+    @Test fun local_bridge_requires_valid_numbers_in_both_steps() = runTest {
+        val text = "టికెట్ ధర 250 రూపాయలు."
+        for (amount in listOf("250", "500")) {
+            val odia = "ଟିକେଟ ଦାମ $amount ଟଙ୍କା।"
+            val model = ScriptedModel(text, text, "The ticket costs 250 rupees.", "Odia: $odia")
+            val result = translator(model).translate(text, InterpreterLanguage.TELUGU, InterpreterLanguage.ODIA)
+            assertEquals(if (amount == "250") Translation.Ok(odia) else Translation.WrongLanguage, result)
+            assertEquals(4, model.calls)
+        }
+    }
+
+    @Test fun unpunctuated_speech_preserves_all_words_and_numeric_literals() {
+        val text = List(22) { "టికెట్ ధర 12.50 రూపాయలు తర్వాత 09:30 బస్సు 001/002" }.joinToString(" ")
+        val parts = TranslationSegments.split(text)
+        assertTrue(parts.size > 4 && parts.all { it.length in 1..160 })
+        assertEquals(text, parts.joinToString(" "))
+    }
+
     private fun translator(
         llm: LlmEngine = FakeLlmEngine(listOf("నమస్కారం")),
         installed: Boolean = true,

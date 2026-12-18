@@ -2,14 +2,11 @@ package com.example.myassistant.ui
 
 import com.example.myassistant.core.CaptureStage
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -49,8 +46,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -64,8 +59,7 @@ import com.example.myassistant.llm.PrivateLensEngine
 
 /**
  * Full-duplex "Live Voice" overlay (On-Device Gemini Live).
- * Shows a reactive pulsing orb, live barge-in status, real-time transcript/reply preview,
- * tap-orb-to-interrupt, and a one-tap End Live control.
+ * The mascot reflects voice activity. Exit stays pinned while the content scrolls.
  */
 @Composable
 internal fun LiveVoiceOverlay(
@@ -77,6 +71,8 @@ internal fun LiveVoiceOverlay(
     streamingResponse: String,
     bargeInTriggered: Boolean,
     lastResponse: String?,
+    request: String = "",
+    captureError: String? = null,
     approval: ApprovalPrompt? = null,
     onApproval: (Boolean) -> Unit = {},
     onInterrupt: () -> Unit,
@@ -86,33 +82,8 @@ internal fun LiveVoiceOverlay(
 ) {
     BackHandler { onEndLive() }
     val colors = MaterialTheme.colorScheme
-    val smoothLevel by animateFloatAsState(
-        targetValue = voiceLevel.coerceIn(0f, 1f),
-        animationSpec = tween(80),
-        label = "live-level",
-    )
-    val pulseTransition = rememberInfiniteTransition(label = "live-orb-pulse")
-    val ambientPulse by pulseTransition.animateFloat(
-        initialValue = 0.96f,
-        targetValue = 1.08f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "live-ambient-scale",
-    )
-    val orbColor by animateColorAsState(
-        targetValue = when {
-            bargeInTriggered -> colors.tertiary
-            state == AssistantState.LISTENING -> colors.primary
-            state == AssistantState.THINKING -> colors.secondary
-            state == AssistantState.SPEAKING -> colors.tertiary
-            else -> colors.primary
-        },
-        animationSpec = tween(250),
-        label = "live-orb-color",
-    )
     val statusHeadline = when {
+        captureError != null -> "Voice input paused"
         state == AssistantState.LISTENING -> captureLabel(captureStage)
         bargeInTriggered -> "Interrupted"
         state == AssistantState.THINKING -> "Thinking on-device…"
@@ -124,185 +95,198 @@ internal fun LiveVoiceOverlay(
         modifier = Modifier.fillMaxSize(),
         color = colors.background,
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween,
-        ) {
-            // Top bar
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(10.dp)
-                            .clip(CircleShape)
-                            .background(colors.primary),
-                    )
-                    Text(
-                        text = "$assistantName Live",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onBackground,
-                    )
-                }
-                Surface(
-                    shape = CircleShape,
-                    color = colors.secondaryContainer,
-                ) {
-                    Text(
-                        text = if (tapToInterruptOnly) "Preview · On-device" else "Full-Duplex · On-Device",
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSecondaryContainer,
-                    )
-                }
-            }
-
-            // Center reactive animated voice figure + live transcript
+        BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            val compact = maxHeight < 600.dp || maxWidth < 360.dp
+            val figureSize = if (compact) 132.dp else minOf(maxWidth * .76f, (maxHeight * .34f).coerceIn(176.dp, 312.dp))
             Column(
+                modifier = Modifier
+                    .widthIn(max = 640.dp)
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = if (compact) 12.dp else 24.dp, vertical = 10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(24.dp),
-                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.SpaceBetween,
             ) {
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .size(220.dp)
-                        .semantics {
-                            contentDescription = if (state == AssistantState.SPEAKING) "Interrupt assistant" else "Live voice orb"
-                        }
-                        .clickable(role = Role.Button) {
-                            if (state == AssistantState.SPEAKING) onInterrupt()
-                        },
+                Column(
+                    modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(if (compact) 10.dp else 20.dp, Alignment.CenterVertically),
                 ) {
-                    AnimatedVoiceFigure(
-                        state = state,
-                        voiceLevel = smoothLevel,
-                        bargeInTriggered = bargeInTriggered,
-                        orbSize = 220.dp,
-                        primaryColor = colors.primary,
-                        thinkingColor = colors.secondary,
-                        speakingColor = colors.tertiary,
-                        dotColor = colors.onPrimary,
-                    )
-                }
-
-                Text(
-                    text = statusHeadline,
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.onBackground,
-                    textAlign = TextAlign.Center,
-                )
-
-                val previewText = when {
-                    liveTranscript.isNotBlank() -> liveTranscript
-                    streamingResponse.isNotBlank() -> streamingResponse
-                    !lastResponse.isNullOrBlank() -> lastResponse
-                    tapToInterruptOnly -> "Speak when listening. Tap to interrupt playback."
-                    else -> "Speak naturally. You can interrupt me mid-sentence at any time."
-                }
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    color = colors.surfaceContainerHigh,
-                    border = BorderStroke(1.dp, colors.outlineVariant),
-                ) {
-                    Text(
-                        text = previewText,
-                        modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.onSurface,
-                        maxLines = 5,
-                        overflow = TextOverflow.Ellipsis,
-                        textAlign = TextAlign.Center,
-                    )
-                }
-            }
-
-            if (approval != null) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = colors.surfaceVariant,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Text(
-                            text = approval.preview,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.onSurface,
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            OutlinedButton(
-                                onClick = { onApproval(false) },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("Cancel")
-                            }
-                            Button(
-                                onClick = { onApproval(true) },
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("Approve")
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (onEditTranscript != null) {
-                OutlinedButton(onClick = onEditTranscript, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text("End Live and edit transcript")
-                }
-            }
-
-            // Bottom controls
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (state == AssistantState.SPEAKING) {
-                    OutlinedButton(
-                        onClick = onInterrupt,
-                        modifier = Modifier.heightIn(min = 50.dp),
-                        shape = CircleShape,
-                    ) {
-                        Text("Interrupt now")
-                    }
-                }
-                Button(
-                    onClick = onEndLive,
-                    modifier = Modifier.heightIn(min = 50.dp),
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.error,
-                        contentColor = colors.onError,
-                    ),
-                ) {
+                    // Top bar
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        AssistantGlyph(AssistantIcon.STOP, Modifier.size(16.dp), colors.onError)
-                        Text("End Live", fontWeight = FontWeight.SemiBold)
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .clip(CircleShape)
+                                    .background(if (captureError != null) colors.error else colors.primary),
+                            )
+                            Text(
+                                text = "$assistantName Live",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.onBackground,
+                            )
+                        }
+                        if (!compact) Surface(
+                            shape = CircleShape,
+                            color = colors.secondaryContainer,
+                        ) {
+                            Text(
+                                text = if (tapToInterruptOnly) "Preview · On-device" else "Full-Duplex · On-Device",
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSecondaryContainer,
+                            )
+                        }
+                    }
+
+                    // Center reactive animated voice figure + live transcript
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 16.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.size(figureSize).then(
+                                if (state == AssistantState.SPEAKING) Modifier
+                                    .semantics { contentDescription = "Interrupt assistant" }
+                                    .clickable(role = Role.Button, onClick = onInterrupt)
+                                else Modifier,
+                            ),
+                        ) {
+                            AnimatedVoiceFigure(
+                                state = state,
+                                voiceLevel = voiceLevel,
+                                bargeInTriggered = bargeInTriggered,
+                                cue = androidx.compose.runtime.remember(state, request, captureError) {
+                                    if (captureError == com.example.myassistant.core.Spoken.DIDNT_CATCH &&
+                                        state != AssistantState.LISTENING) MascotCue.CONFUSED
+                                    else mascotCue(state, request, captureError != null)
+                                },
+                                orbSize = figureSize,
+                            )
+                        }
+
+                        Text(
+                            text = statusHeadline,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (captureError != null) colors.error else colors.onBackground,
+                            textAlign = TextAlign.Center,
+                        )
+
+                        val previewText = when {
+                            captureError != null -> captureError
+                            liveTranscript.isNotBlank() -> liveTranscript
+                            streamingResponse.isNotBlank() -> streamingResponse
+                            !lastResponse.isNullOrBlank() -> lastResponse
+                            tapToInterruptOnly -> "Speak when listening. Tap to interrupt playback."
+                            else -> "Speak naturally. You can interrupt me mid-sentence at any time."
+                        }
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(20.dp),
+                            color = if (captureError != null) colors.errorContainer else colors.surfaceContainerHigh,
+                            border = BorderStroke(1.dp, colors.outlineVariant),
+                        ) {
+                            Text(
+                                text = previewText,
+                                modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (captureError != null) colors.onErrorContainer else colors.onSurface,
+                                maxLines = 5,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+
+                    if (approval != null) {
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = colors.surfaceVariant,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Text(
+                                    text = approval.preview,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.onSurface,
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { onApproval(false) },
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text("Cancel")
+                                    }
+                                    Button(
+                                        onClick = { onApproval(true) },
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        Text("Approve")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (onEditTranscript != null) {
+                        OutlinedButton(onClick = onEditTranscript, modifier = Modifier.heightIn(min = 48.dp)) {
+                            Text("End Live and edit transcript")
+                        }
+                    }
+
+                }
+                // Keep End Live reachable while the transcript or an approval scrolls.
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (state == AssistantState.SPEAKING) {
+                        OutlinedButton(
+                            onClick = onInterrupt,
+                            modifier = Modifier.weight(1f).heightIn(min = 50.dp),
+                            shape = CircleShape,
+                        ) {
+                            Text("Interrupt")
+                        }
+                    }
+                    Button(
+                        onClick = onEndLive,
+                        modifier = Modifier.weight(1f).heightIn(min = 50.dp),
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.error,
+                            contentColor = colors.onError,
+                        ),
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            AssistantGlyph(AssistantIcon.STOP, Modifier.size(16.dp), colors.onError)
+                            Text("End Live", fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             }

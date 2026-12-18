@@ -8,6 +8,26 @@ import org.junit.Test
 
 class PersonalKnowledgeIndexTest {
 
+    @Test fun filtering_precedes_loading_and_a_narrow_cache_does_not_hide_other_sources() = runTest {
+        var chats = 0
+        var facts = 0
+        var notes = 0
+        val index = PersonalKnowledgeIndex(
+            loadNotes = { notes++; listOf(NoteEntity(text = "Cedar station", createdAt = 1L)) },
+            loadMemories = { facts++; listOf("Cedar station map") },
+            loadChats = { chats++; emptyList() },
+        )
+        assertTrue(index.formatForGemma("Cedar station").isNotEmpty())
+        assertEquals(0, chats)
+        assertEquals(0, facts)
+        assertEquals("memory", index.search("Cedar", allowedSources = setOf("memory")).single().source)
+        assertEquals(1, notes)
+        assertEquals(0, chats)
+        assertEquals(1, index.stats().notes)
+        assertEquals(1, chats)
+        assertEquals(1, index.stats().memories)
+    }
+
     @Test
     fun ranks_relevant_matches_across_notes_reminders_memory_and_chats() = runTest {
         val now = System.currentTimeMillis()

@@ -272,7 +272,7 @@ class WebApprovalTest {
     @Test
     fun unconfigured_search_uses_the_browser_only_after_confirmation() = runTest {
         val opened = mutableListOf<String>()
-        val web = WebSkill({ true }, { true }, { emptyList() }, SearchCache()) { _, query -> opened += query }
+        val web = WebSkill({ true }, { true }, { emptyList() }, SearchCache(), openBrowser = { _, query -> opened += query })
         val router = SkillRouter(listOf(web))
         val prompt = router.handle(stubContext, Utterance("Find online Mount Everest height"))
         assertTrue(prompt.display.startsWith("Google Search in your browser"))

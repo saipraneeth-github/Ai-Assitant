@@ -1,5 +1,7 @@
 package com.example.myassistant.skills
 
+import android.app.Notification
+import com.example.myassistant.service.eligibleAlert
 import com.example.myassistant.core.Confirm
 import com.example.myassistant.core.SkillRouter
 import com.example.myassistant.core.Utterance
@@ -85,6 +87,46 @@ class NotificationPrivacyTest {
         }.handle(stubContext, Utterance("read my notifications"))
         assertEquals("I couldn't access notifications. Check Android settings or try again.", response.spoken)
         assertEquals(emptyList<String>(), response.keyPoints)
+    }
+
+    @Test fun email_checks_only_the_count_and_never_loads_labels() = runTest {
+        val skill = NotificationSkill(locked = { false }, hasAccess = { true }, mailCount = { 1 },
+            snapshot = { error("must not load app labels") })
+        val router = SkillRouter(listOf(skill))
+        for (command in listOf("Check my email", "Do I have any new emails?", "How many email alerts do I have?")) {
+            assertEquals("1 active email alert.", router.handle(stubContext, Utterance(command)).spoken)
+        }
+        assertNull(skill.match(Utterance("email my boss")))
+        assertNull(skill.match(Utterance("show my email password")))
+        assertEquals("0 active email alerts", NotificationSkill.mailLabel(0))
+    }
+
+    @Test fun mail_fails_closed_after_lock_or_revocation() = runTest {
+        var locked = false
+        val skill = NotificationSkill(locked = { locked }, hasAccess = { true },
+            mailCount = { locked = true; 8 })
+        val request = Utterance("check my email")
+        assertEquals("Unlock your phone to check notifications.",
+            SkillRouter(listOf(skill)).handle(stubContext, request).spoken)
+        val revoked = NotificationSkill(locked = { false }, hasAccess = { true },
+            mailCount = { throw SecurityException() })
+        assertTrue(SkillRouter(listOf(revoked)).handle(stubContext, request).spoken.contains("unavailable"))
+        val denied = NotificationSkill(locked = { false }, hasAccess = { false },
+            mailCount = { error("must not read") })
+        assertTrue(SkillRouter(listOf(denied)).handle(stubContext, request).pending is Confirm)
+    }
+
+    @Test fun email_filter_excludes_summaries_private_secrets_and_other_categories() {
+        fun included(own: Boolean = false, visibility: Int = Notification.VISIBILITY_PRIVATE,
+                     flags: Int = 0, category: String? = Notification.CATEGORY_EMAIL) =
+            eligibleAlert(own, visibility, flags, category, emailOnly = true)
+        assertTrue(included())
+        assertTrue(!included(own = true))
+        assertTrue(!included(visibility = Notification.VISIBILITY_SECRET))
+        assertTrue(!included(flags = Notification.FLAG_GROUP_SUMMARY or Notification.FLAG_AUTO_CANCEL))
+        assertTrue(!included(category = Notification.CATEGORY_MESSAGE))
+        assertTrue(!included(category = null))
+        assertTrue(eligibleAlert(false, Notification.VISIBILITY_PUBLIC, 0, null, emailOnly = false))
     }
 
     private fun router(snapshot: () -> List<NotificationAppMetadata>?): SkillRouter =

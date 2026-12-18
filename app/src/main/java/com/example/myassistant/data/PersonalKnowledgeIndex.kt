@@ -64,6 +64,7 @@ class PersonalKnowledgeIndex(
     private var cachedAtMs: Long = 0L
     @Volatile
     private var generation: Long = 0L
+    private var cachedScope: Set<String>? = null
     private var cachedDocs: List<IndexedDoc> = emptyList()
     private var cachedStats: IndexStats = IndexStats(0, 0, 0, 0, 0, 0, 0, 0, false)
 
@@ -101,10 +102,13 @@ class PersonalKnowledgeIndex(
 
         // OfflineAnswer already reads fresh saved facts, reminders and only the active chat.
         // Explicit personal search can still find all sources.
-        val corpus = ensureLoaded()
-        val docs = if (implicit) corpus.filterNot {
-            it.source == "memory" || it.source == "reminder" || it.source.startsWith("Past chat (")
-        } else if (allowedSources != null) corpus.filter { it.source in allowedSources } else corpus
+        val scope = if (implicit) {
+            val safe = setOf("note", "List", "Place", "Document")
+            allowedSources?.intersect(safe) ?: safe
+        } else allowedSources?.toSet()
+        if (scope != null && scope.isEmpty()) return emptyList()
+        val corpus = ensureLoaded(scope)
+        val docs = if (scope == null) corpus else corpus.filter { it.source in scope }
         if (docs.isEmpty()) return emptyList()
 
         val queryEmbedding = withContext(Dispatchers.Default) {
@@ -193,25 +197,26 @@ class PersonalKnowledgeIndex(
     }
 
     /** Formats top personal hits into compact single-line strings ready for Gemma prompt grounding. */
-    suspend fun formatForGemma(query: String, limit: Int = 4, maxTotalChars: Int = 900): List<String> {
+    suspend fun formatForGemma(query: String, limit: Int = 4, maxTotalChars: Int = 900, allowedSources: Set<String>? = null): List<String> {
         if (tokenize(query).size < 2 && query.trim().length < 12) return emptyList()
-        return ranked(query, limit, maxTotalChars, minScore = 0.55, implicit = true)
+        return ranked(query, limit, maxTotalChars, minScore = 0.55, implicit = true, allowedSources = allowedSources)
             .map { "[${it.source}] ${it.text.replace(Regex("\\s+"), " ").take(220)}" }
     }
 
-    private suspend fun ensureLoaded(): List<IndexedDoc> = cacheLock.withLock {
+    private suspend fun ensureLoaded(scope: Set<String>? = null): List<IndexedDoc> = cacheLock.withLock {
+        fun includes(source: String) = scope == null || source in scope
         val now = clockMs()
         val startGen = generation
-        if (cachedAtMs > 0L && (now - cachedAtMs) < CACHE_TTL_MS && cachedDocs.isNotEmpty()) {
+        if (cachedScope == scope && cachedAtMs > 0L && (now - cachedAtMs) < CACHE_TTL_MS && cachedDocs.isNotEmpty()) {
             return cachedDocs
         }
-        val notes = loadSafely(emptyList()) { loadNotes() }
-        val reminders = loadSafely(emptyList()) { loadReminders() }
-        val memories = loadSafely(emptyList()) { loadMemories() }
-        val chats = loadSafely(emptyList()) { loadChats() }
-        val lists = loadSafely(emptyList()) { loadLists() }
-        val places = loadSafely(emptyMap()) { loadPlaces() }
-        val documents = loadSafely(emptyList()) { loadDocuments() }
+        val notes = if (includes("note")) loadSafely(emptyList()) { loadNotes() } else emptyList()
+        val reminders = if (includes("reminder")) loadSafely(emptyList()) { loadReminders() } else emptyList()
+        val memories = if (includes("memory")) loadSafely(emptyList()) { loadMemories() } else emptyList()
+        val chats = if (includes("Past chat (you)") || includes("Past chat (assistant)")) loadSafely(emptyList()) { loadChats() } else emptyList()
+        val lists = if (includes("List")) loadSafely(emptyList()) { loadLists() } else emptyList()
+        val places = if (includes("Place")) loadSafely(emptyMap()) { loadPlaces() } else emptyMap()
+        val documents = if (includes("Document")) loadSafely(emptyList()) { loadDocuments() } else emptyList()
 
         val engine = embeddingEngine?.takeIf { it.isAvailable }
         val built = withContext(Dispatchers.Default) {
@@ -249,16 +254,17 @@ class PersonalKnowledgeIndex(
                 session.messages.takeLast(12).forEach { msg ->
                     if (msg.text.length >= 12) {
                         val role = if (msg.isUser) "Past chat (you)" else "Past chat (assistant)"
-                        addDoc(docs, role, msg.text, msg.timestampMs, engine)
+                        if (includes(role)) addDoc(docs, role, msg.text, msg.timestampMs, engine)
                     }
                 }
             }
             docs
         }
 
+        cachedScope = scope
         cachedDocs = built
         cachedAtMs = if (generation == startGen) now else 0L
-        cachedStats = IndexStats(
+        if (scope == null) cachedStats = IndexStats(
             totalChunks = built.size,
             notes = notes.size,
             reminders = reminders.size,

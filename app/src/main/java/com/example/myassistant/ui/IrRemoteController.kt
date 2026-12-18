@@ -82,8 +82,22 @@ internal class IrRemoteController(
         _irStatusMessage.value = message
     }
 
-    fun refreshIrRemotes() {
+    private fun updateStorage(action: suspend () -> Unit) {
         scope.launch {
+            try {
+                action()
+            } catch (_: IrMacroStore.Full) {
+                _irStatusMessage.value = "All 32 macro slots are full. Delete a macro before adding another."
+            } catch (_: IOException) {
+                _irStatusMessage.value = "Could not update remotes. Check available storage and retry."
+            } catch (_: SecurityException) {
+                _irStatusMessage.value = "Unable to access saved remotes."
+            }
+        }
+    }
+
+    fun refreshIrRemotes() {
+        updateStorage {
             _irSavedRemotes.value = irRemoteStore.list()
             _irMacros.value = irMacroStore.list()
         }
@@ -91,7 +105,7 @@ internal class IrRemoteController(
 
     fun saveIrMacro(name: String, steps: List<IrMacroStep>) {
         if (name.isBlank() || steps.isEmpty()) return
-        scope.launch {
+        updateStorage {
             val saved = irMacroStore.save(IrMacro(id = "", name = name.trim(), steps = steps))
             _irMacros.value = irMacroStore.list()
             _irStatusMessage.value = "Saved IR macro \"${saved.name}\" (${saved.steps.size} steps)."
@@ -99,7 +113,7 @@ internal class IrRemoteController(
     }
 
     fun deleteIrMacro(id: String) {
-        scope.launch {
+        updateStorage {
             irMacroStore.delete(id)
             _irMacros.value = irMacroStore.list()
         }
@@ -115,32 +129,16 @@ internal class IrRemoteController(
             return
         }
         irMacroJob = scope.launch {
-            val allProfiles = irRemoteStore.list() + IrDatabase.builtInProfiles
-            var sent = 0
-            for ((idx, step) in macro.steps.withIndex()) {
-                val profile = allProfiles.firstOrNull {
-                    it.name.equals(step.profileQuery, ignoreCase = true) ||
-                        it.category.equals(step.profileQuery, ignoreCase = true) ||
-                        it.brand.equals(step.profileQuery, ignoreCase = true)
-                }
-                val normTarget = step.buttonName.lowercase().replace(Regex("[^a-z0-9]"), "")
-                val signal = profile?.signals?.firstOrNull {
-                    it.name.equals(step.buttonName, ignoreCase = true)
-                } ?: profile?.signals?.firstOrNull {
-                    it.name.lowercase().replace(Regex("[^a-z0-9]"), "") == normTarget
-                } ?: profile?.signals?.firstOrNull {
-                    normTarget.isNotEmpty() && it.name.lowercase().replace(Regex("[^a-z0-9]"), "").contains(normTarget)
-                }
-                if (signal != null && irHardware.transmit(signal).isSuccess) {
-                    sent++
-                }
-                if (idx < macro.steps.lastIndex) delay(step.delayAfterMs.coerceIn(150L, 2_000L))
-            }
-            _irStatusMessage.value = "Macro \"${macro.name}\": sent $sent/${macro.steps.size} IR signals."
+            _irStatusMessage.value = com.example.myassistant.skills.IrSkill(irHardware, irRemoteStore)
+                .executeMacro(macro).display
         }
     }
 
     fun transmitIrSignal(remoteName: String, signal: IrSignal) {
+        if (irMacroJob?.isActive == true || irSweepJob?.isActive == true) {
+            _irStatusMessage.value = "Wait for the current IR action to finish."
+            return
+        }
         scope.launch {
             irHardware.transmit(signal).fold(
                 onSuccess = { wave ->
@@ -171,6 +169,10 @@ internal class IrRemoteController(
         opticalSample: (() -> IrOpticalSample?)?,
         singleStep: Boolean,
     ) {
+        if (irMacroJob?.isActive == true) {
+            _irStatusMessage.value = "Wait for the current IR action to finish."
+            return
+        }
         if (irSweepJob?.isActive == true || _irSweepState.value.saving) return
         if (!irSupported) {
             _irStatusMessage.value = "This phone has no IR blaster hardware."
@@ -326,7 +328,11 @@ internal class IrRemoteController(
     }
 
     fun saveIrProfile(profile: IrRemoteProfile) {
-        scope.launch {
+        if (profile.signals.isEmpty()) {
+            _irStatusMessage.value = "Choose a remote with at least one button."
+            return
+        }
+        updateStorage {
             val saved = irRemoteStore.save(profile)
             _irSavedRemotes.value = irRemoteStore.list()
             _irStatusMessage.value = "Saved \"${saved.name}\" to IR remotes."
@@ -339,11 +345,11 @@ internal class IrRemoteController(
         irText: String,
         onSaved: (IrRemoteProfile) -> Unit,
     ) {
-        scope.launch {
+        updateStorage {
             val saved = irRemoteStore.importFlipperIr(name, category, irText)
             if (saved == null) {
                 _irStatusMessage.value = "No valid Flipper .ir signals found."
-                return@launch
+                return@updateStorage
             }
             _irSavedRemotes.value = irRemoteStore.list()
             _irStatusMessage.value = "Imported \"${saved.name}\" (${saved.signals.size} signals)."
@@ -352,7 +358,7 @@ internal class IrRemoteController(
     }
 
     fun deleteIrRemote(id: String) {
-        scope.launch {
+        updateStorage {
             irRemoteStore.delete(id)
             _irSavedRemotes.value = irRemoteStore.list()
         }

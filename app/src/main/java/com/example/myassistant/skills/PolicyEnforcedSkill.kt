@@ -40,8 +40,17 @@ internal class PolicyEnforcedSkill(
         return guardDeferredActions(response, key)
     }
 
-    private suspend fun permission(key: String): ToolPermission =
-        policies.effective(key, ToolPolicyCatalog.defaultFor(key))
+    private suspend fun permission(key: String): ToolPermission {
+        val parent = when (key) {
+            "clear_list" -> "list"
+            "clear_memory" -> "memory"
+            else -> null
+        }
+        if (parent != null && policies.effective(parent, ToolPolicyCatalog.defaultFor(parent)) == ToolPermission.DISABLED) {
+            return ToolPermission.DISABLED
+        }
+        return policies.effective(key, ToolPolicyCatalog.defaultFor(key))
+    }
 
     private fun disabled() = AssistantResponse("That tool is turned off in Settings.")
 

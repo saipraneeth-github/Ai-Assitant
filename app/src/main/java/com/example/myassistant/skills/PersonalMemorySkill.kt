@@ -6,6 +6,7 @@ import com.example.myassistant.core.Match
 import com.example.myassistant.core.Skill
 import com.example.myassistant.core.SkillContext
 import com.example.myassistant.core.Utterance
+import com.example.myassistant.data.MemoryEditResult
 import com.example.myassistant.data.PersonalMemoryStore
 import java.io.IOException
 
@@ -55,8 +56,11 @@ class PersonalMemorySkill(private val store: PersonalMemoryStore) : Skill {
                 if (entry.isNullOrBlank()) {
                     AssistantResponse("What would you like me to remember?")
                 } else {
-                    store.remember(entry)
-                    AssistantResponse("Saved to memory.")
+                    when (store.addResult(entry)) {
+                        MemoryEditResult.SAVED -> AssistantResponse("Saved to memory.")
+                        MemoryEditResult.DUPLICATE -> AssistantResponse("This fact is already saved.")
+                        else -> AssistantResponse("What would you like me to remember?")
+                    }
                 }
             }
         }

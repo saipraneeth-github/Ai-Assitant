@@ -172,6 +172,21 @@ class LocalIntentFallbackTest {
         assertEquals("Handled.", result.spoken)
     }
 
+    @Test fun unrelated_tool_prompt_cannot_see_prior_request() = runTest {
+        val model = QueuedLlm(
+            """{"intent":"clarify","question":"Which item?"}""",
+            """{"intent":"clarify","question":"Which timer?"}""",
+        )
+        val fallback = LocalIntentFallback(model, RecordingSkill("timer"), RecordingSkill("reminder"))
+        val router = SkillRouter(emptyList(), localFallback = fallback::handle)
+        val first = router.handle(stubContext, Utterance("Could you start a quick countdown for Cedar?"))
+        router.handle(stubContext, Utterance("cancel"), checkNotNull(first.pending))
+        router.handle(stubContext, Utterance("Could you start a quick countdown for Maple?"))
+        assertEquals(2, model.prompts.size)
+        assertTrue(model.prompts.last().contains("Maple"))
+        assertFalse(model.prompts.last().contains("Cedar", ignoreCase = true))
+    }
+
     @Test fun clarify_on_timer_and_follow_up_instead_revision_both_pass_verification() = runTest {
         val timer = RecordingSkill("timer", exact = "set a timer for ten minutes")
         var now = 1_000_000L

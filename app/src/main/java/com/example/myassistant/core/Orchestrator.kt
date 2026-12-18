@@ -52,10 +52,14 @@ class Orchestrator(
     private val _state = MutableStateFlow(AssistantState.IDLE)
     val state: StateFlow<AssistantState> = _state
     internal var onVoicePhase: (VoicePhase) -> Unit = {}
+    internal val indianEnglish = IndianEnglishSpeech()
+    internal var useIndianEnglish: suspend () -> Boolean = { false }
     private val _approval = MutableStateFlow<ApprovalPrompt?>(null)
     val approval: StateFlow<ApprovalPrompt?> = _approval
     private val _liveTranscript = MutableStateFlow("")
     val liveTranscript: StateFlow<String> = _liveTranscript
+    private val _captureError = MutableStateFlow<String?>(null)
+    internal val captureError: StateFlow<String?> = _captureError
     private val _captureStage = MutableStateFlow(CaptureStage.PREPARING)
     internal val captureStage: StateFlow<CaptureStage> = _captureStage
     private val _voiceLevel = MutableStateFlow(0f)
@@ -189,6 +193,7 @@ class Orchestrator(
         if (text.isBlank() || _state.value != AssistantState.IDLE || _liveVoiceActive.value || job?.isActive == true ||
             currentCorrection(id) == null
         ) return false
+        currentCorrection(id)?.let { indianEnglish.learn(it.text, text) }
         _transcriptCorrection.value = null
         onText(text)
         return true
@@ -512,7 +517,7 @@ class Orchestrator(
                             continue
                         }
                         if (keepListening && (completedTurns > 0 || liveMode) && pending == null &&
-                            result.reason in setOf(SttFailure.NO_MATCH, SttFailure.TIMEOUT, SttFailure.BUSY, SttFailure.OTHER)
+                            result.reason in setOf(SttFailure.NO_MATCH, SttFailure.TIMEOUT)
                         ) {
                             // User finished talking or recognizer yielded after a follow-up turn; exit voice mode quietly.
                             again = false
@@ -525,7 +530,13 @@ class Orchestrator(
                                 _events.emit(AssistantEvent.PermissionNeeded(MIC_PERMISSION))
                             }
                         }
-                        speakPrompt(failureMessage(result.reason))
+                        val message = failureMessage(result.reason)
+                        _captureError.value = message
+                        try {
+                            speakPrompt(message)
+                        } finally {
+                            _captureError.value = null
+                        }
                         clearPending()
                         again = false
                     }
@@ -542,14 +553,18 @@ class Orchestrator(
                             break
                         }
                         consecutiveLiveTimeouts = 0
-                        val normalizedEnd = Utterance(result.text).text
+                        val command = if (pending == null && !isConfirming) {
+                            val heard = voiceCommand(result.text)
+                            if (useIndianEnglish()) indianEnglish.repair(heard) else heard
+                        } else result.text
+                        val normalizedEnd = Utterance(command).text
                         if (keepListening && (completedTurns > 0 || liveMode) && pending == null &&
                             normalizedEnd in voiceStopPhrases
                         ) {
                             speakPrompt("Okay.")
                             again = false
                         } else {
-                            again = respond(result.text, voice = true, keepOpen = keepListening, liveMode = liveMode, fromMic = true)
+                            again = respond(command, voice = true, keepOpen = keepListening, liveMode = liveMode, fromMic = true)
                             completedTurns++
                         }
                     }
@@ -712,6 +727,17 @@ class Orchestrator(
         private const val MIC_PERMISSION = "android.permission.RECORD_AUDIO"
         val retryableSpeechFailures = setOf(SttFailure.NO_MATCH, SttFailure.TIMEOUT, SttFailure.BUSY, SttFailure.OTHER)
         private val nonSpeechTagRegex = Regex("""^(?:\([^)]{1,40}\)|\[[^\]]{1,40}\]|\*[^*]{1,40}\*|<[^>]{1,40}>|[♪♫\s.,!?-]+)+$""")
+
+        // Only repair an isolated microphone greeting. Never rewrite typed HRV questions,
+        // quoted text, contact names or pending confirmations.
+        private val misheardGreeting = Regex("""(?:(?:hey|hi|hello) +)?h[ .-]*r[ .-]*v""")
+        private val addressed = Regex("""^(?:hey|hello|hi)\s+jarvis\b[\s,.:!?]+""", RegexOption.IGNORE_CASE)
+        internal fun voiceCommand(raw: String): String {
+            val clean = Utterance(raw).text
+            if (clean == "jarvis" || misheardGreeting.matches(clean)) return "Hey Jarvis"
+            val trimmed = raw.trim()
+            return CricketQuery.voice(addressed.replaceFirst(trimmed, "").ifBlank { raw })
+        }
 
         internal fun isNonSpeechNoise(raw: String, confirming: Boolean = false): Boolean {
             val trimmed = raw.trim()

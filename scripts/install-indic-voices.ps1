@@ -3,13 +3,14 @@ param(
     [string[]]$Language = @('or'),
     [string]$Adb = 'adb',
     [switch]$Cached,
-    [switch]$DownloadOnly
+    [switch]$DownloadOnly,
+    [switch]$Preview
 )
 
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
 $cache = Join-Path $project '.gradle/indic-voice-packs'
-$app = 'com.example.myassistant'
+$app = if ($Preview) { 'com.example.myassistant.englishqa' } else { 'com.example.myassistant' }
 $models = @{
     or = @('odia', '3e5000e9af5e76f508a7f79b4e965343cab1fe7e')
     bn = @('bengali', '0a0f0eebe61646138f5968248c2680219d589db8')
@@ -131,5 +132,5 @@ foreach ($code in $Language) {
             Install-VoiceFile $source $target $sha
         }
     }
-    Write-Output "Installed $name into MyAssistant"
+    Write-Output "Installed $name into $app"
 }

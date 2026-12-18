@@ -155,7 +155,8 @@ class ConversationStoragePhoneTest {
             val question = "Which stop was second?"
             val p = ask(question)
             val payload = JSONObject(p.substringAfterLast('\n'))
-            assertEquals(6, payload.getJSONArray("recent").length())
+            assertEquals(0, payload.getJSONArray("recent").length())
+            assertFalse(p.contains("Other subject"))
             assertTrue(payload.getJSONArray("older").toString().contains("Vizag on 17 July"))
             assertFalse(p.contains("Hampi"))
             timeline.open(control.id)

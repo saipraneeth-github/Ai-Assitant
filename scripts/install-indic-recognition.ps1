@@ -3,12 +3,13 @@ param(
     [string[]]$Language = @('te', 'or'),
     [string]$Adb = 'adb',
     [switch]$Cached,
-    [switch]$DownloadOnly
+    [switch]$DownloadOnly,
+    [switch]$Preview
 )
 
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
-$app = 'com.example.myassistant'
+$app = if ($Preview) { 'com.example.myassistant.englishqa' } else { 'com.example.myassistant' }
 $wheelSource = 'https://files.pythonhosted.org/packages/6a/60/2fa469a2ee674c35ab48821a1039762ae7b9d0b88188ac1012e779477f76/onnx_asr-0.12.0-py3-none-any.whl'
 $packs = @{
     te = @{
@@ -103,5 +104,5 @@ foreach ($code in $Language) {
             & $Adb -d shell rm -f $temporary | Out-Null
         }
     }
-    Write-Output "Installed $($pack.Name) offline microphone recognition into MyAssistant."
+    Write-Output "Installed $($pack.Name) offline microphone recognition into $app."
 }

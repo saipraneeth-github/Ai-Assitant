@@ -23,6 +23,8 @@ internal class BriefingSkill(
     private val weather: WeatherSkill,
     private val countNotifications: (SkillContext) -> Int = ::visibleBriefingNotifications,
     private val nowMillis: () -> Long = System::currentTimeMillis,
+    private val locked: (SkillContext) -> Boolean,
+    private val policy: suspend (String) -> ToolPermission = { ToolPermission.AUTO_RUN },
     private val homeCity: suspend () -> String,
 ) : Skill {
     override val id = "briefing"
@@ -39,14 +41,22 @@ internal class BriefingSkill(
     }
 
     override suspend fun run(ctx: SkillContext, utterance: Utterance, match: Match): AssistantResponse {
+        fun mustUnlock() = try { locked(ctx) } catch (_: SecurityException) { true }
+        val unlock = AssistantResponse("Unlock your phone to hear a briefing.")
+        if (mustUnlock()) return unlock
+        val canReadReminders = policy("reminder") == ToolPermission.AUTO_RUN
         match.slots["agenda"]?.let { day ->
-            val date = java.time.LocalDate.now().plusDays(if (day == "tomorrow") 1L else 0L)
-            return reminderAgenda(day, date, java.time.ZoneId.systemDefault(), reminderDao.pending())
+            if (!canReadReminders) return AssistantResponse("Ask for reminders separately or review your tool settings.")
+            val zone = java.time.ZoneId.systemDefault()
+            val today = java.time.Instant.ofEpochMilli(nowMillis()).atZone(zone).toLocalDate()
+            val date = if (day == "tomorrow") today.plusDays(1) else today
+            val rows = reminderDao.pending()
+            return if (mustUnlock()) unlock else reminderAgenda(day, date, zone, rows)
         }
         val points = mutableListOf<String>()
         val spokenParts = mutableListOf<String>()
 
-        val pending = reminderDao.pending().filterNot { it.fired }
+        val pending = if (canReadReminders) reminderDao.pending().filterNot { it.fired } else emptyList()
         val now = nowMillis()
         val upcoming = pending.filter { it.triggerAt > now }.sortedBy { it.triggerAt }
         val overdue = pending.size - upcoming.size
@@ -59,18 +69,19 @@ internal class BriefingSkill(
             val next = upcoming.first()
             val formattedTime = briefingTime(next.triggerAt)
             val summary = if (upcoming.size == 1) {
-                "1 upcoming reminder: ${next.text} at $formattedTime."
+                "1 upcoming reminder: ${next.text}, $formattedTime."
             } else {
-                "${upcoming.size} upcoming reminders. Next: ${next.text} at $formattedTime."
+                "${upcoming.size} upcoming reminders. Next: ${next.text}, $formattedTime."
             }
             points += summary
             spokenParts += summary
-        } else if (overdue == 0) {
+        } else if (canReadReminders && overdue == 0) {
             points += "No pending reminders."
         }
 
-        val noteCount = noteDao.count()
-        val openListItems = listItemDao.items("shopping").count { !it.done }
+        val noteCount = if (policy("note") == ToolPermission.AUTO_RUN) noteDao.count() else 0
+        val canReadList = policy("list") == ToolPermission.AUTO_RUN
+        val openListItems = if (canReadList) listItemDao.items("shopping").count { !it.done } else 0
         if (openListItems > 0) {
             val listLine = "$openListItems item${if (openListItems == 1) "" else "s"} on your shopping list."
             points += listLine
@@ -81,14 +92,19 @@ internal class BriefingSkill(
         }
 
         // 4. Active notification count (only when granted; never exposes OTPs or private bodies)
-        val activeCount = countNotifications(ctx)
+        val activeCount = if (policy("notifications") == ToolPermission.AUTO_RUN && !mustUnlock()) {
+            try { countNotifications(ctx) } catch (_: SecurityException) { 0 }
+        } else 0
+        if (mustUnlock()) return unlock
         if (activeCount > 0) {
             val notifLine = "$activeCount active notification${if (activeCount == 1) "" else "s"} waiting."
             points += notifLine
             spokenParts += notifLine
         }
 
-        val spoken = if (spokenParts.isEmpty()) {
+        val spoken = if (spokenParts.isEmpty() && (!canReadReminders || !canReadList)) {
+            "Some briefing items are hidden by your tool settings."
+        } else if (spokenParts.isEmpty()) {
             "You're all caught up—no pending reminders or shopping items right now."
         } else {
             spokenParts.joinToString(" ")
@@ -99,9 +115,12 @@ internal class BriefingSkill(
             keyPoints = points,
         )
         if (match.slots["weather"] != "true") return local
+        if (policy("weather") == ToolPermission.DISABLED) return local.copy(spoken = local.spoken + " Weather is disabled.")
         val offer = weather.offerWeather(homeCity().trim()) { result ->
+            if (mustUnlock()) return@offerWeather unlock
             result.copy(display = "Daily briefing", keyPoints = points + result.display)
         }
+        if (mustUnlock()) return unlock
         return if (offer.pending == null) local.copy(
             spoken = "${local.spoken} ${offer.spoken}", keyPoints = points + offer.display,
         ) else offer.copy(spoken = "${local.spoken} ${offer.spoken}", keyPoints = points)
@@ -109,6 +128,8 @@ internal class BriefingSkill(
 
     private companion object {
         val agendaCommands = mapOf(
+            "plan my week" to WEEK_AHEAD, "agenda for the next seven days" to WEEK_AHEAD,
+            "what do i have in the next seven days" to WEEK_AHEAD,
             "plan my day" to "today", "what's on my agenda" to "today", "what is on my agenda" to "today",
             "today's agenda" to "today", "what do i have today" to "today",
             "plan tomorrow" to "tomorrow", "tomorrow's agenda" to "tomorrow", "what do i have tomorrow" to "tomorrow",

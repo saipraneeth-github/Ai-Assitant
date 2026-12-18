@@ -19,6 +19,11 @@ interface ListItemDao {
     @Insert
     suspend fun insert(item: ListItemEntity): Long
 
+    @androidx.room.Transaction
+    suspend fun addItems(items: List<ListItemEntity>) {
+        for (item in items) insert(item)
+    }
+
     @Query("SELECT * FROM list_items ORDER BY id DESC")
     suspend fun all(): List<ListItemEntity>
 

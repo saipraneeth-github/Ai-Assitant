@@ -32,6 +32,7 @@ internal class PersonalSearchSkill(
     private val modelAvailable: () -> Boolean = { false },
     private val loadChats: suspend () -> List<SavedChatSession> = { emptyList() },
     private val sharedIndex: PersonalKnowledgeIndex? = null,
+    private val permittedSources: suspend () -> Set<String>? = { null },
 ) : Skill {
     override val id = "personal_search"
 
@@ -63,14 +64,22 @@ internal class PersonalSearchSkill(
         // Scope the search before ranking: a chat mentioning a topic isn't a saved note.
         val scope = scopedSearch.find(utterance.text)?.groupValues?.get(1)
         val allowed = when (scope) {
+            "memory" -> setOf("memory")
             "notes" -> setOf("note")
             "reminders" -> setOf("reminder")
             "lists" -> setOf("List")
             "chats" -> setOf("Past chat (you)", "Past chat (assistant)")
             "documents", "pdfs" -> setOf("Document")
-            else -> null // Broad memory/second-brain search.
+            else -> null // Broad second-brain search.
         }
-        val hits = retrieve(topic, allowed)
+        val permitted = permittedSources()
+        val sources = if (allowed != null && permitted != null) allowed.intersect(permitted) else allowed ?: permitted
+        if (sources != null && sources.isEmpty()) {
+            return if (scope == "memory") {
+                AssistantResponse("Saved facts are unavailable for search. Check your settings or ask what I remember about $topic.")
+            } else AssistantResponse("That source is unavailable for search. Check your tool settings.")
+        }
+        val hits = retrieve(topic, sources)
         if (hits.isEmpty()) {
             val where = if (allowed != null) scope else "notes, reminders, lists, memory, documents, or past chats"
             return AssistantResponse("I couldn't find anything about $topic in your $where.")
@@ -138,7 +147,7 @@ internal class PersonalSearchSkill(
     }
 
     private companion object {
-        val scopedSearch = Regex("""^(?:search|find|check|ask|what do) my (notes|reminders|lists|chats|documents|pdfs)\b""")
+        val scopedSearch = Regex("""^(?:search|find|check|ask|what do) my (notes|reminders|lists|chats|documents|pdfs|memory)\b""")
         val recallPatterns = listOf(
             Regex("""^what did i (?:say|note|write) about (.+)$"""),
             Regex("""^(?:search|find|check) my (?:notes|reminders|memory|chats|documents|pdfs|lists|second brain) for (.+)$"""),

@@ -160,3 +160,22 @@ internal fun DebugRunOutput(viewModel: AssistantViewModel, snapshot: TextPerform
     run.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     if (run.output.isNotBlank()) Text(run.output, style = MaterialTheme.typography.bodyMedium)
 }
+
+@Composable
+internal fun BackendComparison(viewModel: AssistantViewModel, model: String, enabled: Boolean) {
+    val trials by viewModel.trials.collectAsState()
+    val run by viewModel.modelRun.collectAsState()
+    Text("Compare CPU and GPU", style = MaterialTheme.typography.titleSmall)
+    Text("Run the same 96-token limit on each backend. Release the model before switching. Results show the actual backend and exclude load time.",
+        style = MaterialTheme.typography.bodySmall)
+    for (trial in trials.filter { it.model == model }.sortedBy { it.performance.active?.name }) {
+        val label = trial.performance.active?.label.orEmpty()
+        MetricPair("$label decode", decodeLabel(trial.performance), "First text / total", "${trial.firstMs} / ${trial.totalMs} ms")
+    }
+    run.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    if (run.running) {
+        androidx.compose.material3.TextButton(onClick = viewModel::cancelDebugGeneration) { Text("Cancel") }
+    } else {
+        androidx.compose.material3.OutlinedButton(onClick = viewModel::runBackendTrial, enabled = enabled) { Text("Benchmark selected backend") }
+    }
+}

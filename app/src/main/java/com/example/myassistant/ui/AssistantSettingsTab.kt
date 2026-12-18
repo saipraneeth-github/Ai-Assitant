@@ -192,6 +192,8 @@ internal fun SettingsTabContent(
     onOpenMemory: () -> Unit = {},
     onOpenIrRemote: () -> Unit = {},
     onOpenDiagnostics: () -> Unit = {},
+    digestCalendar: Boolean = false,
+    onDigestCalendar: (Boolean) -> Unit = {},
     dailyDigestEnabled: Boolean = false,
     onDailyDigestChange: (Boolean) -> Unit = {},
     homeAddress: String = "",
@@ -421,6 +423,19 @@ internal fun SettingsTabContent(
                             enabled = true,
                             onClick = { onDailyDigestChange(!dailyDigestEnabled) },
                         )
+                        if (dailyDigestEnabled) {
+                            val calendarGranted = remember(context, permTick) {
+                                context.checkSelfPermission(android.Manifest.permission.READ_CALENDAR) ==
+                                    android.content.pm.PackageManager.PERMISSION_GRANTED
+                            }
+                            SettingsNavigationRow(
+                                title = "Include next calendar time " + if (digestCalendar) "(on)" else "(off)",
+                                subtitle = if (calendarGranted) "Today's next busy event time only. Event titles stay private."
+                                    else "Ask for today's calendar to grant access first.",
+                                enabled = calendarGranted || digestCalendar,
+                                onClick = { onDigestCalendar(!digestCalendar) },
+                            )
+                        }
                         if (blocked) {
                             OutlinedButton(onClick = {
                                 val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)

@@ -30,7 +30,7 @@ import kotlin.random.Random
  * - Local parking spot memory ("I parked at B2 pillar 14" / "where did I park?")
  * - Quick clipboard read / clear
  */
-internal class QuickUtilitySkill(private val currentDate: () -> LocalDate = { LocalDate.now() }, private val isFocused: () -> Boolean = { true }) : Skill {
+internal class QuickUtilitySkill(private val currentDate: () -> LocalDate = { LocalDate.now() }, private val isFocused: suspend () -> Boolean = { true }) : Skill {
     override val id = "quick_utility"
 
     @Volatile
@@ -144,12 +144,12 @@ internal class QuickUtilitySkill(private val currentDate: () -> LocalDate = { Lo
                 else "You parked at $spot."
             }
             "clip_read" -> if (utterance.origin != com.example.myassistant.core.InputOrigin.DIRECT_USER || !isFocused()) {
-                "Open MyAssistant on screen to read your clipboard."
+                "Return to the assistant to read your clipboard."
             } else {
                 readClipboardText(ctx.appContext)
             }
             "clip_clear" -> if (utterance.origin != com.example.myassistant.core.InputOrigin.DIRECT_USER || !isFocused()) {
-                "Open MyAssistant on screen to clear your clipboard."
+                "Return to the assistant to clear your clipboard."
             } else {
                 clearClipboardText(ctx.appContext)
             }
@@ -164,7 +164,7 @@ internal class QuickUtilitySkill(private val currentDate: () -> LocalDate = { Lo
             "discount" -> formatDiscount(match.slots.getValue("pct"), match.slots.getValue("amount"))
             else -> "Done."
         }
-        return AssistantResponse(text, origin = AnswerOrigin.LOCAL)
+        return AssistantResponse(text, origin = AnswerOrigin.LOCAL, sessionOnly = op == "clip_read")
     }
 
     private fun readClipboardText(context: Context): String {
